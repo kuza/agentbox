@@ -12,6 +12,11 @@ you give a consent. The consent is for one content: the URL, the
 git start with `GITMOD_<MODULE>__`, and its secrets start with
 `git_<module>_`.
 
+You choose the name of a module from git: it is the name of its source
+file. The author of the module cannot know it. Thus the manifest gives
+short names of settings and servers, and agentbox adds the prefixes. The
+code of the module gets the values by the short names, in arrays only.
+
 ## Considered Options
 
 - **A consent for a commit.** One commit holds all modules of a
@@ -28,6 +33,9 @@ git start with `GITMOD_<MODULE>__`, and its secrets start with
   `GIT_SSH_COMMAND`, which git runs. Also, one prefix can contain
   another (`jira` with `CLOUD_URL`, and `jira-cloud` with `URL`). The
   double underscore of `GITMOD_<MODULE>__` stops both.
+- **The module gives its own name, and the source file must have that
+  name.** Then the author can write the full names. But you lose the
+  choice of the name, and two modules from git can want one name.
 - **No prefix, refuse the names of other modules.** A later shared module
   can take the name, and a module from git then gets your value.
 

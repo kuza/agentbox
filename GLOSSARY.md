@@ -69,6 +69,22 @@ the git id of that directory. Until a consent matches the content,
 agentbox activates nothing of that module.
 _Avoid_: approval, trust, permission (for this yes)
 
+**Module from git**:
+A module that agentbox installs from a source in your
+`mcp-modules.local.d/`. agentbox does not trust its code or its data.
+_Avoid_: git module, remote module
+
+**Pending version**:
+A new version of a module from git that agentbox has on disk, but that has
+no consent yet. Nothing runs from it.
+_Avoid_: staged version, candidate
+
+**Short name**:
+The name of a setting or a server in the manifest of a module from git,
+with no prefix. agentbox adds the prefix of the module to make the full
+name.
+_Avoid_: local name, bare name
+
 **Egress group**:
 A named list of hosts that the agent may reach through the proxy.
 _Avoid_: allowlist entry, whitelist
