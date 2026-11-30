@@ -17,8 +17,9 @@ acl allowed dstdomain .invalid
 acl allowed dstdomain mcp.context7.com
 == calls
 podman inspect -f {{.Id}} ab-mcp-woodpecker-srv
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-woodpecker
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-woodpecker-srv
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-woodpecker
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-woodpecker-srv
+podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-woodpecker
 podman network exists ab-mcp-woodpecker
 podman network inspect ab-mcp-woodpecker --format {{.Internal}}
 podman rm -f -v ab-mcp-woodpecker

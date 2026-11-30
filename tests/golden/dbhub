@@ -17,7 +17,8 @@ acl allowed dstdomain .invalid
 acl allowed dstdomain mcp.context7.com
 == calls
 dbhub http://ab-mcp-dbhub:8080/mcp
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-dbhub
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-dbhub
+podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-dbhub
 podman rm -f -v ab-mcp-dbhub
 podman run -d --replace --name ab-mcp-dbhub --label agentbox.config=<hash> --label agentbox.module=dbhub --network ab-internal --network ab-egress --secret dbhub_mcp_caller,type=env,target=DBHUB_AUTH_TOKEN -e DBHUB_ALLOWED_HOSTS=ab-mcp-dbhub -v <T>/home/.cache/agentbox/sidecars/ab-mcp-dbhub/dbhub.toml:/etc/dbhub/dbhub.toml:ro,Z docker.io/bytebase/dbhub:1.5.0 --transport http --port 8080 --config /etc/dbhub/dbhub.toml
 podman secret create dbhub_mcp_caller -

@@ -24,8 +24,9 @@ github http://ab-mcp-github:8080/mcp
 github-myorg http://ab-mcp-github:8080/o/myorg/mcp
 github-other-org http://ab-mcp-github:8080/o/other-org/mcp
 podman inspect -f {{.Id}} ab-mcp-github-srv
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-github
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-github-srv
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-github
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-github-srv
+podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-github
 podman rm -f -v ab-mcp-github
 podman rm -f -v ab-mcp-github-srv
 podman run -d --replace --name ab-mcp-github --label agentbox.config=<hash> --label agentbox.module=github --network ab-internal --network ab-egress --label agentbox.upstream=ab-mcp-github-srv-1 -e GH_TOOLSETS=repos,issues --secret github_pat,type=env,target=GH_PAT --secret github_pat_myorg,type=env,target=GH_PAT_1 --secret github_pat_other-org,type=env,target=GH_PAT_2 --secret github_mcp_caller,type=env,target=GH_CALLER_TOKEN -v <T>/home/.cache/agentbox/sidecars/ab-mcp-github/default.conf.template:/etc/nginx/templates/default.conf.template:ro,Z docker.io/library/nginx:alpine

@@ -39,8 +39,10 @@
 #                        of the start (mcp_skip); exit "$MCP_TAKE_AWAY" if
 #                        what it runs must go too (access taken away).
 #                        Sidecars, copies and host services it starts are
-#                        marked as its own (agentbox.module) and found by
-#                        that mark. Variables it sets
+#                        marked as its own (agentbox.module, with the
+#                        owner key of mcp_owner_key) and found by that mark.
+#                        A name that another module's mark holds makes its
+#                        start fail. Variables it sets
 #                        do not come back, only the sidecars and host
 #                        services it asked for.
 #
@@ -759,9 +761,10 @@ mcp_init() {
         why+="; remove $d to use the shared module"
       fi
       ab_warn "MCP module '$name' left out of this session: $why"
-      module_remove "$name"
+      module_remove "$(mcp_owner_key "$name")"
       continue
     fi
+    MCP_LISTED_KEYS+=("$(mcp_owner_key "$name")")
     # A module this version does not have (a newer or older one's, or a
     # typo): left out, with a warning, like a module that cannot run.
     # What it runs (another version's sessions) stays.
@@ -770,14 +773,14 @@ mcp_init() {
       0) ;;
       4) ab_warn "MCP module '$name' left out of this session: $MCP_PROBLEM. Sidecars of it that run stay;" \
                  "take it out of AB_MCP to have them removed"
-         MCP_UNKNOWN+=("$name")
+         MCP_UNKNOWN+=("$(mcp_owner_key "$name")")
          continue ;;
       3) toml_no_python "read $MCP_DIR/module.toml"; exit 2 ;;
       *) ab_warn "MCP module '$name' left out of this session: $MCP_PROBLEM"
          # Its settings are not read. They get no warning (MCP_QUIET_KEYS)
          # only for a manifest that loads. An old-format module does not
          # get here: the check above leaves it out.
-         MCP_SKIPPED+=("$name")
+         MCP_SKIPPED+=("$(mcp_owner_key "$name")")
          continue ;;
     esac
     # A setting with a reserved name would change agentbox or the shell
@@ -785,7 +788,7 @@ mcp_init() {
     # The warning names the first such setting of the manifest.
     if why="$(setting_reserved_reason ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"})"; then
       ab_warn "MCP module '$name' left out of this session: $why"
-      MCP_SKIPPED+=("$name")
+      MCP_SKIPPED+=("$(mcp_owner_key "$name")")
       continue
     fi
     MCP_ENABLED+=("$name")
@@ -1108,13 +1111,27 @@ MCP_TAKE_AWAY=97
 MCP_SKIPPED=()
 # Modules this version does not have: what of theirs carries their mark
 # stays, nothing by name alone (a typo "git" would keep ab-mcp-git-lab).
+# MCP_SKIPPED and MCP_UNKNOWN hold owner keys (mcp_owner_key).
 MCP_UNKNOWN=()
+# The owner keys of the modules in AB_MCP, also of those left out: the rule
+# for sidecar names (owner_refuses, lib/sidecars.sh) reads it.
+MCP_LISTED_KEYS=()
+
+# The owner key of module <name>: the mark on what the module runs (the
+# label agentbox.module, the .module file of the copies in the cache, the
+# description of a host service). AB_CURRENT_MODULE, MCP_SKIPPED,
+# MCP_UNKNOWN and module_remove use it too. Today the key is the name. A
+# module name cannot have a ":", so a later key such as "git:<name>" cannot
+# be the key of another module.
+mcp_owner_key() {  # <name>
+  printf '%s\n' "$1"
+}
 mcp_skip() {  # <name> <why> [keep]
   local n kept=()
   ab_warn "MCP module '$1' left out of this session: $2"
   # Without "keep", what it runs goes now, not at the cleanup at the end of
   # the start: a later step that fails would leave it serving.
-  if [[ "${3:-}" == keep ]]; then MCP_SKIPPED+=("$1"); else module_remove "$1"; fi
+  if [[ "${3:-}" == keep ]]; then MCP_SKIPPED+=("$(mcp_owner_key "$1")"); else module_remove "$(mcp_owner_key "$1")"; fi
   for n in "${MCP_ENABLED[@]}"; do [[ "$n" == "$1" ]] || kept+=("$n"); done
   MCP_ENABLED=("${kept[@]}")
 }
@@ -1243,15 +1260,37 @@ write_file() {  # <path> <content>: replace atomically (new inode)
   mv -f "$tmp" "$1"
 }
 
+# 0 if module <name> has the git rules (a module from git, or a local module
+# with rules = "git"). No module has them yet: tickets 03 and 08 of the
+# modules from git fill this function.
+mcp_has_git_rules() {  # <name>
+  return 1
+}
+
+# MCP_ENABLED in the order of the starts: first the modules without git
+# rules, then the modules with git rules, each in the order of AB_MCP. Thus
+# a shared or local module always gets its sidecar and host service names
+# (owner_refuses, lib/sidecars.sh) before a module from git.
+mcp_start_order() {
+  local name
+  for name in ${MCP_ENABLED[@]+"${MCP_ENABLED[@]}"}; do
+    if ! mcp_has_git_rules "$name"; then printf '%s\n' "$name"; fi
+  done
+  for name in ${MCP_ENABLED[@]+"${MCP_ENABLED[@]}"}; do
+    if mcp_has_git_rules "$name"; then printf '%s\n' "$name"; fi
+  done
+}
+
 # Each module's mcp_start runs in a subshell, so that its exit (a bad
 # setting, a sidecar that fails) stops that module alone: it is skipped
 # (mcp_skip). What a module that succeeded asked for comes back on fd 3.
 # Then the lists of mcp_collect are made again, without the skipped.
 mcp_start_all() {
-  local name rc res kind item skipped="" why d c u
+  local name rc res kind item skipped="" why d c u order=()
   local errf="${AB_WARNINGS_FILE:+$AB_WARNINGS_FILE.err}"
   [[ -n "$errf" ]] || errf="$(mktemp)"
-  for name in "${MCP_ENABLED[@]}"; do
+  mapfile -t order < <(mcp_start_order)
+  for name in ${order[@]+"${order[@]}"}; do
     mcp_load_again "$name"
     [[ -f "$MCP_DIR/mcp.sh" ]] || continue
     # The lists come back on the subshell's fd 3, its output goes to stderr:
@@ -1263,7 +1302,7 @@ mcp_start_all() {
         set -e
         SIDECARS_WANTED=(); HOST_UNITS_WANTED=()
         AB_MODULE_ERRORS="$errf"
-        AB_CURRENT_MODULE="$name"
+        AB_CURRENT_MODULE="$(mcp_owner_key "$name")"
         # The code of a manifest module; its check ran in mcp_check_secrets.
         # Its reason, if any, goes where ab_error writes. Without fd 3, as
         # for mcp_start below: its top level can start a program.
@@ -1281,7 +1320,8 @@ mcp_start_all() {
     # The reason: what the module reported with ab_error (its output went to
     # the terminal as it came). A command that failed on its own (podman,
     # under set -e) reported nothing here: the output above says.
-    why="$(awk 'NR <= 3' "$errf" | paste -sd ';' -)" || why=""
+    # Each line once: sidecar_copy and start_sidecar give the same refusal.
+    why="$(awk '!seen[$0]++ && ++n <= 3' "$errf" | paste -sd ';' -)" || why=""
     why="${why:-its start failed, see the output above}"
     if (( rc == MCP_TAKE_AWAY )); then
       mcp_skip "$name" "$why; what it ran is removed"

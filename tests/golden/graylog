@@ -17,7 +17,8 @@ acl allowed dstdomain .invalid
 acl allowed dstdomain mcp.context7.com
 == calls
 graylog http://ab-mcp-graylog:8080/mcp
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-graylog
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-graylog
+podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-graylog
 podman rm -f -v ab-mcp-graylog
 podman run -d --replace --name ab-mcp-graylog --label agentbox.config=<hash> --label agentbox.module=graylog --network ab-internal --network ab-egress -e GRAYLOG_URL=https://graylog.example.internal/graylog --secret graylog_basic,type=env,target=GRAYLOG_BASIC --secret graylog_mcp_caller,type=env,target=GRAYLOG_CALLER_TOKEN -v <T>/home/.cache/agentbox/sidecars/ab-mcp-graylog/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro,Z docker.io/library/nginx:alpine
 podman secret create graylog_mcp_caller -

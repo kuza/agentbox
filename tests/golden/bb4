@@ -26,8 +26,9 @@ bb4-devtools http://ab-mcp-bb4:8080/mcp
 podman image exists localhost/agentbox-bb4-devtools
 podman images -q --filter reference=localhost/agentbox-bb4-devtools --filter label=agentbox.build=<hash>
 podman inspect -f {{.Id}} ab-mcp-bb4-devtools
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-bb4
-podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}} ab-mcp-bb4-devtools
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-bb4
+podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-bb4-devtools
+podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-bb4
 podman rm -f -v ab-mcp-bb4
 podman rm -f -v ab-mcp-bb4-devtools
 podman run -d --replace --name ab-mcp-bb4 --label agentbox.config=<hash> --label agentbox.module=bb4 --network ab-internal --network ab-egress --label agentbox.upstream=ab-mcp-bb4-devtools-1 --secret bb4_mcp_caller,type=env,target=BB4_CALLER_TOKEN --secret bb4_bridge_key,type=env,target=BB4_BRIDGE_KEY -v <T>/home/.cache/agentbox/sidecars/ab-mcp-bb4/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro,Z docker.io/library/nginx:alpine

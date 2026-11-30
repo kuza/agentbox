@@ -82,19 +82,49 @@ secret_ids() {  # <podman run arguments...>
   done
 }
 
-# The MCP module whose mcp_start runs now (lib/mcp.sh): its sidecars, their
-# copies in the cache and its host services are marked as its own, and
-# found by that mark, never by a name that only starts like it.
+# The owner key of the MCP module whose mcp_start runs now (lib/mcp.sh,
+# mcp_owner_key): its sidecars, their copies in the cache and its host
+# services are marked with it, and found by that mark, never by a name that
+# only starts like it.
 AB_CURRENT_MODULE=""
 
+# The rule for the names of sidecars and host services: a module cannot use
+# a name that the mark of another module holds. <owner> is the owner key in
+# the mark of <name>. A name with no mark is free. A mark of a module that is
+# not in AB_MCP (MCP_LISTED_KEYS, lib/mcp.sh) does not count either. The
+# cleanup at the end of the start removes the items of such a module. A
+# module in AB_MCP keeps its names, also when this start leaves it out.
+# Returns 0 and gives the reason (ab_error) if the rule refuses the name.
+owner_refuses() {  # <container or unit name> <owner key, may be empty>
+  local k
+  [[ -n "$AB_CURRENT_MODULE" && -n "$2" && "$2" != "$AB_CURRENT_MODULE" ]] || return 1
+  for k in ${MCP_LISTED_KEYS[@]+"${MCP_LISTED_KEYS[@]}"}; do
+    if [[ "$k" == "$2" ]]; then
+      ab_error "$1 belongs to MCP module '$2': use another name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The owner rule applies (owner_refuses). A refusal stops the start of the
+# module with exit 1, also in an "if" or after "|| true" in its code.
 start_sidecar() {  # <name> <podman run arguments...>
-  local name="$1" hash
+  local name="$1" hash state owner
   shift
+  # One podman call for the owner and for sidecar_current.
+  state="$(podman inspect \
+    -f '{{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}}' \
+    "$name" 2>/dev/null)" || state=""
+  owner="${state##*|}"
+  [[ "$state" == *"|"* ]] || owner=""
+  owner="$(sidecar_owner "$name" "$owner")"
+  if owner_refuses "$name" "$owner"; then exit 1; fi
   SIDECARS_WANTED+=("$name")
   [[ -n "$AB_CURRENT_MODULE" ]] && set -- --label "agentbox.module=$AB_CURRENT_MODULE" "$@"
   secret_ids_load
   hash="$(config_hash "$@" "$(secret_ids "$@")")"
-  if [[ "${AB_RESTART:-}" != 1 ]] && sidecar_current "$name" "$hash"; then
+  if [[ "${AB_RESTART:-}" != 1 ]] && sidecar_current "$hash" "${state%|*}"; then
     return 0
   fi
   # -v: with the container's anonymous volumes (squid declares some), which
@@ -120,12 +150,12 @@ start_sidecar() {  # <name> <podman run arguments...>
 # 0 if the container runs, was started with <hash> (its agentbox.config
 # label), and runs the image its tag names now: a rebuilt squid image
 # (image_ensure) or a pulled one keeps the tag, so the arguments alone do not
-# show it. Two podman calls.
-sidecar_current() {  # <container> <hash>
+# show it. <state> is "<running>|<config label>|<tag>|<image id>" from
+# podman inspect (start_sidecar). One podman call.
+sidecar_current() {  # <hash> <state>
   local running label tag image id
-  IFS='|' read -r running label tag image < <(podman inspect \
-    -f '{{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}' "$1" 2>/dev/null)
-  [[ "$running" == true && "$label" == "$2" && -n "$tag" ]] || return 1
+  IFS='|' read -r running label tag image <<<"$2"
+  [[ "$running" == true && "$label" == "$1" && -n "$tag" ]] || return 1
   id="$(podman image inspect -f '{{.Id}}' "$tag" 2>/dev/null)" || return 1
   [[ -n "$id" && "$image" == "$id" ]]
 }
@@ -145,10 +175,13 @@ sidecar_remove() {  # <container>
 }
 
 # 0 if <module> is one this start left out with "keep" (MCP_SKIPPED,
-# lib/mcp.sh): what it runs stays for the sessions using it. A sidecar made
-# before the mark has no module: its name tells, ab-mcp-<module>[-*]. For a
-# module this version does not have (MCP_UNKNOWN), only the mark counts.
-skipped_keeps() {  # <owning module, may be empty> <container or unit name>
+# lib/mcp.sh): what it runs stays for the sessions using it. <module> and
+# the lists hold owner keys (mcp_owner_key), not module names. A sidecar
+# made before the mark has no module: its name tells, ab-mcp-<module>[-*].
+# A key with ":" never matches a name: such a module has nothing from before
+# the marks. For a module this version does not have (MCP_UNKNOWN), only the
+# mark counts.
+skipped_keeps() {  # <owner key, may be empty> <container or unit name>
   local m
   for m in ${MCP_UNKNOWN[@]+"${MCP_UNKNOWN[@]}"}; do
     [[ -n "$1" && "$1" == "$m" ]] && return 0
@@ -172,6 +205,7 @@ sidecars_cleanup() {
   while read -r name module; do
     [[ -n "$name" ]] || continue
     [[ "$wanted" == *" $name "* ]] && continue
+    # $module is the owner key of the mark, not a module name.
     skipped_keeps "$module" "$name" && continue
     sidecar_remove "$name" && echo "agentbox: removed $name, no longer enabled" >&2
   done < <(sidecars_list)
@@ -179,8 +213,9 @@ sidecars_cleanup() {
 
 # Everything of <module>, now: its sidecars and their copies (also copies
 # whose container is gone), its host services. For a module whose access
-# goes (MCP_TAKE_AWAY, lib/mcp.sh). Found by the mark alone.
-module_remove() {  # <module>
+# goes (MCP_TAKE_AWAY, lib/mcp.sh). Found by the mark alone: the owner key
+# of the module (mcp_owner_key).
+module_remove() {  # <owner key>
   local name module unit d
   while read -r name module; do
     [[ -n "$name" && "$module" == "$1" ]] && sidecar_remove "$name"
@@ -213,10 +248,29 @@ sidecar_copy() {  # <container> <file> [name]: prints the path of a fresh copy
   cache_copy "sidecars/$1" "$2" "${3:-}"
 }
 
-# The directory of <container>'s copies in the cache, marked with the module
-# that owns it (.module), so module_remove finds it with no container left.
+# The owner key of sidecar <container>: <label> (its mark agentbox.module),
+# or, with no mark, the .module file of its copies. Thus a container that is
+# gone keeps its name while its copies stay.
+sidecar_owner() {  # <container> <label, may be empty>
+  if [[ -n "$2" ]]; then printf '%s\n' "$2"; return 0; fi
+  cat -- "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/sidecars/$1/.module" 2>/dev/null || true
+}
+
+# The directory of <container>'s copies in the cache, marked with the owner
+# key of the module that owns it (.module), so module_remove finds it with
+# no container left. The owner rule applies (owner_refuses) before a write,
+# with the owner from sidecar_owner. On a refusal it returns 1 and writes
+# nothing. It does not exit: a module calls sidecar_copy in "$(...)", and
+# start_sidecar then stops the module.
 sidecar_dir() {  # <container>: prints its path
-  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/sidecars/$1"
+  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/sidecars/$1" owner=""
+  # Copies that the current module owns already: no podman call. If another
+  # module took the container since, start_sidecar refuses the name.
+  if [[ -n "$AB_CURRENT_MODULE" && "$(cat -- "$dir/.module" 2>/dev/null)" != "$AB_CURRENT_MODULE" ]]; then
+    owner="$(podman inspect -f '{{index .Config.Labels "agentbox.module"}}' "$1" 2>/dev/null)" || owner=""
+    owner="$(sidecar_owner "$1" "$owner")"
+    if owner_refuses "$1" "$owner"; then return 1; fi
+  fi
   mkdir -p "$dir" || { ab_error "cannot write in $dir"; return 1; }
   if [[ -n "$AB_CURRENT_MODULE" ]]; then printf '%s\n' "$AB_CURRENT_MODULE" > "$dir/.module"; fi
   printf '%s\n' "$dir"
@@ -317,14 +371,34 @@ HOST_UNIT_PROPERTIES=(
   --property=StartLimitIntervalSec=60 --property=StartLimitBurst=3
 )
 
+# The owner rule applies (owner_refuses), with exit 1 as in start_sidecar. A
+# unit that is loaded but does not run (a restart wait after a crash) holds
+# its name too. If systemctl cannot show the unit, the start of the module
+# stops: the owner is not known.
 start_host_unit() {  # <name> [VAR=value...] -- <command...>
-  local name="$1" desc env=()
+  local name="$1" desc env=() now="" key value load="" active="" text="" shown
   shift
   while (( $# )) && [[ "$1" != -- ]]; do env+=("--setenv=$1"); shift; done
   shift
+  # One call: the owner, and if it runs as asked already.
+  if ! shown="$(systemctl --user show -p LoadState -p ActiveState -p Description "$name.service" 2>/dev/null)"; then
+    ab_error "could not read the host service $name (systemctl --user status $name)"
+    exit 1
+  fi
+  while IFS='=' read -r key value; do
+    case "$key" in
+      LoadState) load="$value" ;;
+      ActiveState) active="$value" ;;
+      Description) text="$value" ;;
+    esac
+  done <<<"$shown"
+  if [[ "$load" == loaded ]]; then
+    if owner_refuses "$name" "$(host_unit_desc_owner "$text")"; then exit 1; fi
+    if [[ "$active" == active ]]; then now="$text"; fi
+  fi
   HOST_UNITS_WANTED+=("$name")
   desc="$HOST_UNIT_DESCRIPTION${AB_CURRENT_MODULE:+ of $AB_CURRENT_MODULE} [$(config_hash "${HOST_UNIT_PROPERTIES[@]}" ${env[@]+"${env[@]}"} "$@")]"
-  if [[ "${AB_RESTART:-}" != 1 ]] && host_unit_is "$name" "$desc"; then
+  if [[ "${AB_RESTART:-}" != 1 && "$now" == "$desc" ]]; then
     return 0
   fi
   systemctl --user stop "$name.service" >/dev/null 2>&1 || true
@@ -353,6 +427,7 @@ host_units_cleanup() {
   while read -r unit module; do
     [[ -n "$unit" ]] || continue
     [[ "$wanted" == *" ${unit%.service} "* ]] && continue
+    # $module is the owner key of the mark, not a module name.
     skipped_keeps "$module" "${unit%.service}" && continue
     if systemctl --user stop "$unit" >/dev/null 2>&1; then
       echo "agentbox: stopped $unit, no longer enabled" >&2
@@ -361,17 +436,22 @@ host_units_cleanup() {
 }
 
 # agentbox's host services that are loaded, "<unit> <module>" per line: the
-# module from the description ("agentbox host service of <module> [...]"),
-# empty for one started before the mark.
+# owner key of the module from the description ("agentbox host service of
+# <key> [...]"; a key can have a ":"), empty for one started before the mark.
 host_units_list() {
-  local unit desc module
+  local unit desc
   for unit in $(systemctl --user list-units --all --plain --no-legend 'agentbox-*.service' 2>/dev/null | awk '{ print $1 }'); do
     desc="$(systemctl --user show -p Description --value "$unit" 2>/dev/null)"
     [[ "$desc" == "$HOST_UNIT_DESCRIPTION "* ]] || continue
-    module=""
-    [[ "$desc" =~ ^"$HOST_UNIT_DESCRIPTION of "([^ ]+)" " ]] && module="${BASH_REMATCH[1]}"
-    echo "$unit $module"
+    echo "$unit $(host_unit_desc_owner "$desc")"
   done
+}
+
+# The owner key in the description of a host service; empty if it has none.
+host_unit_desc_owner() {  # <description>
+  if [[ "$1" =~ ^"$HOST_UNIT_DESCRIPTION of "([^ ]+)" " ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
 }
 
 # Networks

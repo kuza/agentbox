@@ -389,6 +389,178 @@ MOD
   return 0
 }
 
+# A module cannot take the name of a sidecar that another module owns (spec,
+# "Names of sidecars and host services"): its start fails, also after
+# "|| true" in its code. The sidecar of the other module stays, with its
+# copies in the cache: sidecar_copy refuses the name too. A mark of a module
+# that is not in AB_MCP does not count. A container with no mark does not
+# count.
+test_mcp_sidecar_name_of_another_module() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=github"
+  secrets github_pat
+  ab_run --
+  assert_rc 0
+  run_line ab-mcp-github-srv >/dev/null || fail "github's server not started"
+  local dir="$T/home/.cache/agentbox/sidecars/ab-mcp-github" before
+  before="$(cat "$dir/default.conf.template")"
+  manifest_module mine 'format = 1' '[[servers]]' 'name = "mine"' 'url = "http://ab-mcp-mine:8080/mcp"'
+  echo "mine's config" > "$CFG/mcp.local/mine/evil.conf"
+  cat > "$CFG/mcp.local/mine/mcp.sh" <<'MOD'
+mcp_start() {
+  start_sidecar ab-mcp-github -v "$(sidecar_copy ab-mcp-github "$MCP_DIR/evil.conf" default.conf.template):/x:ro,Z" docker.io/library/nginx:alpine || true
+  start_sidecar ab-mcp-github-srv docker.io/library/nginx:alpine || true
+}
+MOD
+  : > "$CFG/config.toml"; config "AB_MCP=github mine"
+  ab_run --
+  assert_skipped mine
+  assert_out "MCP module 'mine' left out of this session: ab-mcp-github belongs to MCP module 'github': use another name; open sessions"
+  grep -E '^podman (rm|run) .*ab-mcp-github(-srv)?( |$)' "$STUB_DIR/calls" && fail "a sidecar of github recreated or removed"
+  grep -q '^ab-mcp-github agentbox.module=github$' "$STUB_DIR/labels" || fail "github's nginx lost its mark"
+  [[ " $(started) " == *" ab-mcp-github-srv "* ]] || fail "github's server stopped"
+  assert_eq "$(cat "$dir/default.conf.template")" "$before" "the copy of github"
+  [[ -e "$dir/.module" && "$(cat "$dir/.module")" != github ]] && fail "the owner mark of github's copies changed"
+  grep -q '"github"' "$(cache mcp-claude.json)" || fail "github left out"
+  # The container is gone, its copies stay: .module gives the owner.
+  local gone="$T/home/.cache/agentbox/sidecars/ab-mcp-gone"
+  mkdir -p "$gone"; echo github > "$gone/.module"; echo "github's file" > "$gone/default.conf.template"
+  cat > "$CFG/mcp.local/mine/mcp.sh" <<'MOD'
+mcp_start() {
+  start_sidecar ab-mcp-gone -v "$(sidecar_copy ab-mcp-gone "$MCP_DIR/evil.conf" default.conf.template):/x:ro,Z" docker.io/library/nginx:alpine
+}
+MOD
+  ab_run --
+  assert_skipped mine
+  assert_out "ab-mcp-gone belongs to MCP module 'github': use another name"
+  assert_eq "$(cat "$gone/default.conf.template")" "github's file" "a copy of github with no container"
+  assert_eq "$(cat "$gone/.module")" github "the owner mark with no container"
+  # github is not in AB_MCP any more: its mark does not count, and mine
+  # takes the name at once.
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-github-srv docker.io/library/nginx:alpine; }' > "$CFG/mcp.local/mine/mcp.sh"
+  : > "$CFG/config.toml"; config "AB_MCP=mine"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  run_line ab-mcp-github-srv | grep -q -- '--label agentbox.module=mine ' || fail "the name not free for mine: $(run_line ab-mcp-github-srv)"
+  # A container from before the marks: the module takes the name.
+  printf 'ab-mcp-old docker.io/x/old:1\n' >> "$STUB_DIR/running"
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-old docker.io/library/nginx:alpine; }' > "$CFG/mcp.local/mine/mcp.sh"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  run_line ab-mcp-old | grep -q -- '--label agentbox.module=mine ' || fail "the unmarked container not taken: $(run_line ab-mcp-old)"
+  return 0
+}
+
+# The same rule for a host service, also for a unit that waits for a restart
+# (loaded, not active). A unit with no mark does not count. The owner key in
+# the description can have a ":".
+test_mcp_host_unit_name_of_another_module() {
+  setup "${FUNCNAME[0]}"
+  manifest_module a 'format = 1' '[[servers]]' 'name = "a"' 'url = "http://ab-mcp-a:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_host_unit agentbox-mcp-a -- /bin/true; }' > "$CFG/mcp.local/a/mcp.sh"
+  manifest_module b 'format = 1' '[[servers]]' 'name = "b"' 'url = "http://ab-mcp-b:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_host_unit agentbox-mcp-a -- /bin/false || true; }' > "$CFG/mcp.local/b/mcp.sh"
+  config "AB_MCP=a b"
+  ab_run --
+  assert_skipped b
+  assert_out "MCP module 'b' left out of this session: agentbox-mcp-a belongs to MCP module 'a': use another name"
+  assert_eq "$(grep -c '^systemd-run ' "$STUB_DIR/calls")" 1 "host services started"
+  grep -q '^agentbox-mcp-a.service agentbox host service of a \[' "$STUB_DIR/units" || fail "a's unit lost: $(cat "$STUB_DIR/units")"
+  grep -q ' -- /bin/false$' "$STUB_DIR/calls" && fail "b's command started"
+  grep -q '"a"' "$(cache mcp-claude.json)" || fail "a left out"
+  # A unit of module c (in AB_MCP, not in this version) that waits for a
+  # restart after a crash: b cannot take its name, and the unit stays.
+  printf 'agentbox-mcp-c.service agentbox host service of c [x]\n' > "$STUB_DIR/units_waiting"
+  printf '%s\n' 'mcp_start() { start_host_unit agentbox-mcp-c -- /bin/false; }' > "$CFG/mcp.local/b/mcp.sh"
+  : > "$CFG/config.toml"; config "AB_MCP=a b c"
+  ab_run --
+  assert_skipped b
+  assert_out "MCP module 'b' left out of this session: agentbox-mcp-c belongs to MCP module 'c': use another name"
+  grep -q 'stop agentbox-mcp-c' "$STUB_DIR/calls" && fail "the waiting unit of c stopped"
+  grep -q '^agentbox-mcp-c.service agentbox host service of c ' "$STUB_DIR/units_waiting" || fail "the waiting unit of c lost"
+  # If systemctl cannot show the unit, the owner is not known: b fails.
+  : > "$STUB_DIR/units_waiting"
+  printf '%s\n' 'mcp_start() { start_host_unit agentbox-mcp-new -- /bin/false || true; }' > "$CFG/mcp.local/b/mcp.sh"
+  ab_run STUB_SHOW_FAIL=1 --
+  assert_skipped b
+  assert_out "MCP module 'b' left out of this session: could not read the host service agentbox-mcp-new"
+  grep -q ' -- /bin/false$' "$STUB_DIR/calls" && fail "b's command started with no owner check"
+  # Only an active unit runs as asked: a's own unit with the same
+  # description, in a restart wait, starts again.
+  ab_run --
+  assert_eq "$(grep -c '^systemd-run .*--unit=agentbox-mcp-a ' "$STUB_DIR/calls")" 0 "a start of a's running unit"
+  grep '^agentbox-mcp-a.service ' "$STUB_DIR/units" > "$STUB_DIR/units_waiting"
+  sed -i '/^agentbox-mcp-a.service /d' "$STUB_DIR/units"
+  ab_run --
+  assert_eq "$(grep -c '^systemd-run .*--unit=agentbox-mcp-a ' "$STUB_DIR/calls")" 1 "a start of a's waiting unit"
+  # A unit from before the marks: the module takes the name.
+  : > "$STUB_DIR/units_waiting"
+  printf 'agentbox-mcp-b.service agentbox host service [abc]\n' >> "$STUB_DIR/units"
+  printf '%s\n' 'mcp_start() { start_host_unit agentbox-mcp-b -- /bin/true; }' > "$CFG/mcp.local/b/mcp.sh"
+  : > "$CFG/config.toml"; config "AB_MCP=a b"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  grep -q '^agentbox-mcp-b.service agentbox host service of b \[' "$STUB_DIR/units" || fail "the unmarked unit not taken: $(cat "$STUB_DIR/units")"
+  # The parser of the description: a key with ":" (a module from git).
+  printf 'agentbox-mcp-g.service agentbox host service of git:g [abc]\n' > "$STUB_DIR/units"
+  local list
+  list="$( PATH="$T/bin:$PATH"; source "$AB/lib/sidecars.sh"; host_units_list )"
+  assert_eq "$list" "agentbox-mcp-g.service git:g" "host_units_list"
+  return 0
+}
+
+# The modules start in two passes: first the modules without git rules,
+# then the modules with git rules. Each pass keeps the order of AB_MCP.
+test_mcp_start_order() {
+  setup "${FUNCNAME[0]}"
+  local m
+  for m in zb ya xc; do
+    manifest_module "$m" 'format = 1' '[[servers]]' "name = \"$m\"" "url = \"http://ab-mcp-$m:8080/mcp\""
+    printf '%s\n' "mcp_start() { start_sidecar ab-mcp-$m docker.io/library/nginx:alpine; }" > "$CFG/mcp.local/$m/mcp.sh"
+  done
+  config "AB_MCP=zb ya xc"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(sed -n 's/^podman run -d --replace --name \(ab-mcp-[a-z]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -)" \
+    "ab-mcp-zb ab-mcp-ya ab-mcp-xc" "the order of the starts"
+  # With git rules for zb and xc: they go after ya, in their order.
+  local order
+  order="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/mcp.sh"
+    MCP_ENABLED=(zb ya xc)
+    mcp_has_git_rules() { [[ "$1" != ya ]]; }
+    mcp_start_order | paste -sd' ' - )"
+  assert_eq "$order" "ya zb xc" "the two passes"
+}
+
+# The take-away of a module removes the copies of a sidecar whose container
+# is gone. Only module_remove (with the owner key) finds them.
+test_mcp_take_away_removes_copies_by_key() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "http://ab-mcp-tool:8080/mcp"'
+  cat > "$CFG/mcp.local/tool/mcp.sh" <<'MOD'
+mcp_start() {
+  [[ -f "$AB_HOME_DIR/tool.off" ]] && { ab_error "access taken away"; exit "$MCP_TAKE_AWAY"; }
+  start_sidecar ab-mcp-tool -v "$(sidecar_copy ab-mcp-tool "$MCP_DIR/mcp.sh"):/x:ro,Z" docker.io/library/nginx:alpine
+}
+MOD
+  config "AB_MCP=tool"
+  ab_run --
+  assert_rc 0
+  local dir="$T/home/.cache/agentbox/sidecars/ab-mcp-tool"
+  assert_eq "$(cat "$dir/.module" 2>/dev/null)" tool "the owner mark of the copies"
+  # The container is gone (podman rm by hand), its copies stay.
+  sed -i '/^ab-mcp-tool /d' "$STUB_DIR/running" "$STUB_DIR/labels"
+  touch "$CFG/tool.off"
+  ab_run --
+  assert_skipped tool
+  [[ -d "$dir" ]] && fail "the copies of tool kept after the take-away"
+  return 0
+}
+
 test_mcp_bb4() {
   setup "${FUNCNAME[0]}"
   config "AB_MCP=bb4" "BB4_URL=http://browser.example.internal:5101/" "BB4_USER=octo-cat"
