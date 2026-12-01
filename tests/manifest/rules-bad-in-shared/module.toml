@@ -1,0 +1,7 @@
+format = 1
+description = "A"
+rules = "local"
+
+[[servers]]
+name = "a"
+url = "https://a.example/mcp"

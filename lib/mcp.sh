@@ -90,6 +90,12 @@ mcp_old_format() {  # <name>
   echo "old format: see README, Converting a module"
 }
 
+# The kind of the module in <directory> (from mcp_find): local for a
+# module of yours (mcp.local/), else shared (mcp/).
+mcp_kind() {  # <directory>
+  if [[ "${1%/*}" == "$USER_MCP_DIR" ]]; then echo local; else echo shared; fi
+}
+
 # 0 if the mcp.sh in <directory> parses (bash -n).
 mcp_parses() {  # <its directory, from mcp_find>
   bash -n "$1/mcp.sh" 2>/dev/null
@@ -114,12 +120,14 @@ mcp_load_again() {  # <name>
 # MCP_SERVERS has the servers, only without --declared (with MCP_EGRESS).
 # MCP_SECRET_HELP_OF[<secret>] holds the help of each secret. MCP_NAME
 # gets <name>: the code of the module and the substitution {module} use it.
+# MCP_SHORT[<full name>] gives the short name of each setting of a module
+# with git rules (mcp_load_manifest).
 mcp_load() {  # <name> [--declared]
   unset -f mcp_start mcp_secret_value mcp_check
   MCP_NAME="$1"; MCP_PROBLEM=""; MCP_FORMAT=""; MCP_MANIFEST_SHA=""; MCP_MISSING=(); MCP_FAILED=(); MCP_LIST_CONFIG=(); MCP_FOR_EACH_SECRETS=()
   MCP_URL=""; MCP_DESCRIPTION=""; MCP_CALLER_SECRET=""; MCP_SERVERS=(); MCP_SECRETS_BY_SETTING=()
   MCP_CONFIG=(); MCP_REQUIRED_CONFIG=(); MCP_SECRETS=(); MCP_SECRET_HELP=(); MCP_OWN_SECRETS=(); MCP_EGRESS=(); MCP_IMAGES=()
-  declare -gA MCP_SECRET_HELP_OF=() MCP_SETTING_HELP=() MCP_IMAGE=() MCP_SECRET=() MCP_VALUE=() MCP_FIELD=() MCP_ITEMS=()
+  declare -gA MCP_SECRET_HELP_OF=() MCP_SETTING_HELP=() MCP_IMAGE=() MCP_SECRET=() MCP_VALUE=() MCP_FIELD=() MCP_ITEMS=() MCP_SHORT=()
   if ! MCP_DIR="$(mcp_find "$1")"; then
     MCP_PROBLEM="this agentbox has no such module (looked for module.toml or mcp.sh in $USER_MCP_DIR/$1 and mcp/$1)"
     return 4
@@ -349,12 +357,15 @@ mcp_valid_file() {  # <value>
 # when it has a check. A value with a |, a terminal control character
 # (mcp_shown_into) or a space gives an error. Status 2, with MCP_PROBLEM,
 # for a bad template or value. <path> names the key.
+# The template names a setting as the manifest does (the short name, with
+# git rules). The map full of mcp_load_manifest gives its full name.
 # sub_unset lists the settings with no value that the template uses, and
 # the settings in failed (of mcp_load_manifest), which give empty text.
 # sub_empty is "<KEY>.<field>" for the first field of a setting with a value
-# that gives empty text (port, for a URL with no port), or empty.
+# that gives empty text (port, for a URL with no port), or empty. These two
+# use the full names.
 mcp_manifest_subst() {  # <path> <template> [<item>]
-  local t="$2" tok name key val why code=bad-substitution shown notutf8
+  local t="$2" tok name key fk val why code=bad-substitution shown notutf8
   local re='^([^{}]*)(\{\{|\}\}|\{[^{}]*\}|\{|\})(.*)$' bad='[| ]'
   sub=""; sub_unset=""; sub_empty=""
   while [[ "$t" =~ $re ]]; do
@@ -364,21 +375,22 @@ mcp_manifest_subst() {  # <path> <template> [<item>]
       '}}') sub+='}'; continue ;;
     esac
     name="${tok:1:${#tok}-1}"; name="${name%\}}"; key="${name%%.*}"; val=""
+    fk=""; [[ -z "$key" ]] || fk="${full[$key]-}"
     if (( ${#tok} <= 2 )); then why="'$tok' is not a substitution: write {{ and }} for { and }"
     elif [[ "$name" == item ]]; then
       (( $# > 2 )) || why="{item} needs for_each in its table"
       val="${3:-}"
     elif [[ "$name" == module ]]; then val="$MCP_NAME"
     elif [[ "$key" == module ]]; then why="{$name}: {module} has no fields"
-    elif [[ " ${MCP_CONFIG[*]-} " != *" $key "* ]]; then why="{$name}: $key is not a setting of the manifest"
+    elif [[ -z "$fk" ]]; then why="{$name}: $key is not a setting of the manifest"
     elif [[ -z "${v[settings.$key.check]:-}" ]]; then why="{$name}: the setting $key has no check"; code="unchecked-setting"
-    elif [[ "${failed-}" == *" $key "* ]]; then sub_unset+="$key "  # it failed its check: empty text
-    elif [[ "$name" == "$key" ]]; then val="${MCP_VALUE[$key]-}"
-    elif [[ " ${MCP_LIST_CONFIG[*]-} " == *" $key "* || " ${MCP_CHECKS[${v[settings.$key.check]}]} " != *" ${name#*.} "* ]]; then
+    elif [[ "${failed-}" == *" $fk "* ]]; then sub_unset+="$fk "  # it failed its check: empty text
+    elif [[ "$name" == "$key" ]]; then val="${MCP_VALUE[$fk]-}"
+    elif [[ " ${MCP_LIST_CONFIG[*]-} " == *" $fk "* || " ${MCP_CHECKS[${v[settings.$key.check]}]} " != *" ${name#*.} "* ]]; then
       why="{$name}: the check of $key gives no field ${name#*.}"
     else
-      val="${MCP_FIELD[$name]-}"
-      [[ -n "$val" || -n "$sub_empty" || -z "${MCP_VALUE[$key]-}" ]] || sub_empty="$name"
+      val="${MCP_FIELD[$fk.${name#*.}]-}"
+      [[ -n "$val" || -n "$sub_empty" || -z "${MCP_VALUE[$fk]-}" ]] || sub_empty="$fk.${name#*.}"
     fi
     # A terminal control character: the value differs from its visible form.
     mcp_shown_into shown "$val" "" notutf8
@@ -388,7 +400,7 @@ mcp_manifest_subst() {  # <path> <template> [<item>]
       MCP_PROBLEM="$(mcp_manifest_at "$1"): $1: $why ($code)"
       return 2
     fi
-    [[ "$name" == item || "$name" == module || -n "${MCP_VALUE[$key]-}" ]] || sub_unset+="$key "
+    [[ "$name" == item || "$name" == module || -n "${MCP_VALUE[$fk]-}" ]] || sub_unset+="$fk "
     sub+="$val"
   done
   sub+="$t"
@@ -413,18 +425,20 @@ mcp_manifest_secret_at() {  # <name>
 }
 
 # The items of the setting that the for_each at <path> names, into items,
-# for mcp_load_manifest. The setting needs list = true and a check.
+# for mcp_load_manifest. The setting needs list = true and a check. The
+# for_each names the setting as the manifest does (mcp_manifest_subst).
 mcp_manifest_items() {  # <path>
-  local key="${v[$1]}"
+  local key="${v[$1]}" fk=""
+  [[ -z "$key" ]] || fk="${full[$key]-}"
   items=()
-  if [[ " ${MCP_LIST_CONFIG[*]-} " != *" $key "* ]]; then
+  if [[ -z "$fk" || " ${MCP_LIST_CONFIG[*]-} " != *" $fk "* ]]; then
     MCP_PROBLEM="$(mcp_manifest_at "$1"): $1: '$key' is not a setting with list = true (bad-substitution)"
     return 2
   elif [[ -z "${v[settings.$key.check]:-}" ]]; then
     MCP_PROBLEM="$(mcp_manifest_at "$1"): $1: the setting $key has no check (unchecked-setting)"
     return 2
   fi
-  read -ra items <<<"${MCP_ITEMS[$key]-}"
+  read -ra items <<<"${MCP_ITEMS[$fk]-}"
 }
 
 # The manifest adapter of mcp_load: reads $MCP_DIR/module.toml and runs no
@@ -445,11 +459,19 @@ mcp_manifest_items() {  # <path>
 # that is "" in the file gives status 2 (empty-url). A server URL that is
 # empty because a field of a set value is empty fails that setting
 # ("<KEY>: empty-field", status 1).
+# A module with git rules (rules = "git" in a module of yours) gets the
+# full names of its settings, GITMOD_<MODULE>__<short name>: MCP_CONFIG,
+# the lists from it, the values and the messages use them. MCP_SHORT gives
+# the short name for each full name. The manifest, its templates and its
+# for_each use the short names.
 mcp_load_manifest() {  # <name> [--declared]
-  local f="$MCP_DIR/module.toml" rc=0 k i n name desc auth at names=" " c val it seen sub sub_unset sub_empty unset fe url why failed=" " nfailed
-  local empty=" "
+  local f="$MCP_DIR/module.toml" rc=0 k s i n name desc auth at names=" " c val it seen sub sub_unset sub_empty unset fe url why failed=" " nfailed
+  local empty=" " git="" pre=""
   local -a items=() all=() each=()
   local -A v=() l=() fld=()
+  # The full name of each setting, by its name in the manifest. Without
+  # git rules, the two names are the same.
+  local -A full=()
   # The place of the value of each setting (SETTING_AT, "environment", or
   # the line of the default), for the reason of an empty field.
   local -A place=()
@@ -475,15 +497,36 @@ mcp_load_manifest() {  # <name> [--declared]
     MCP_PROBLEM="$f: the name 'git' is for the modules from git: give the module another name (reserved-name)"
     return 2
   fi
+  if [[ -n "${v[rules]+x}" ]]; then
+    if [[ "${v[rules]}" != git ]]; then
+      MCP_PROBLEM="$(mcp_manifest_at rules): rules: '${v[rules]}' is not known: the only value is \"git\" (bad-rules)"
+      return 2
+    elif [[ "$(mcp_kind "$MCP_DIR")" == shared ]]; then
+      MCP_PROBLEM="$(mcp_manifest_at rules): rules: a shared module cannot have rules: remove the key (rules-in-shared)"
+      return 2
+    fi
+    git=1
+    pre="$(setting_git_prefix "$1")"
+  fi
+  # The name makes the prefix of the full names. It must give a variable
+  # name, and "a--b" and "a-" would give a "__" in the prefix.
+  if [[ -n "$git" && ( ! "$1" =~ $AB_NAME_RE || "$1" == *--* || "$1" == *- ) ]]; then
+    MCP_PROBLEM="$f: the name '$1' must have only a-z, 0-9 and single '-' characters, with no '-' at the end: with git rules, give the module another name (bad-module-name)"
+    return 2
+  fi
   MCP_DESCRIPTION="${v[description]:-}"
-  read -ra MCP_CONFIG <<<"${v[settings]:-}"
-  for k in ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; do
-    [[ "${v[settings.$k.required]:-}" != 1 ]] || MCP_REQUIRED_CONFIG+=("$k")
-    [[ "${v[settings.$k.list]:-}" != 1 ]] || MCP_LIST_CONFIG+=("$k")
-    [[ -z "${v[settings.$k.help]:-}" ]] || MCP_SETTING_HELP[$k]="${v[settings.$k.help]}"
-    c="${v[settings.$k.check]:-}"
+  read -ra all <<<"${v[settings]:-}"
+  for s in ${all[@]+"${all[@]}"}; do
+    k="$pre$s"
+    [[ -z "$git" ]] || MCP_SHORT[$k]="$s"
+    full[$s]="$k"
+    MCP_CONFIG+=("$k")
+    [[ "${v[settings.$s.required]:-}" != 1 ]] || MCP_REQUIRED_CONFIG+=("$k")
+    [[ "${v[settings.$s.list]:-}" != 1 ]] || MCP_LIST_CONFIG+=("$k")
+    [[ -z "${v[settings.$s.help]:-}" ]] || MCP_SETTING_HELP[$k]="${v[settings.$s.help]}"
+    c="${v[settings.$s.check]:-}"
     if [[ -n "$c" && -z "${MCP_CHECKS[$c]+x}" ]]; then
-      MCP_PROBLEM="$(mcp_manifest_at "settings.$k.check"): settings.$k.check: '$c' is not a check: use url, url-base, port, name or file (unknown-check)"
+      MCP_PROBLEM="$(mcp_manifest_at "settings.$s.check"): settings.$s.check: '$c' is not a check: use url, url-base, port, name or file (unknown-check)"
       return 2
     fi
   done
@@ -560,18 +603,22 @@ mcp_load_manifest() {  # <name> [--declared]
   for k in ${all[@]+"${all[@]}"}; do mcp_manifest_subst egress "$k" || return 2; done
   [[ "${2:-}" != --declared ]] || return 0
   for k in ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; do
+    # The value comes from the full name k, the manifest has the name s.
+    s="${MCP_SHORT[$k]:-$k}"
     # The start leaves out a module with a reserved setting name (mcp_init),
     # so only the menu gets here. A variable of its shell (HOSTNAME) is not
     # a value of the setting.
+    # With git rules, each key has the prefix of this module, which is not
+    # reserved (setting_name_reserved): the unit does not ask again.
     val=""
-    setting_name_reserved "$k" "$1" || val="${!k:-}"
+    if [[ -n "$git" ]] || ! setting_name_reserved "$k" "$1"; then val="${!k:-}"; fi
     at="${SETTING_AT[$k]:-environment}"
     if [[ -z "$val" ]]; then
-      val="${v[settings.$k.default]:-}"
-      at="$(mcp_manifest_at "settings.$k.default")"
+      val="${v[settings.$s.default]:-}"
+      at="$(mcp_manifest_at "settings.$s.default")"
     fi
     place[$k]="$at"
-    [[ "${v[settings.$k.lowercase]:-}" != 1 ]] || val="${val,,}"
+    [[ "${v[settings.$s.lowercase]:-}" != 1 ]] || val="${val,,}"
     items=("$val")
     if [[ " ${MCP_LIST_CONFIG[*]-} " == *" $k "* ]]; then
       # A list: an array (its items joined with a comma) or a string with
@@ -592,7 +639,7 @@ mcp_load_manifest() {  # <name> [--declared]
       [[ " ${MCP_REQUIRED_CONFIG[*]-} " != *" $k "* ]] || { mcp_manifest_missing "$k"; failed+="$k "; }
       continue
     fi
-    c="${v[settings.$k.check]:-}"
+    c="${v[settings.$s.check]:-}"
     [[ -n "$c" ]] || continue
     for it in "${items[@]}"; do
       fld=()
@@ -611,7 +658,7 @@ mcp_load_manifest() {  # <name> [--declared]
   # The secrets with for_each of a list that passed its check, also at
   # status 1: setup shows them (the github owner tokens).
   for k in ${v[secrets]:-}; do
-    [[ -n "${v[secrets.$k.for_each]+x}" && "$failed" != *" ${v[secrets.$k.for_each]} "* ]] || continue
+    [[ -n "${v[secrets.$k.for_each]+x}" && "$failed" != *" ${full[${v[secrets.$k.for_each]}]-} "* ]] || continue
     mcp_manifest_items "secrets.$k.for_each" || return 2
     for it in ${items[@]+"${items[@]}"}; do
       mcp_manifest_subst "secrets.$k.for_each" "$k" "$it" || return 2
@@ -637,7 +684,7 @@ mcp_load_manifest() {  # <name> [--declared]
     fe=""; items=("")
     if [[ -n "${v[servers.$i.for_each]+x}" ]]; then
       # A list that failed its check gives no servers.
-      [[ "$failed" != *" ${v[servers.$i.for_each]} "* ]] || continue
+      [[ "$failed" != *" ${full[${v[servers.$i.for_each]}]-} "* ]] || continue
       fe=1
       mcp_manifest_items "servers.$i.for_each" || return 2
     fi
@@ -1264,11 +1311,19 @@ write_file() {  # <path> <content>: replace atomically (new inode)
   mv -f "$tmp" "$1"
 }
 
-# 0 if module <name> has the git rules (a module from git, or a local module
-# with rules = "git"). No module has them yet: tickets 03 and 08 of the
-# modules from git fill this function.
+# 0 if module <name> has the git rules: a module of yours with rules =
+# "git" in its manifest. It reads only the manifest (toml_load, with its
+# cache), so it does not change the MCP_* variables of mcp_load. It keeps
+# TOML_SHA too. mcp_load_manifest makes the same decision from its own read
+# (bad-rules, rules-in-shared). Ticket 08 of the modules from git adds the
+# modules from git.
 mcp_has_git_rules() {  # <name>
-  return 1
+  local d sha="$TOML_SHA" rc=0
+  local -A manifest=()
+  d="$(mcp_find "$1")" && [[ -f "$d/module.toml" && "$(mcp_kind "$d")" == local ]] || return 1
+  toml_load manifest "$d/module.toml" manifest 2>/dev/null || rc=1
+  TOML_SHA="$sha"
+  (( ! rc )) && [[ "${manifest[rules]:-}" == git ]]
 }
 
 # MCP_ENABLED in the order of the starts: first the modules without git

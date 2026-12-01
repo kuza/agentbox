@@ -1,0 +1,30 @@
+format = 1
+rules = "git"
+egress = ["{URL.host}"]
+
+[settings.URL]
+required = true
+check = "url"
+help = "The URL of the site"
+
+[settings.TEAMS]
+list = true
+check = "name"
+lowercase = true
+
+[settings.MODE]
+default = "fast"
+
+[secrets."team_{item}"]
+for_each = "TEAMS"
+help = "The token of {item}"
+
+[[servers]]
+name = "{module}"
+url = "{URL.base}/mcp"
+description = "Jira at {URL}"
+
+[[servers]]
+for_each = "TEAMS"
+name = "{module}-{item}"
+url = "{URL.base}/{item}/mcp"

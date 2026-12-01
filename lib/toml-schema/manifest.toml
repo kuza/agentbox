@@ -21,6 +21,7 @@ format = { type = "int", required = true, newest = 1 }
 description = { type = "string" }
 own_secrets = { type = "list", items = '^[a-z0-9_]+$' }  # as a name in [secrets]
 egress = { type = "list" }
+rules = { type = "string" }  # "git": the rules of a module from git, for a module of yours
 
 [settings]
 type = "table"

@@ -1,0 +1,9 @@
+format = 1
+rules = "git"
+
+[settings.URL]
+check = "url"
+
+[[servers]]
+name = "{module}"
+url = "{URL.port}"

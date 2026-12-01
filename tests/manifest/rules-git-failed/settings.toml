@@ -1,0 +1,2 @@
+GITMOD_JIRA_CLOUD__TEAMS = ["red", "-blue"]
+URL = "https://other.example"

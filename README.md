@@ -737,6 +737,7 @@ The keys of `module.toml` (`lib/toml-schema/manifest.toml` has the full schema):
 | `[[servers]]` | One MCP server, one table for each. The keys of the table are below. A module needs at least one server |
 | `[images]` | `<name> = "<image>"` for each image that the code runs. `AB_UPGRADE` pulls them while the module is enabled, and `agentbox uninstall` removes them. Do not put the nginx image of agentbox (`$IMG_NGINX`) here: agentbox pulls it anyway |
 | `egress = [...]` | The hosts that the agent itself connects to (remote servers). agentbox adds them to the squid allowlist. A host can use substitutions (`"{BB4_URL.hostport}"`) |
+| `rules = "git"` | Only for a module of yours in `mcp.local/`. The module gets the rules of a module from git, so that you can test a module before you publish it. See [The rules of a module from git](#the-rules-of-a-module-from-git) |
 
 The keys of a setting:
 
@@ -787,13 +788,17 @@ A setting in a substitution must have a check, and `for_each` needs a setting wi
 
 If the manifest has an error, the start leaves the module out with `module.toml:<line>: <reason> (<code>)`. The other modules work. `tests/manifest/README` lists the error codes. An example is a server with `url = ""` (`empty-url`). agentbox refuses a module with the name `git`: this name is for modules from git in a later version.
 
+###### The rules of a module from git
+
+With `rules = "git"`, each setting gets a prefix. The full name of a setting has four parts. They are `GITMOD_`, the module name in upper case with `_` for `-`, `__`, and the name in the manifest (the short name). For example, the module `jira-cloud` with `[settings.URL]` reads `GITMOD_JIRA_CLOUD__URL` from `config.toml` or the environment. `agentbox setup`, the warnings and `agentbox uninstall` use the full name. The manifest uses the short name: in `[settings.URL]`, in `{URL}` and `{URL.base}`, and in `for_each = "URL"`. With these rules, the name of the module has only `a-z`, `0-9` and `-`, with no `--` and no `-` at the end (`bad-module-name`). A shared module cannot have the key `rules` (`rules-in-shared`).
+
 A shared module also has `module.index`, the names of its images and secrets for `agentbox uninstall` without Python ([Uninstall](#uninstall)). After a change of `module.toml`, run `./release.sh --index`. The tests fail if a `module.index` is not the index of its manifest.
 
 ###### Reserved names
 
 agentbox sets the settings of a module as shell variables. Thus a setting cannot have the name of a variable of agentbox, of bash or of the shell. `RESERVED_NAMES` in `lib/config.sh` has the full list of reserved names. A name is reserved if it matches one of these:
 
-- the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`;
+- the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. Exception: a module with `rules = "git"` can use the full names with its own prefix (`GITMOD_<MODULE>__*`);
 - the shell names `HOME`, `PATH`, `IFS`, `PWD`, `OLDPWD`, `SHELL`, `USER`, `LOGNAME`, `TERM`, `TZ`, `LANG` and `TMPDIR`;
 - the special variables of bash 5.3, for example `FUNCNEST`, `POSIXLY_CORRECT`, `RANDOM` and `REPLY`, and the families `COMP_*`, `READLINE_*` and `COPROC_*`;
 - the families of the globals of agentbox: `AGENT_*`, `CONFIG_*`, `CONVERT_*`, `EGRESS_*`, `ENVIRONMENT_*`, `FORWARD_*`, `FWD_*`, `GRAPHIFY_*`, `HOST_*`, `IMG_*`, `OLD_*`, `PI_*`, `RELEASE_*`, `SECRET_*`, `SERVICE_*`, `SETUP_*`, `SKILLS_*`, `TOML_*`, `TRIVY_*` and `USER_*`;

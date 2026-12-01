@@ -1,0 +1,8 @@
+format = 1
+rules = "git"
+
+[settings.URL]
+
+[[servers]]
+name = "jira"
+url = "https://a.example/mcp"

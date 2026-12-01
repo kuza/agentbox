@@ -1,0 +1,2 @@
+GITMOD_JIRA_CLOUD__URL = "not a url"
+GITMOD_JIRA_CLOUD__TEAMS = ["a|b"]

@@ -1,0 +1,6 @@
+format = 1
+rules = "git"
+
+[[servers]]
+name = "{module}"
+url = "https://a.example/mcp"

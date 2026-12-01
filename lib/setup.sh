@@ -499,7 +499,7 @@ setup_entries() {
 }
 
 setup_show() {
-  local i=0 kind name section="" mcp skills piexts egress mark text status entry key env="" keys=() more=()
+  local i=0 kind name d section="" mcp skills piexts egress mark text status entry key env="" keys=() more=()
   mcp="$(setup_get AB_MCP)"; mcp="${mcp//,/ }"
   skills="$(setup_get AB_SKILLS)"; skills="${skills//,/ }"
   piexts="$(setup_get AB_PI_EXTENSIONS)"; piexts="${piexts//,/ }"
@@ -528,7 +528,7 @@ setup_show() {
            # module that cannot be read.
            if setup_module_info "$name" >/dev/null; then
              text="$(setup_module_line "$name" 1)"
-             [[ "$(mcp_find "$name")" == "$USER_MCP_DIR/"* ]] && text="(yours) $text"
+             d="$(mcp_find "$name")" && [[ "$(mcp_kind "$d")" == local ]] && text="(yours) $text"
              setup_module_problem "$name"
              status="$(setup_module_status "$name" "$i")"
              # The note does not show a reserved name (PATH) from the environment.

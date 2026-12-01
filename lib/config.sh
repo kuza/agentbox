@@ -99,11 +99,22 @@ RESERVED_NAMES=(
   UPDATE_EVERY USERNS UV_PROJECT_ENVIRONMENT VERSION_RE WITH_TRIVY WORK_DIR
 )
 
-# 0 if a glob of RESERVED_NAMES matches <name>, a setting of the module
-# <module>. Setting names are upper case, so the match has no rule for the
-# case. Each caller gives <module>, but the result does not use it yet.
+# The prefix of the full setting names of the module <module> with git
+# rules: GITMOD_, the name in upper case with "_" for "-", and "__".
+# jira-cloud gives GITMOD_JIRA_CLOUD__.
+setting_git_prefix() {  # <module>
+  local n="${1^^}"
+  printf 'GITMOD_%s__\n' "${n//-/_}"
+}
+
+# 0 if <name>, a setting of the module <module>, is reserved: a glob of
+# RESERVED_NAMES matches it. Setting names are upper case, so the match has
+# no rule for the case. Exception: a module with git rules can use the
+# names with its own prefix (setting_git_prefix). Each other GITMOD_ name
+# stays reserved. For such a name, it needs mcp_has_git_rules (lib/mcp.sh).
 setting_name_reserved() {  # <name> <module>
   local glob
+  if [[ "$1" == GITMOD_* && "$1" == "$(setting_git_prefix "$2")"?* ]] && mcp_has_git_rules "$2"; then return 1; fi
   for glob in "${RESERVED_NAMES[@]}"; do
     # shellcheck disable=SC2053  # The item is a glob.
     [[ "$1" == $glob ]] && return 0

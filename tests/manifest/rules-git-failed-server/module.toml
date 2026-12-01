@@ -1,0 +1,18 @@
+format = 1
+rules = "git"
+
+[settings.URL]
+check = "url"
+
+[settings.TEAMS]
+list = true
+check = "name"
+
+[[servers]]
+name = "{module}"
+url = "{URL}/mcp"
+
+[[servers]]
+for_each = "TEAMS"
+name = "{module}-{item}"
+url = "https://jira.example/{item}/mcp"

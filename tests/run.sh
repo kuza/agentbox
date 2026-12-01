@@ -526,14 +526,15 @@ test_mcp_start_order() {
   assert_rc 0
   assert_eq "$(sed -n 's/^podman run -d --replace --name \(ab-mcp-[a-z]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -)" \
     "ab-mcp-zb ab-mcp-ya ab-mcp-xc" "the order of the starts"
-  # With git rules for zb and xc: they go after ya, in their order.
-  local order
-  order="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/mcp.sh"
-    MCP_ENABLED=(zb ya xc)
-    mcp_has_git_rules() { [[ "$1" != ya ]]; }
-    mcp_start_order | paste -sd' ' - )"
-  assert_eq "$order" "ya zb xc" "the two passes"
+  # With git rules for zb and xc: they go after ya, in their order. The
+  # sidecars are gone first, so that each module starts its sidecar again.
+  for m in zb xc; do sed -i '1a rules = "git"' "$CFG/mcp.local/$m/module.toml"; done
+  sed -i '/^ab-mcp-/d' "$STUB_DIR/running" "$STUB_DIR/labels"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(sed -n 's/^podman run -d --replace --name \(ab-mcp-[a-z]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -)" \
+    "ab-mcp-ya ab-mcp-zb ab-mcp-xc" "the two passes"
 }
 
 # The take-away of a module removes the copies of a sidecar whose container
@@ -945,6 +946,71 @@ test_mcp_local_module_and_override() {
   assert_file_has "$(cache squid-allow.conf)" 'dstdomain docs.internal.example$'
   assert_file_lacks "$(cache squid-allow.conf)" 'mcp.context7.com'
   assert_file_has "$(cache mcp-claude.json)" 'https://docs.internal.example/mcp'
+}
+
+# A module of yours with rules = "git" (stories 30, 31): its settings have
+# the full names GITMOD_<MODULE>__<short name> in config.toml, in the
+# environment and in the warnings. The manifest uses the short names. The
+# code still gets the values as variables with the full names.
+test_mcp_git_rules_full_names() {
+  setup "${FUNCNAME[0]}"
+  manifest_module jira-cloud 'format = 1' 'rules = "git"' 'egress = ["{URL.host}"]' \
+    '[settings.URL]' 'required = true' 'check = "url"' '[settings.TEAMS]' 'list = true' 'check = "name"' \
+    '[secrets."team_{item}"]' 'for_each = "TEAMS"' \
+    '[[servers]]' 'name = "{module}"' 'url = "{URL.base}/mcp"' \
+    '[[servers]]' 'for_each = "TEAMS"' 'name = "{module}-{item}"' 'url = "{URL.base}/{item}/mcp"'
+  printf '%s\n' "mcp_start() { echo \"url=\$GITMOD_JIRA_CLOUD__URL teams=\${MCP_ITEMS[GITMOD_JIRA_CLOUD__TEAMS]}\" > '$T/vars'; }" \
+    > "$CFG/mcp.local/jira-cloud/mcp.sh"
+  config "AB_MCP=jira-cloud" "GITMOD_JIRA_CLOUD__URL=https://jira.example/api" "GITMOD_JIRA_CLOUD__TEAMS=red"
+  secrets jira-cloud_team_red
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session|unknown key"
+  assert_file_has "$(cache mcp-claude.json)" '"jira-cloud": \{ "type": "http", "url": "https://jira.example/api/mcp" \}'
+  assert_file_has "$(cache mcp-claude.json)" '"jira-cloud-red": \{ "type": "http", "url": "https://jira.example/api/red/mcp" \}'
+  assert_file_has "$(cache squid-allow.conf)" 'dstdomain jira.example$'
+  assert_eq "$(cat "$T/vars" 2>/dev/null)" "url=https://jira.example/api teams=red" "the variables of its code"
+  # The environment wins over config.toml, by the full name.
+  ab_run GITMOD_JIRA_CLOUD__URL=https://env.example --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_file_has "$(cache mcp-claude.json)" '"jira-cloud": \{ "type": "http", "url": "https://env.example/mcp" \}'
+  # The short name is not a setting: a warning, and the module needs the
+  # full name. A failed check names the full name too.
+  sed -i -e '/^GITMOD_JIRA_CLOUD__URL/d' "$CFG/config.toml"
+  config "URL=https://short.example"
+  ab_run --
+  assert_skipped jira-cloud
+  assert_out "unknown key 'URL', ignored"
+  assert_out "'jira-cloud' left out of this session: it needs GITMOD_JIRA_CLOUD__URL in $CFG/config.toml"
+  ab_run GITMOD_JIRA_CLOUD__URL=ftp://x --
+  assert_skipped jira-cloud
+  assert_out "'jira-cloud' left out of this session: environment: GITMOD_JIRA_CLOUD__URL: .*\(url\)$"
+  # Turned off: its GITMOD_ keys give no warning. A GITMOD_ key that no
+  # module has still warns.
+  sed -i -e '/^AB_MCP/d' -e '/^URL/d' "$CFG/config.toml"
+  config "GITMOD_JIRA_CLOUD__URL=https://jira.example" "GITMOD_OTHER__URL=https://other.example"
+  ab_run --
+  assert_rc 0
+  assert_no_out "unknown key 'GITMOD_JIRA_CLOUD__"
+  assert_out "unknown key 'GITMOD_OTHER__URL', ignored"
+  # Without git rules, a GITMOD_ name stays reserved, also with the prefix
+  # of the module itself.
+  manifest_module plain 'format = 1' '[settings.GITMOD_PLAIN__URL]' '[[servers]]' 'name = "plain"' 'url = "https://plain.example/mcp"'
+  config "AB_MCP=plain"
+  ab_run --
+  assert_skipped plain
+  assert_out "'plain' left out of this session: GITMOD_PLAIN__URL is a reserved name: rename this setting"
+  # With git rules, only the names with the own prefix and a short name are
+  # free. Each other GITMOD_ name stays reserved.
+  local out
+  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/mcp.sh"
+    for n in GITMOD_JIRA_CLOUD__URL GITMOD_OTHER__URL GITMOD_JIRA_CLOUD__ GITMOD_JIRA__CLOUD__URL; do
+      if setting_name_reserved "$n" jira-cloud; then echo "reserved $n"; else echo "free $n"; fi
+    done | paste -sd' ' - )"
+  assert_eq "$out" "free GITMOD_JIRA_CLOUD__URL reserved GITMOD_OTHER__URL reserved GITMOD_JIRA_CLOUD__ reserved GITMOD_JIRA__CLOUD__URL" \
+    "the GITMOD_ names for a module with git rules"
 }
 
 # A test module of yours with only module.toml: a manifest module.
@@ -4975,6 +5041,54 @@ test_setup_manifest_module() {
   assert_out "TR_URL NEEDED · TR_TEAMS=Bad!"
 }
 
+# A module of yours with rules = "git" in the menu (story 31): "(yours)",
+# and the full names of its settings in the status line, in the questions,
+# in config.toml and in the reason of NOT USABLE.
+test_setup_git_rules_module() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  manifest_module jc 'format = 1' 'description = "Jira"' 'rules = "git"' \
+    '[settings.URL]' 'check = "url"' 'help = "The URL of Jira"' \
+    '[settings.TEAMS]' 'list = true' 'check = "name"' \
+    '[secrets."team_{item}"]' 'for_each = "TEAMS"' 'help = "The token of team {item}"' \
+    '[[servers]]' 'name = "{module}"' 'url = "{URL.base}/mcp"'
+  local jc; jc="$(setup_entry jc)"
+  setup_run "q\n"
+  assert_rc 0
+  assert_out "^ +$jc \\[ \\] jc +\\(yours\\) Jira$"
+  assert_out "GITMOD_JC__URL NEEDED · GITMOD_JC__TEAMS \\(default\\) · e $jc"
+  assert_no_out "NOT USABLE|reserved"
+  # On and off again before the save: the menu forgets the values and the
+  # secret.
+  setup_run "$jc\nhttps://jira.example\nred\nt1\n$jc\ns\n"
+  assert_rc 0
+  grep -q 'GITMOD_JC__' "$CFG/config.toml" && fail "a forgotten setting saved: $(cat "$CFG/config.toml")"
+  [[ -e "$STUB_DIR/secret-jc_team_red" ]] && fail "a forgotten secret stored"
+  setup_run "$jc\nhttps://jira.example\nred\nt1\ns\n"
+  assert_rc 0
+  assert_out "GITMOD_JC__URL \\(setting of jc, needed: The URL of Jira\\)"
+  assert_out "secret jc_team_red for jc \\(The token of team red;"
+  grep -qx 'GITMOD_JC__URL = "https://jira.example"' "$CFG/config.toml" || fail "URL not saved: $(cat "$CFG/config.toml")"
+  grep -qx 'GITMOD_JC__TEAMS = \["red"\]' "$CFG/config.toml" || fail "TEAMS not saved: $(cat "$CFG/config.toml")"
+  assert_eq "$(cat "$STUB_DIR/secret-jc_team_red" 2>/dev/null)" "t1" "the secret of the team"
+  setup_run "q\n"
+  assert_out "GITMOD_JC__URL=https://jira.example · GITMOD_JC__TEAMS=red · secret jc_team_red: stored · e $jc"
+  # A value from the environment, by the full name, wins and is named.
+  printf 'q\n' | env HOME="$T/home" PATH="$T/bin:$PATH" GITMOD_JC__URL=https://env.example \
+    bash "$AB/agentbox" setup > "$T/out" 2>&1
+  assert_out "GITMOD_JC__URL=https://env.example \\(environment\\)"
+  assert_out "Note: set in your environment, which wins over config.toml: GITMOD_JC__URL"
+  sed -i 's|^GITMOD_JC__URL = .*|GITMOD_JC__URL = "ftp://x"|' "$CFG/config.toml"
+  setup_run "q\n"
+  assert_out "NOT USABLE: $CFG/config.toml:[0-9]+: GITMOD_JC__URL: not an http"
+  # The for_each of the secret names the short name: a list that fails its
+  # check gives no secrets.
+  sed -i 's|^GITMOD_JC__TEAMS = .*|GITMOD_JC__TEAMS = ["red", "Bad!"]|' "$CFG/config.toml"
+  setup_run "q\n"
+  assert_out "GITMOD_JC__TEAMS=red,Bad! · NOT USABLE"
+  assert_no_out "jc_team_red"
+}
+
 # A module with a reserved setting name in the menu (stories 51, 53, 54):
 # NOT USABLE with the reason of the start, also while a setting is NEEDED.
 # The reason names the first reserved setting. The menu does not set the
@@ -6382,7 +6496,8 @@ manifest_case() {  # <dir>
     origin="$(sed -n 's/^origin=//p' "$1/context")"
     d="$T/manifest/${1##*/}"
     rm -rf -- "$d"
-    MCP_DIRS=("$d/local" "$d/shared")
+    USER_MCP_DIR="$d/local"
+    MCP_DIRS=("$USER_MCP_DIR" "$d/shared")
     mkdir -p "$d/$origin/$name"
     cp "$1/module.toml" "$d/$origin/$name/"
     mcp_load "$name" --declared || true
@@ -6403,6 +6518,7 @@ manifest_case() {  # <dir>
       for k in "${!MCP_SETTING_HELP[@]}"; do manifest_line "settings.$k.help" "${MCP_SETTING_HELP[$k]}"; done
       for k in "${!MCP_FIELD[@]}"; do manifest_line "field.$k" "${MCP_FIELD[$k]}"; done
       for k in "${!MCP_ITEMS[@]}"; do manifest_line "items.$k" "${MCP_ITEMS[$k]}"; done
+      for k in "${!MCP_SHORT[@]}"; do manifest_line "short.$k" "${MCP_SHORT[$k]}"; done
       i=0
       while IFS='|' read -r server url auth desc; do
         manifest_line "servers.$i.name" "$server"
@@ -6806,7 +6922,11 @@ test_uninstall_manifest_with_python() {
   sed -i 's/^IX_TEAMS = .*/IX_TEAMS = ["A", "b"]/' "$CFG/config.toml"
   # A module of yours with no index: Python reads its manifest.
   manifest_module yours 'format = 1' '[secrets.tok]' '[[servers]]' 'name = "yours"' 'url = "https://yours.example/mcp"'
-  secrets ix_tok ix_db ix_mcp_caller ix_team_a ix_team_b ix_team_gone ix_team_env yours_tok old_s github_pat_x
+  # A module with git rules: its values in config.toml by the full names.
+  manifest_module gm 'format = 1' 'rules = "git"' '[settings.TEAMS]' 'list = true' 'check = "name"' \
+    '[secrets."team_{item}"]' 'for_each = "TEAMS"' '[[servers]]' 'name = "gm"' 'url = "https://gm.example/mcp"'
+  config "GITMOD_GM__TEAMS=c" "TEAMS=d"
+  secrets ix_tok ix_db ix_mcp_caller ix_team_a ix_team_b ix_team_gone ix_team_env yours_tok old_s github_pat_x gm_team_c gm_team_d
   # An uninstall that keeps the secrets keeps the cache index too.
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$T/sysbin:$PATH" \
     bash "$T/tree/agentbox" uninstall --yes > "$T/out" 2>&1 < /dev/null
@@ -6814,7 +6934,7 @@ test_uninstall_manifest_with_python() {
   [[ -e "$(cache toml)" ]] && fail "the cache of the reader left"
   uninstall_all IX_TEAMS=env
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x" "secrets after --all"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x gm_team_d" "secrets after --all"
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
   assert_no_out "no index|cannot read|command not found"
 }
