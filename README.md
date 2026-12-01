@@ -780,6 +780,7 @@ Substitutions put the value of a setting into a text of the manifest. They work 
 - `{KEY}`: the value of the setting.
 - `{KEY.field}`: a field of its check, for example `{BB4_URL.hostport}` or `{BB4_URL.base}`.
 - `{item}`: the item, in a table with `for_each`.
+- `{module}`: the name of the module, for example in `url = "http://ab-mcp-{module}:8080/mcp"`.
 - `{{` and `}}`: a `{` and a `}`.
 
 A setting in a substitution must have a check, and `for_each` needs a setting with `list = true` and a check. agentbox refuses a substituted value with a `|`, a terminal control character (see Setup in detail), a space or bytes that are not UTF-8. If a setting in the name or the URL of a server has no value, the module needs it: `agentbox setup` shows "NEEDED". A field of a set value can be empty: for example `{C_URL.port}` when the value of `C_URL` has no port. If the URL of a server is then empty, the setting fails with the code `empty-field`. The start leaves the module out, as for a value that fails its check. `agentbox setup` shows "NOT USABLE" and the reason, and lets you correct the value. If a setting in an egress host has no value, agentbox leaves out that host.
@@ -820,6 +821,7 @@ agentbox runs `mcp.sh` only when it needs the code of the module: for `mcp_check
 | `MCP_SECRET[<name>]` | The Podman name of each secret of the module: each `[secrets.<name>]`, each secret of a `for_each` (`MCP_SECRET[pat_myorg]`), each name in `own_secrets`, and `mcp_caller` for the caller token |
 | `MCP_IMAGE[<name>]` | The image of each key in `[images]` (`MCP_IMAGE[server]`) |
 | `MCP_DIR` | The directory of the module |
+| `MCP_NAME` | The name of the module (`jira-cloud`). Use it in the names of the sidecars and the host services: `ab-mcp-$MCP_NAME` and `agentbox-mcp-$MCP_NAME` |
 
 Put the code in functions. The code outside the functions runs without `set -e`: if a command there fails, the start does not stop. An `exit` outside the functions makes the module broken. If `mcp.sh` sets a variable of the old format (`MCP_URL`, `MCP_SECRETS` and the others in [Converting a module](#converting-a-module)), agentbox refuses the module: the manifest holds the data.
 

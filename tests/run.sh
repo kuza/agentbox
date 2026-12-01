@@ -966,9 +966,9 @@ test_mcp_manifest_module_starts() {
   # for the start. mcp_load runs no code of it. It gets the variables
   # that mcp_bind sets.
   printf '%s\n' "echo sourced >> '$T/sourced'" \
-    "mcp_check() { echo checked >> '$T/checked'; }" \
+    "mcp_check() { echo \"checked \$MCP_NAME\" >> '$T/checked'; }" \
     'mcp_start() {' \
-    "  { echo \"site=\$TRACKER_SITE mode=\$TRACKER_MODE dir=\$MCP_DIR app=\${MCP_IMAGE[app]}\"" \
+    "  { echo \"name=\$MCP_NAME site=\$TRACKER_SITE mode=\$TRACKER_MODE dir=\$MCP_DIR app=\${MCP_IMAGE[app]}\"" \
     '    echo "teams=$TRACKER_TEAMS items=${MCP_ITEMS[TRACKER_TEAMS]} base=${MCP_FIELD[TRACKER_URL.base]}"' \
     '    for k in $(printf "%s\n" "${!MCP_SECRET[@]}" | sort); do echo "$k=${MCP_SECRET[$k]}"; done' \
     "  } > '$T/vars'" \
@@ -980,8 +980,8 @@ test_mcp_manifest_module_starts() {
   assert_rc 0
   assert_no_out "tracker' left out|unknown key 'TRACKER_SITE'|tracker' has the old format"
   assert_eq "$(cat "$T/sourced" 2>/dev/null)" $'sourced\nsourced' "the sources of its mcp.sh"
-  assert_eq "$(cat "$T/checked" 2>/dev/null)" checked "the runs of its mcp_check"
-  assert_eq "$(cat "$T/vars" 2>/dev/null)" "site=acme mode=fast dir=$CFG/mcp.local/tracker app=docker.io/x/app:1"$'\n'\
+  assert_eq "$(cat "$T/checked" 2>/dev/null)" "checked tracker" "the runs of its mcp_check"
+  assert_eq "$(cat "$T/vars" 2>/dev/null)" "name=tracker site=acme mode=fast dir=$CFG/mcp.local/tracker app=docker.io/x/app:1"$'\n'\
 "teams=red,blue items=red blue base=https://mcp.tracker.example"$'\n'\
 "db=tracker_db"$'\n'"mcp_caller=tracker_mcp_caller"$'\n'"team_blue=tracker_team_blue"$'\n'"team_red=tracker_team_red"$'\n'\
 "tok=tracker_tok" "the variables of its code"
@@ -1138,6 +1138,11 @@ test_mcp_manifest_module_checks() {
   ab_run A_CA="$T/caf"$'\xe9' --
   assert_skipped a
   assert_out "'a' left out of this session: .*the value has bytes that are not UTF-8 \(bad-value\)$"
+  # {module} has no fields: the reason says so.
+  manifest_module a 'format = 1' '[[servers]]' 'name = "a"' 'url = "http://ab-mcp-{module.host}:8080/mcp"'
+  ab_run --
+  assert_skipped a
+  assert_out "'a' left out of this session: .*/a/module.toml:2: servers.0.url: \{module.host\}: \{module\} has no fields \(bad-substitution\)$"
 }
 
 # The code of a manifest module can leave it out, with a reason. The output
@@ -1358,12 +1363,17 @@ EOF
   out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
     set -euo pipefail
     source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"
+    # The module "local" has no git rules.
     while IFS= read -r name; do
-      setting_name_reserved "$name" || echo "not reserved: $name"
+      setting_name_reserved "$name" local || echo "not reserved: $name"
     done < <(code_scan_names "$ROOT/agentbox" "$ROOT/run.sh" "$ROOT"/lib/*.sh; printf '%s\n' "${probes[@]}")
-    while IFS= read -r name; do
-      setting_name_reserved "$name" && echo "shared setting reserved: $name"
-    done < <(sed -n 's/^\[settings\.\([A-Za-z0-9_]*\)\].*/\1/p' "$ROOT"/mcp/*/module.toml)
+    local m
+    for m in "$ROOT"/mcp/*/module.toml; do
+      m="${m%/module.toml}"; m="${m##*/}"
+      while IFS= read -r name; do
+        setting_name_reserved "$name" "$m" && echo "shared setting reserved: $name"
+      done < <(sed -n 's/^\[settings\.\([A-Za-z0-9_]*\)\].*/\1/p' "$ROOT/mcp/$m/module.toml")
+    done
     echo end
   )"
   assert_eq "$out" "end" "the names that the rule does not refuse"
@@ -4663,13 +4673,15 @@ test_setup_secrets() {
   setup_run "e $anthropic\ns\n"
   assert_out "e is for MCP modules"
   assert_out "nothing to save"
-  # The mcp_secret_value of a manifest module runs through mcp_bind.
-  manifest_module sv 'format = 1' '[secrets.tok]' 'help = "The token"' \
+  # The mcp_secret_value of a manifest module runs through mcp_bind. It
+  # gets the name of the module and the values of its settings.
+  manifest_module sv 'format = 1' '[settings.SV_SITE]' '[secrets.tok]' 'help = "The token"' \
     '[[servers]]' 'name = "sv"' 'url = "https://sv.example/mcp"'
-  printf '%s\n' 'echo "sv is sourced"' 'mcp_secret_value() { printf "made:%s" "$2"; }' > "$CFG/mcp.local/sv/mcp.sh"
+  printf '%s\n' 'echo "sv is sourced"' 'mcp_secret_value() { printf "made:%s:%s:%s" "$2" "$MCP_NAME" "$SV_SITE"; }' > "$CFG/mcp.local/sv/mcp.sh"
+  echo 'SV_SITE = "acme"' >> "$CFG/config.toml"
   local sv; sv="$(setup_entry sv)"
-  setup_run "$sv\nabc\ns\n"
-  assert_eq "$(cat "$STUB_DIR/secret-sv_tok" 2>/dev/null)" "made:abc" "secret of a manifest module"
+  setup_run "$sv\n\nabc\ns\n"
+  assert_eq "$(cat "$STUB_DIR/secret-sv_tok" 2>/dev/null)" "made:abc:sv:acme" "secret of a manifest module"
   return 0
 }
 

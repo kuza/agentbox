@@ -104,6 +104,7 @@ A template is text with these substitutions:
 - {SETTING}: the value of the setting. The setting must have a check.
 - {SETTING.field}: a field of its check (see "The built-in checks").
 - {item}: the item, in a table with for_each only.
+- {module}: the name of the module. It has no fields.
 - {{ and }}: a literal { and }.
 
 Any other { or } is an error. The unit does not expand a substituted
@@ -235,12 +236,13 @@ duplicate-server    Two servers of the manifest have the same name. The
                     line of the second [[servers]].
 unknown-check       The check of a setting is not a built-in check.
                     The line of its [settings.<KEY>] header.
-bad-substitution    A substitution is not {SETTING}, {SETTING.field} or
-                    {item}: a setting that the manifest does not have, a
-                    field that its check does not give (a list setting
-                    has no fields), {item} in a table with no for_each,
-                    or a { or } with no pair (write {{ and }}). Also a
-                    for_each that names a setting with no list = true.
+bad-substitution    A substitution is not {SETTING}, {SETTING.field},
+                    {item} or {module}: a setting that the manifest does
+                    not have, a field that its check does not give (a
+                    list setting and {module} have no fields), {item} in
+                    a table with no for_each, or a { or } with no pair
+                    (write {{ and }}). Also a for_each that names a
+                    setting with no list = true.
 unchecked-setting   A substitution or a for_each uses a setting with no
                     check.
 bad-value           A substituted value has a "|", a terminal control

@@ -99,9 +99,10 @@ RESERVED_NAMES=(
   UPDATE_EVERY USERNS UV_PROJECT_ENVIRONMENT VERSION_RE WITH_TRIVY WORK_DIR
 )
 
-# 0 if a glob of RESERVED_NAMES matches <name>. Setting names are upper
-# case, so the match has no rule for the case.
-setting_name_reserved() {  # <name>
+# 0 if a glob of RESERVED_NAMES matches <name>, a setting of the module
+# <module>. Setting names are upper case, so the match has no rule for the
+# case. Each caller gives <module>, but the result does not use it yet.
+setting_name_reserved() {  # <name> <module>
   local glob
   for glob in "${RESERVED_NAMES[@]}"; do
     # shellcheck disable=SC2053  # The item is a glob.
@@ -110,22 +111,22 @@ setting_name_reserved() {  # <name>
   return 1
 }
 
-# The names of <keys> that are not reserved (setting_name_reserved), in
-# their order, on one line. The menu reads, sets, shows and forgets only
-# these.
-settings_not_reserved() {  # <keys...>
+# The names of <keys> of the module <module> that are not reserved
+# (setting_name_reserved), in their order, on one line. The menu reads,
+# sets, shows and forgets only these.
+settings_not_reserved() {  # <module> <keys...>
   local key out=()
-  for key in "$@"; do setting_name_reserved "$key" || out+=("$key"); done
+  for key in "${@:2}"; do setting_name_reserved "$key" "$1" || out+=("$key"); done
   echo "${out[*]-}"
 }
 
-# The reason that a module with the settings <keys> cannot be used: its
-# first setting with a reserved name. The start and the menu show it.
-# Status 1 if no setting has a reserved name.
-setting_reserved_reason() {  # <keys...>
+# The reason that the module <module> with the settings <keys> cannot be
+# used: its first setting with a reserved name. The start and the menu show
+# it. Status 1 if no setting has a reserved name.
+setting_reserved_reason() {  # <module> <keys...>
   local key
-  for key in "$@"; do
-    setting_name_reserved "$key" || continue
+  for key in "${@:2}"; do
+    setting_name_reserved "$key" "$1" || continue
     echo "$key is a reserved name: rename this setting"
     return 0
   done

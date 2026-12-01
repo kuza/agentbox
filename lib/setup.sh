@@ -68,7 +68,7 @@ setup_prime() {
     read -ra more <<<"$(sed -n 2p <<<"$info")"
     # A reserved name (lib/config.sh) is not read: unset in the subshell
     # below, PATH or IFS would break it.
-    read -ra more <<<"$(settings_not_reserved ${more[@]+"${more[@]}"})"
+    read -ra more <<<"$(settings_not_reserved "$n" ${more[@]+"${more[@]}"})"
     keys+=(${more[@]+"${more[@]}"})
     SETUP_LISTS+="$(sed -n 8p <<<"$info") "
   done < <(mcp_names | sort)
@@ -209,7 +209,7 @@ setup_module_info() {  # <name>
       setup_load_or_exit "$1"
       # Its settings as they are now in the menu, then again: secrets and
       # servers can follow a setting (github: GH_OWNERS).
-      setup_apply_settings ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}
+      setup_apply_settings "$1" ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}
       setup_load_or_exit "$1"
       echo "${MCP_DESCRIPTION:-}"
       echo "${MCP_CONFIG[*]-}"
@@ -263,7 +263,7 @@ setup_module_line() {  # <name> <n>
 # (mcp_bind): the code gets the settings as variables.
 setup_module_reserved() {  # <name>
   # shellcheck disable=SC2046  # the keys are words
-  setting_reserved_reason $(setup_module_line "$1" 2)
+  setting_reserved_reason "$1" $(setup_module_line "$1" 2)
 }
 
 # The help of <name> from line <n> of the module info; empty if none.
@@ -288,7 +288,7 @@ setup_secret_value() {  # <module> <secret> <typed>
   (
     setup_module_reserved "$1" >/dev/null && exit 1
     # shellcheck disable=SC2046  # the keys are words
-    setup_apply_settings $(setup_module_line "$1" 2)
+    setup_apply_settings "$1" $(setup_module_line "$1" 2)
     rc=0; mcp_load "$1" >/dev/null 2>&1 || rc=$?
     (( rc <= 1 )) || exit 1
     mcp_bind "$1" >/dev/null 2>&1 || exit 1
@@ -377,8 +377,8 @@ setup_module_settings() {  # <name> [all]
   if ! setup_module_info "$1" >/dev/null; then echo "  module $1: $(setup_module_reason "$1")"; return; fi
   keys="$(setup_module_line "$1" 2)"; req="$(setup_module_line "$1" 3)"
   # The menu does not edit a setting with a reserved name.
-  for k in $keys; do why="$(setting_reserved_reason "$k")" && echo "  $why"; done
-  for k in $(settings_not_reserved $keys); do
+  for k in $keys; do why="$(setting_reserved_reason "$1" "$k")" && echo "  $why"; done
+  for k in $(settings_not_reserved "$1" $keys); do
     # In this shell: a changed setting empties the cache, and $(...) would
     # make the info again for each call.
     setup_module_info "$1" >/dev/null
@@ -399,11 +399,12 @@ setup_module_settings() {  # <name> [all]
   for s in $(setup_module_line "$1" 4); do setup_ask_secret "$s" "$1" ${2:+replace}; done
 }
 
-# Sets <keys> as they are now in the menu, saved or not; the environment
-# wins, as for run.sh. It does not set a key with a reserved name
-# (setting_name_reserved). SETTING_AT gets the place of each value: its line in
-# config.toml, or "setup (not saved)". For a subshell that loads a module.
-setup_apply_settings() {  # <keys...>
+# Sets <keys> of the module <module> as they are now in the menu, saved or
+# not; the environment wins, as for run.sh. It does not set a key with a
+# reserved name (setting_name_reserved). SETTING_AT gets the place of each
+# value: its line in config.toml, or "setup (not saved)". For a subshell
+# that loads a module.
+setup_apply_settings() {  # <module> <keys...>
   local k v
   for k in $(settings_not_reserved "$@"); do
     [[ -n "${!k+x}" ]] && continue
@@ -432,7 +433,7 @@ setup_module_problem_now() {  # <name>
     setup_module_info "$1" >/dev/null || exit 0
     setup_module_reserved "$1" && exit 0
     # shellcheck disable=SC2046  # the keys are words
-    setup_apply_settings $(setup_module_line "$1" 2)
+    setup_apply_settings "$1" $(setup_module_line "$1" 2)
     rc=0; mcp_load "$1" >/dev/null 2>&1 || rc=$?
     (( rc == 1 && ${#MCP_MISSING[@]} )) && exit 0
     (( rc == 1 )) && { echo "$MCP_PROBLEM"; exit 0; }
@@ -456,7 +457,7 @@ setup_module_forget() {  # <name>
   for k in $(setup_module_line "$1" 4); do unset "SETUP_SECRETS[$k]"; done
   # Not a reserved name: AB_MCP holds the change that turned it off.
   # shellcheck disable=SC2046  # the keys are words
-  for k in $(settings_not_reserved $(setup_module_line "$1" 2)); do unset "SETUP_NEW[$k]"; done
+  for k in $(settings_not_reserved "$1" $(setup_module_line "$1" 2)); do unset "SETUP_NEW[$k]"; done
   # Its settings changed: its info (secrets from a setting) is made again.
   SETUP_INFO=(); SETUP_REASON=(); SETUP_PROBLEM=()
 }
@@ -469,7 +470,7 @@ setup_module_status() {  # <name> <n>
   keys="$(setup_module_line "$1" 2)"; missing="$(setup_module_line "$1" 7)"; secrets="$(setup_module_line "$1" 4)"
   problem="${SETUP_PROBLEM[$1]:-}"   # setup_show fills it
   [[ -n "$keys$secrets$problem" ]] || return 0
-  for k in $(settings_not_reserved $keys); do
+  for k in $(settings_not_reserved "$1" $keys); do
     v="$(setup_get "$k")"
     if [[ -n "${!k+x}" ]]; then out+=" · $k=$(mcp_shown_text "${!k}") (environment)"
     elif [[ -n "$v" ]]; then out+=" · $k=$v"
@@ -532,7 +533,7 @@ setup_show() {
              status="$(setup_module_status "$name" "$i")"
              # The note does not show a reserved name (PATH) from the environment.
              # shellcheck disable=SC2046  # the keys are words
-             read -ra more <<<"$(settings_not_reserved $(setup_module_line "$name" 2))"
+             read -ra more <<<"$(settings_not_reserved "$name" $(setup_module_line "$name" 2))"
              keys+=(${more[@]+"${more[@]}"})
            else
              text="($(setup_module_reason "$name"))"

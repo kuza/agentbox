@@ -1,0 +1,5 @@
+format = 1
+
+[[servers]]
+name = "tracker"
+url = "http://ab-mcp-{module}:8080/mcp"

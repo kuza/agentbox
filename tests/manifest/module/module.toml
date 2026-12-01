@@ -1,0 +1,22 @@
+format = 1
+egress = ["{module}.example.com"]
+
+[settings.JC_ORGS]
+list = true
+check = "name"
+
+[secrets."pat_{item}"]
+for_each = "JC_ORGS"
+help = "The token of {item} for {module}"
+
+[[servers]]
+name = "{module}"
+url = "http://ab-mcp-{module}:8080/mcp"
+description = "{{module}} is {module}"
+caller = true
+
+[[servers]]
+for_each = "JC_ORGS"
+name = "{module}-{item}"
+url = "http://ab-mcp-{module}-{item}:8080/mcp"
+description = "{module} for {item}"

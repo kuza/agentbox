@@ -12,7 +12,8 @@
 # it. It must not set a variable of MCP_OLD_VARS: the manifest holds the
 # data. Code outside the functions runs without set -e, and an exit there
 # makes the module broken. The README section "The code: mcp.sh" gives its
-# inputs (MCP_SECRET, MCP_IMAGE, MCP_FIELD, MCP_ITEMS). It can define:
+# inputs (MCP_NAME, MCP_SECRET, MCP_IMAGE, MCP_FIELD, MCP_ITEMS). It can
+# define:
 #
 #   mcp_check()          optional: checks the module's settings once they
 #                        are read; prints what is wrong, one line each, and
@@ -27,7 +28,7 @@
 #                        its files through sidecar_copy <container> <file>
 #                        [name], never directly. Give a file of the user a
 #                        fixed [name]. Name the sidecars ab-mcp-<name> or
-#                        ab-mcp-<name>-<part> (<name> the module's): run.sh
+#                        ab-mcp-<name>-<part> (<name> is MCP_NAME): run.sh
 #                        removes such containers that no enabled module
 #                        started, except a skipped module's (mcp_skip). A
 #                        program that must run on the host goes through
@@ -111,10 +112,11 @@ mcp_load_again() {  # <name>
 # code (MCP_FORMAT=manifest). A module with only mcp.sh (an old-format
 # module) gives 2, and MCP_PROBLEM is the text of mcp_old_format.
 # MCP_SERVERS has the servers, only without --declared (with MCP_EGRESS).
-# MCP_SECRET_HELP_OF[<secret>] holds the help of each secret.
+# MCP_SECRET_HELP_OF[<secret>] holds the help of each secret. MCP_NAME
+# gets <name>: the code of the module and the substitution {module} use it.
 mcp_load() {  # <name> [--declared]
   unset -f mcp_start mcp_secret_value mcp_check
-  MCP_PROBLEM=""; MCP_FORMAT=""; MCP_MANIFEST_SHA=""; MCP_MISSING=(); MCP_FAILED=(); MCP_LIST_CONFIG=(); MCP_FOR_EACH_SECRETS=()
+  MCP_NAME="$1"; MCP_PROBLEM=""; MCP_FORMAT=""; MCP_MANIFEST_SHA=""; MCP_MISSING=(); MCP_FAILED=(); MCP_LIST_CONFIG=(); MCP_FOR_EACH_SECRETS=()
   MCP_URL=""; MCP_DESCRIPTION=""; MCP_CALLER_SECRET=""; MCP_SERVERS=(); MCP_SECRETS_BY_SETTING=()
   MCP_CONFIG=(); MCP_REQUIRED_CONFIG=(); MCP_SECRETS=(); MCP_SECRET_HELP=(); MCP_OWN_SECRETS=(); MCP_EGRESS=(); MCP_IMAGES=()
   declare -gA MCP_SECRET_HELP_OF=() MCP_SETTING_HELP=() MCP_IMAGE=() MCP_SECRET=() MCP_VALUE=() MCP_FIELD=() MCP_ITEMS=()
@@ -342,11 +344,11 @@ mcp_valid_file() {  # <value>
 }
 
 # Expands the substitutions of <template> into sub, for mcp_load_manifest
-# (its v, l and f): {SETTING}, {SETTING.field}, {item} with <item>, and
-# {{ and }} for { and }. A setting goes in only when it has a check. A value
-# with a |, a terminal control character (mcp_shown_into) or a space gives
-# an error. Status 2, with
-# MCP_PROBLEM, for a bad template or value. <path> names the key.
+# (its v, l and f): {SETTING}, {SETTING.field}, {item} with <item>,
+# {module} with MCP_NAME, and {{ and }} for { and }. A setting goes in only
+# when it has a check. A value with a |, a terminal control character
+# (mcp_shown_into) or a space gives an error. Status 2, with MCP_PROBLEM,
+# for a bad template or value. <path> names the key.
 # sub_unset lists the settings with no value that the template uses, and
 # the settings in failed (of mcp_load_manifest), which give empty text.
 # sub_empty is "<KEY>.<field>" for the first field of a setting with a value
@@ -366,6 +368,8 @@ mcp_manifest_subst() {  # <path> <template> [<item>]
     elif [[ "$name" == item ]]; then
       (( $# > 2 )) || why="{item} needs for_each in its table"
       val="${3:-}"
+    elif [[ "$name" == module ]]; then val="$MCP_NAME"
+    elif [[ "$key" == module ]]; then why="{$name}: {module} has no fields"
     elif [[ " ${MCP_CONFIG[*]-} " != *" $key "* ]]; then why="{$name}: $key is not a setting of the manifest"
     elif [[ -z "${v[settings.$key.check]:-}" ]]; then why="{$name}: the setting $key has no check"; code="unchecked-setting"
     elif [[ "${failed-}" == *" $key "* ]]; then sub_unset+="$key "  # it failed its check: empty text
@@ -384,7 +388,7 @@ mcp_manifest_subst() {  # <path> <template> [<item>]
       MCP_PROBLEM="$(mcp_manifest_at "$1"): $1: $why ($code)"
       return 2
     fi
-    [[ "$name" == item || -n "${MCP_VALUE[$key]-}" ]] || sub_unset+="$key "
+    [[ "$name" == item || "$name" == module || -n "${MCP_VALUE[$key]-}" ]] || sub_unset+="$key "
     sub+="$val"
   done
   sub+="$t"
@@ -560,7 +564,7 @@ mcp_load_manifest() {  # <name> [--declared]
     # so only the menu gets here. A variable of its shell (HOSTNAME) is not
     # a value of the setting.
     val=""
-    setting_name_reserved "$k" || val="${!k:-}"
+    setting_name_reserved "$k" "$1" || val="${!k:-}"
     at="${SETTING_AT[$k]:-environment}"
     if [[ -z "$val" ]]; then
       val="${v[settings.$k.default]:-}"
@@ -786,7 +790,7 @@ mcp_init() {
     # A setting with a reserved name would change agentbox or the shell
     # (lib/config.sh, RESERVED_NAMES): left out, and its sidecars stay.
     # The warning names the first such setting of the manifest.
-    if why="$(setting_reserved_reason ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"})"; then
+    if why="$(setting_reserved_reason "$name" ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"})"; then
       ab_warn "MCP module '$name' left out of this session: $why"
       MCP_SKIPPED+=("$(mcp_owner_key "$name")")
       continue

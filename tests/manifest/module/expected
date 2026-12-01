@@ -1,0 +1,15 @@
+caller_secret=jira-cloud_mcp_caller
+egress.0=jira-cloud.example.com
+items.JC_ORGS=acme
+secret.mcp_caller=jira-cloud_mcp_caller
+secret.pat_acme=jira-cloud_pat_acme
+secret_help.jira-cloud_pat_acme=The token of acme for jira-cloud
+secrets.0=jira-cloud_pat_acme
+servers.0.caller=1
+servers.0.description={module} is jira-cloud
+servers.0.name=jira-cloud
+servers.0.url=http://ab-mcp-jira-cloud:8080/mcp
+servers.1.description=jira-cloud for acme
+servers.1.name=jira-cloud-acme
+servers.1.url=http://ab-mcp-jira-cloud-acme:8080/mcp
+settings.JC_ORGS=acme
