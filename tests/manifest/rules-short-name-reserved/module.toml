@@ -1,0 +1,9 @@
+format = 1
+rules = "git"
+
+[settings.PATH]
+check = "uri"
+
+[[servers]]
+name = "{module}"
+url = "https://jc.example/mcp"

@@ -1,0 +1,3 @@
+servers.0.name=jc
+servers.0.url=https://jc.example/mcp
+settings.A__B=x

@@ -7,13 +7,14 @@
 # only mcp.sh is an old-format module: it does not load (mcp_old_format).
 #
 # The code of a module is its optional mcp.sh. mcp_bind sources it on the
-# host, in a subshell, with the settings of the manifest as variables. So
+# host, in a subshell, with the settings of the manifest as variables (a
+# module with git rules: only in the arrays, by the short names). So
 # it is code with the same trust as run.sh: read a module before you enable
 # it. It must not set a variable of MCP_OLD_VARS: the manifest holds the
 # data. Code outside the functions runs without set -e, and an exit there
 # makes the module broken. The README section "The code: mcp.sh" gives its
-# inputs (MCP_NAME, MCP_SECRET, MCP_IMAGE, MCP_FIELD, MCP_ITEMS). It can
-# define:
+# inputs (MCP_NAME, MCP_SECRET, MCP_IMAGE, MCP_VALUE, MCP_FIELD,
+# MCP_ITEMS). It can define:
 #
 #   mcp_check()          optional: checks the module's settings once they
 #                        are read; prints what is wrong, one line each, and
@@ -146,8 +147,32 @@ mcp_load() {  # <name> [--declared]
 MCP_OLD_VARS=(MCP_URL MCP_DESCRIPTION MCP_CALLER_SECRET MCP_SERVERS MCP_SECRETS_BY_SETTING MCP_CONFIG
   MCP_REQUIRED_CONFIG MCP_SECRETS MCP_SECRET_HELP MCP_OWN_SECRETS MCP_EGRESS MCP_IMAGES)
 
+# The short names that a module with git rules cannot have, as globs
+# (reserved-short-name). The code of such a module gets no variable for a
+# setting, so this list is a second defense only. It is a copy of a part of
+# RESERVED_NAMES of v0.3.0: the first line of the prefixes, the shell names,
+# the special variables of bash 5.3, and the block that bash reads or sets
+# outside "Shell Variables" (TEXTDOMAIN, TEXTDOMAINDIR, COPROC_*). That
+# block is in the list because these names also change the shell. The
+# list can lose a name later, but it cannot get a new one.
+# Frozen: this list does not grow after v0.4.0. A new name here would
+# refuse a published module. Add a new name to RESERVED_NAMES only.
+MCP_RESERVED_SHORT=(
+  'AB_*' 'MCP_*' 'GITMOD_*' 'BASH*' 'GIT_*' 'LD_*' 'XDG_*' 'LC_*'
+  HOME PATH IFS PWD OLDPWD SHELL USER LOGNAME TERM TZ LANG TMPDIR
+  CDPATH CHILD_MAX COLUMNS COMPREPLY 'COMP_*' COPROC DIRSTACK EMACS ENV EPOCHREALTIME EPOCHSECONDS EUID
+  EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBIGNORE GLOBSORT GROUPS HISTCMD HISTCONTROL HISTFILE
+  HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT HOSTFILE HOSTNAME HOSTTYPE IGNOREEOF INPUTRC
+  INSIDE_EMACS LINENO LINES MACHTYPE MAIL MAILCHECK MAILPATH MAPFILE OPTARG OPTERR OPTIND OSTYPE
+  PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1 PS2 PS3 PS4 RANDOM 'READLINE_*'
+  REPLY SECONDS SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT UID
+  TEXTDOMAIN TEXTDOMAINDIR 'COPROC_*'
+)
+
 # Runs the code of the manifest module that mcp_load loaded with status 0
-# or 1. It sets the settings as variables and sources the mcp.sh. With
+# or 1. It sets the settings as variables and sources the mcp.sh. A module
+# with git rules gets no variables: it gets the short names in the arrays
+# (mcp_bind_short). With
 # --check, it also runs mcp_check: give --check only after status 0.
 # Status 0: usable, also for a module with no mcp.sh. Status 1: mcp_check
 # found a problem. Status 2: the mcp.sh is broken, stops at its top level
@@ -167,7 +192,11 @@ mcp_bind() {  # <name> [--check]
     echo "its mcp.sh does not parse (bash -n $MCP_DIR/mcp.sh)"
     return 2
   fi
-  for _mcp_k in ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; do printf -v "$_mcp_k" '%s' "${MCP_VALUE[$_mcp_k]-}"; done
+  if (( ${#MCP_SHORT[@]} )); then
+    mcp_bind_short
+  else
+    for _mcp_k in ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; do printf -v "$_mcp_k" '%s' "${MCP_VALUE[$_mcp_k]-}"; done
+  fi
   # A "declare -g" in mcp.sh goes past the locals of mcp_bind_source.
   _mcp_old="$(declare -p "${MCP_OLD_VARS[@]}" 2>/dev/null)" || true
   mcp_bind_source || return 2
@@ -179,6 +208,26 @@ mcp_bind() {  # <name> [--check]
   # Its status does not count, only what it prints.
   _mcp_why="$(mcp_check || true)"
   [[ -z "$_mcp_why" ]] || { printf '%s\n' "$_mcp_why"; return 1; }
+}
+
+# The values for the code of a module with git rules, for mcp_bind: no
+# variable for a setting. MCP_VALUE, MCP_ITEMS and MCP_FIELD become copies
+# with the short names (MCP_SHORT) as keys, so a short name cannot change
+# PATH or a global of agentbox. The variables with the full names go too:
+# they have the raw values of config.toml or the environment, and the code
+# must not depend on the name of the module. Run it only in the subshell
+# of mcp_bind.
+mcp_bind_short() {
+  local k s
+  unset -v ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}
+  local -A short_val=() short_items=() short_field=()
+  for k in "${!MCP_VALUE[@]}"; do short_val[${MCP_SHORT[$k]-$k}]="${MCP_VALUE[$k]}"; done
+  for k in "${!MCP_ITEMS[@]}"; do short_items[${MCP_SHORT[$k]-$k}]="${MCP_ITEMS[$k]}"; done
+  for k in "${!MCP_FIELD[@]}"; do s="${k%%.*}"; short_field[${MCP_SHORT[$s]-$s}.${k#*.}]="${MCP_FIELD[$k]}"; done
+  MCP_VALUE=(); MCP_ITEMS=(); MCP_FIELD=()
+  for k in "${!short_val[@]}"; do MCP_VALUE[$k]="${short_val[$k]}"; done
+  for k in "${!short_items[@]}"; do MCP_ITEMS[$k]="${short_items[$k]}"; done
+  for k in "${!short_field[@]}"; do MCP_FIELD[$k]="${short_field[$k]}"; done
 }
 
 # Sources the mcp.sh for mcp_bind. Locals hide the old MCP_* variables of
@@ -424,6 +473,36 @@ mcp_manifest_secret_at() {  # <name>
   echo "$at"
 }
 
+# The path that has the line of the header of [settings.<name>], for
+# mcp_manifest_at: a key in the table, or the name record (the line of
+# the first table of settings). Else a path with no line.
+mcp_manifest_setting_at() {  # <name>
+  local key
+  for key in required default check lowercase list help; do
+    [[ -z "${l[settings.$1.$key]+x}" ]] || { echo "settings.$1.$key"; return 0; }
+  done
+  if [[ "${v[settings]%% *}" == "$1" ]]; then echo settings; else echo "settings.$1"; fi
+}
+
+# 0 if <name> can be a short setting name, for mcp_load_manifest with git
+# rules. A short name with "__" (bad-short-name) or from MCP_RESERVED_SHORT
+# (reserved-short-name) gives status 2, with MCP_PROBLEM.
+mcp_manifest_short_ok() {  # <name>
+  local glob at
+  at="$(mcp_manifest_setting_at "$1")"
+  if [[ "$1" == *__* ]]; then
+    MCP_PROBLEM="$(mcp_manifest_at "$at"): settings.$1: with git rules, a setting name cannot have \"__\": rename this setting (bad-short-name)"
+    return 2
+  fi
+  for glob in "${MCP_RESERVED_SHORT[@]}"; do
+    # shellcheck disable=SC2053  # The item is a glob.
+    if [[ "$1" == $glob ]]; then
+      MCP_PROBLEM="$(mcp_manifest_at "$at"): settings.$1: with git rules, $1 is a reserved name: rename this setting (reserved-short-name)"
+      return 2
+    fi
+  done
+}
+
 # The items of the setting that the for_each at <path> names, into items,
 # for mcp_load_manifest. The setting needs list = true and a check. The
 # for_each names the setting as the manifest does (mcp_manifest_subst).
@@ -517,6 +596,7 @@ mcp_load_manifest() {  # <name> [--declared]
   MCP_DESCRIPTION="${v[description]:-}"
   read -ra all <<<"${v[settings]:-}"
   for s in ${all[@]+"${all[@]}"}; do
+    [[ -z "$git" ]] || mcp_manifest_short_ok "$s" || return 2
     k="$pre$s"
     [[ -z "$git" ]] || MCP_SHORT[$k]="$s"
     full[$s]="$k"

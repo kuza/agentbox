@@ -96,7 +96,9 @@ setting [settings.URL] give GITMOD_JIRA_CLOUD__URL. config.toml, the
 environment, the dump and the messages use the full name. The manifest
 uses the short name: in [settings.<name>], in a substitution ({URL},
 {URL.base}) and in for_each. Without git rules, the two names are the
-same.
+same. With git rules, a short name cannot have "__" (bad-short-name), and
+it cannot be in the fixed list of reserved short names
+(reserved-short-name).
 
 
 Lists and substitutions
@@ -169,7 +171,8 @@ first error:
 
 1. bad-format, reserved-name, bad-rules, rules-in-shared,
    bad-module-name.
-2. Each setting in its order: unknown-check.
+2. Each setting in its order: bad-short-name, reserved-short-name (only
+   with git rules), unknown-check.
 3. Each secret in its order: reserved-secret, and bad-substitution for
    {item} in a secret with no for_each.
    Then each item of own_secrets in its order: reserved-secret, and
@@ -247,6 +250,14 @@ bad-module-name     The module has git rules, and its name has a
                     character other than a-z, 0-9 and "-", has "--", or
                     ends with "-". The name is not a key, so the error
                     has no line.
+bad-short-name      The module has git rules, and the short name of a
+                    setting has "__". The line of its [settings.<KEY>]
+                    header.
+reserved-short-name The module has git rules, and the short name of a
+                    setting matches a glob of the fixed list
+                    MCP_RESERVED_SHORT (lib/mcp.sh). The list does not
+                    grow after v0.4.0.
+                    The line of its [settings.<KEY>] header.
 reserved-secret     The manifest has [secrets.mcp_caller], or mcp_caller in
                     own_secrets. agentbox makes this secret for a server
                     with caller = true. The line of the table header, or

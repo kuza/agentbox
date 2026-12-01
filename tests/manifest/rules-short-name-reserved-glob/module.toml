@@ -1,0 +1,12 @@
+format = 1
+rules = "git"
+
+[settings.URL]
+check = "url"
+
+[settings.LC_ALL]
+default = "C"
+
+[[servers]]
+name = "{module}"
+url = "https://jc.example/mcp"

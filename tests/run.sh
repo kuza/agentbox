@@ -948,10 +948,11 @@ test_mcp_local_module_and_override() {
   assert_file_has "$(cache mcp-claude.json)" 'https://docs.internal.example/mcp'
 }
 
-# A module of yours with rules = "git" (stories 30, 31): its settings have
-# the full names GITMOD_<MODULE>__<short name> in config.toml, in the
-# environment and in the warnings. The manifest uses the short names. The
-# code still gets the values as variables with the full names.
+# A module of yours with rules = "git" (stories 30, 31, 43, 46): its
+# settings have the full names GITMOD_<MODULE>__<short name> in config.toml,
+# in the environment and in the warnings. The manifest uses the short names.
+# The code gets the values only in the arrays, by the short names: no
+# variable for a setting.
 test_mcp_git_rules_full_names() {
   setup "${FUNCNAME[0]}"
   manifest_module jira-cloud 'format = 1' 'rules = "git"' 'egress = ["{URL.host}"]' \
@@ -959,7 +960,10 @@ test_mcp_git_rules_full_names() {
     '[secrets."team_{item}"]' 'for_each = "TEAMS"' \
     '[[servers]]' 'name = "{module}"' 'url = "{URL.base}/mcp"' \
     '[[servers]]' 'for_each = "TEAMS"' 'name = "{module}-{item}"' 'url = "{URL.base}/{item}/mcp"'
-  printf '%s\n' "mcp_start() { echo \"url=\$GITMOD_JIRA_CLOUD__URL teams=\${MCP_ITEMS[GITMOD_JIRA_CLOUD__TEAMS]}\" > '$T/vars'; }" \
+  printf '%s\n' 'mcp_start() {' \
+    '  echo "url=${MCP_VALUE[URL]} base=${MCP_FIELD[URL.base]} teams=${MCP_ITEMS[TEAMS]} secret=${MCP_SECRET[team_red]}"' \
+    '  echo "vars=${URL-none} ${TEAMS-none} ${GITMOD_JIRA_CLOUD__URL-none} ${GITMOD_JIRA_CLOUD__TEAMS-none}"; echo ${!MCP_VALUE[*]} ${!MCP_ITEMS[*]} ${!MCP_FIELD[*]}' \
+    "} > '$T/vars'" 'mcp_check() { [[ "${MCP_FIELD[URL.host]}" != bad.example ]] || echo "bad host ${MCP_VALUE[URL]} ${GITMOD_JIRA_CLOUD__URL-none}"; }' \
     > "$CFG/mcp.local/jira-cloud/mcp.sh"
   config "AB_MCP=jira-cloud" "GITMOD_JIRA_CLOUD__URL=https://jira.example/api" "GITMOD_JIRA_CLOUD__TEAMS=red"
   secrets jira-cloud_team_red
@@ -969,12 +973,24 @@ test_mcp_git_rules_full_names() {
   assert_file_has "$(cache mcp-claude.json)" '"jira-cloud": \{ "type": "http", "url": "https://jira.example/api/mcp" \}'
   assert_file_has "$(cache mcp-claude.json)" '"jira-cloud-red": \{ "type": "http", "url": "https://jira.example/api/red/mcp" \}'
   assert_file_has "$(cache squid-allow.conf)" 'dstdomain jira.example$'
-  assert_eq "$(cat "$T/vars" 2>/dev/null)" "url=https://jira.example/api teams=red" "the variables of its code"
+  assert_eq "$(head -1 "$T/vars" 2>/dev/null)" \
+    "url=https://jira.example/api base=https://jira.example/api teams=red secret=jira-cloud_team_red" "the arrays of its code"
+  # No variable by the short name, and none by the full name of config.toml.
+  assert_eq "$(sed -n 2p "$T/vars" 2>/dev/null)" "vars=none none none none" "the variables of its code"
+  assert_eq "$(sed -n 3p "$T/vars" 2>/dev/null | tr ' ' '\n' | sort | paste -sd' ' -)" \
+    "TEAMS TEAMS URL URL.base URL.host URL.hostport URL.port URL.scheme" "the keys of the arrays"
   # The environment wins over config.toml, by the full name.
   ab_run GITMOD_JIRA_CLOUD__URL=https://env.example --
   assert_rc 0
   assert_no_out "left out of this session"
   assert_file_has "$(cache mcp-claude.json)" '"jira-cloud": \{ "type": "http", "url": "https://env.example/mcp" \}'
+  # A value from the environment gives no variable by the full name too.
+  assert_eq "$(head -1 "$T/vars" 2>/dev/null | cut -d' ' -f1)" "url=https://env.example" "the value of the environment"
+  assert_eq "$(sed -n 2p "$T/vars" 2>/dev/null)" "vars=none none none none" "the variables with the environment"
+  # mcp_check gets the short names too, and no variable by the full name.
+  ab_run GITMOD_JIRA_CLOUD__URL=https://bad.example --
+  assert_skipped jira-cloud
+  assert_out "'jira-cloud' left out of this session: bad host https://bad.example none$"
   # The short name is not a setting: a warning, and the module needs the
   # full name. A failed check names the full name too.
   sed -i -e '/^GITMOD_JIRA_CLOUD__URL/d' "$CFG/config.toml"
@@ -1443,6 +1459,38 @@ EOF
     echo end
   )"
   assert_eq "$out" "end" "the names that the rule does not refuse"
+}
+
+# The fixed list of the short names that a module with git rules cannot
+# have (story 42). It does not grow after v0.4.0: a change of
+# MCP_RESERVED_SHORT fails here. Each item is also in RESERVED_NAMES. Each
+# glob refuses a probe name, and a name outside the list passes.
+test_mcp_reserved_short_names_frozen() {
+  setup "${FUNCNAME[0]}"
+  local frozen=(
+    'AB_*' 'MCP_*' 'GITMOD_*' 'BASH*' 'GIT_*' 'LD_*' 'XDG_*' 'LC_*'
+    HOME PATH IFS PWD OLDPWD SHELL USER LOGNAME TERM TZ LANG TMPDIR
+    CDPATH CHILD_MAX COLUMNS COMPREPLY 'COMP_*' COPROC DIRSTACK EMACS ENV EPOCHREALTIME EPOCHSECONDS EUID
+    EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBIGNORE GLOBSORT GROUPS HISTCMD HISTCONTROL HISTFILE
+    HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT HOSTFILE HOSTNAME HOSTTYPE IGNOREEOF INPUTRC
+    INSIDE_EMACS LINENO LINES MACHTYPE MAIL MAILCHECK MAILPATH MAPFILE OPTARG OPTERR OPTIND OSTYPE
+    PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1 PS2 PS3 PS4 RANDOM 'READLINE_*'
+    REPLY SECONDS SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT UID
+    TEXTDOMAIN TEXTDOMAINDIR 'COPROC_*'
+  )
+  local out
+  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/mcp.sh"
+    printf '%s\n' "${MCP_RESERVED_SHORT[@]}"
+    for g in "${MCP_RESERVED_SHORT[@]}"; do
+      [[ " ${RESERVED_NAMES[*]} " == *" $g "* ]] || echo "not in RESERVED_NAMES: $g"
+    done
+    f=module.toml; declare -A v=([settings]=X) l=()
+    for n in AB_X MCP_X GITMOD_X BASHX GIT_X LD_X XDG_X LC_X COMP_X READLINE_X COPROC_X URL LANGUAGE; do
+      if mcp_manifest_short_ok "$n"; then echo "free $n"; else echo "${MCP_PROBLEM##*(}"; fi
+    done | paste -sd' ' - )"
+  assert_eq "$out" "$(printf '%s\n' "${frozen[@]}")"$'\n'"$(printf 'reserved-short-name) %.0s' {1..11})free URL free LANGUAGE" \
+    "the fixed list of short names"
 }
 
 test_mcp_config_keys_of_disabled_module_quiet() {
@@ -5064,13 +5112,17 @@ test_setup_git_rules_module() {
   assert_rc 0
   grep -q 'GITMOD_JC__' "$CFG/config.toml" && fail "a forgotten setting saved: $(cat "$CFG/config.toml")"
   [[ -e "$STUB_DIR/secret-jc_team_red" ]] && fail "a forgotten secret stored"
+  # mcp_secret_value gets the values of the menu by the short names, and
+  # no variable by the full name.
+  printf '%s\n' 'mcp_secret_value() { printf "%s" "$2@${MCP_FIELD[URL.host]}@${MCP_VALUE[TEAMS]}@${GITMOD_JC__URL-none}"; }' \
+    > "$CFG/mcp.local/jc/mcp.sh"
   setup_run "$jc\nhttps://jira.example\nred\nt1\ns\n"
   assert_rc 0
   assert_out "GITMOD_JC__URL \\(setting of jc, needed: The URL of Jira\\)"
   assert_out "secret jc_team_red for jc \\(The token of team red;"
   grep -qx 'GITMOD_JC__URL = "https://jira.example"' "$CFG/config.toml" || fail "URL not saved: $(cat "$CFG/config.toml")"
   grep -qx 'GITMOD_JC__TEAMS = \["red"\]' "$CFG/config.toml" || fail "TEAMS not saved: $(cat "$CFG/config.toml")"
-  assert_eq "$(cat "$STUB_DIR/secret-jc_team_red" 2>/dev/null)" "t1" "the secret of the team"
+  assert_eq "$(cat "$STUB_DIR/secret-jc_team_red" 2>/dev/null)" "t1@jira.example@red@none" "the secret of the team"
   setup_run "q\n"
   assert_out "GITMOD_JC__URL=https://jira.example · GITMOD_JC__TEAMS=red · secret jc_team_red: stored · e $jc"
   # A value from the environment, by the full name, wins and is named.

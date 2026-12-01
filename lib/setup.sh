@@ -260,7 +260,8 @@ setup_module_line() {  # <name> <n>
 # The reason of the start for a module with a setting with a reserved name
 # (setting_reserved_reason): the first such setting of the manifest. Status
 # 1 if it has none. The menu does not run the code of such a module
-# (mcp_bind): the code gets the settings as variables.
+# (mcp_bind): the code of a module without git rules gets the settings as
+# variables.
 setup_module_reserved() {  # <name>
   # shellcheck disable=SC2046  # the keys are words
   setting_reserved_reason "$1" $(setup_module_line "$1" 2)

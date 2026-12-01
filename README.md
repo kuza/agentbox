@@ -792,11 +792,13 @@ If the manifest has an error, the start leaves the module out with `module.toml:
 
 With `rules = "git"`, each setting gets a prefix. The full name of a setting has four parts. They are `GITMOD_`, the module name in upper case with `_` for `-`, `__`, and the name in the manifest (the short name). For example, the module `jira-cloud` with `[settings.URL]` reads `GITMOD_JIRA_CLOUD__URL` from `config.toml` or the environment. `agentbox setup`, the warnings and `agentbox uninstall` use the full name. The manifest uses the short name: in `[settings.URL]`, in `{URL}` and `{URL.base}`, and in `for_each = "URL"`. With these rules, the name of the module has only `a-z`, `0-9` and `-`, with no `--` and no `-` at the end (`bad-module-name`). A shared module cannot have the key `rules` (`rules-in-shared`).
 
+A short name cannot have `__` (`bad-short-name`). A short name also cannot match a name of a fixed list (`reserved-short-name`). The list is `MCP_RESERVED_SHORT` in `lib/mcp.sh`. It has the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. It also has the shell names `HOME` to `TMPDIR` and the special variables of bash 5.3 (see [Reserved names](#reserved-names)). This list does not grow after v0.4.0, so that a new version of agentbox does not refuse a published module. The code of the module gets the values by the short names, only in arrays (see [The code: `mcp.sh`](#the-code-mcpsh)).
+
 A shared module also has `module.index`, the names of its images and secrets for `agentbox uninstall` without Python ([Uninstall](#uninstall)). After a change of `module.toml`, run `./release.sh --index`. The tests fail if a `module.index` is not the index of its manifest.
 
 ###### Reserved names
 
-agentbox sets the settings of a module as shell variables. Thus a setting cannot have the name of a variable of agentbox, of bash or of the shell. `RESERVED_NAMES` in `lib/config.sh` has the full list of reserved names. A name is reserved if it matches one of these:
+agentbox sets the settings of a module as shell variables (not for a module with `rules = "git"`: see [The code: `mcp.sh`](#the-code-mcpsh)). Thus a setting cannot have the name of a variable of agentbox, of bash or of the shell. `RESERVED_NAMES` in `lib/config.sh` has the full list of reserved names. A name is reserved if it matches one of these:
 
 - the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. Exception: a module with `rules = "git"` can use the full names with its own prefix (`GITMOD_<MODULE>__*`);
 - the shell names `HOME`, `PATH`, `IFS`, `PWD`, `OLDPWD`, `SHELL`, `USER`, `LOGNAME`, `TERM`, `TZ`, `LANG` and `TMPDIR`;
@@ -809,7 +811,7 @@ If a setting of an enabled module has a reserved name, the start leaves the modu
 To rename a setting, do these steps:
 
 1. In `module.toml`, change the name in `[settings.<KEY>]`, in each `for_each = "<KEY>"`, and in each substitution `{<KEY>}` or `{<KEY>.field}`.
-2. In `mcp.sh`, change each `$<KEY>`, `${<KEY>...}`, `MCP_ITEMS[<KEY>]` and `MCP_FIELD[<KEY>.<field>]`.
+2. In `mcp.sh`, change each `$<KEY>`, `${<KEY>...}`, `MCP_VALUE[<KEY>]`, `MCP_ITEMS[<KEY>]` and `MCP_FIELD[<KEY>.<field>]`.
 3. In `config.toml` (or the file of `AB_CONFIG`) and in each `env/<repo>.toml`, change the key. If you export the setting in your environment, change the name there too.
 4. Run `agentbox setup`.
 5. Make sure that the module shows no "NOT USABLE".
@@ -820,13 +822,16 @@ agentbox runs `mcp.sh` only when it needs the code of the module: for `mcp_check
 
 | Variable | |
 |---|---|
-| `<KEY>` | Each setting of the manifest, after the default and `lowercase`. A list setting is its items joined with a comma (`a,b`). A setting with no value is empty |
+| `<KEY>` | Each setting of the manifest, after the default and `lowercase`. A list setting is its items joined with a comma (`a,b`). A setting with no value is empty. A module with `rules = "git"` does not get these variables |
+| `MCP_VALUE[<KEY>]` | The same value as `<KEY>` |
 | `MCP_ITEMS[<KEY>]` | For a list setting: its items, each once, joined with a space (`a b`). If the setting has a `check`, each item passed it. Without a check, check the items in `mcp_check` |
 | `MCP_FIELD[<KEY>.<field>]` | The fields of the `url` or `url-base` check of a setting (`MCP_FIELD[WOODPECKER_URL.base]`). A list setting has no fields |
 | `MCP_SECRET[<name>]` | The Podman name of each secret of the module: each `[secrets.<name>]`, each secret of a `for_each` (`MCP_SECRET[pat_myorg]`), each name in `own_secrets`, and `mcp_caller` for the caller token |
 | `MCP_IMAGE[<name>]` | The image of each key in `[images]` (`MCP_IMAGE[server]`) |
 | `MCP_DIR` | The directory of the module |
 | `MCP_NAME` | The name of the module (`jira-cloud`). Use it in the names of the sidecars and the host services: `ab-mcp-$MCP_NAME` and `agentbox-mcp-$MCP_NAME` |
+
+With `rules = "git"`, the code gets no variable for a setting, by the short name or by the full name. Thus a setting cannot change `PATH` or a variable of agentbox. In `MCP_VALUE`, `MCP_ITEMS` and `MCP_FIELD`, `<KEY>` is the short name, not the full name. For example, the code of the module `jira-cloud` with `[settings.URL]` reads `${MCP_VALUE[URL]}` and `${MCP_FIELD[URL.base]}`. agentbox does not set the variables `$URL` and `$GITMOD_JIRA_CLOUD__URL` for the code. `MCP_SECRET` has the names of the manifest for each module.
 
 Put the code in functions. The code outside the functions runs without `set -e`: if a command there fails, the start does not stop. An `exit` outside the functions makes the module broken. If `mcp.sh` sets a variable of the old format (`MCP_URL`, `MCP_SECRETS` and the others in [Converting a module](#converting-a-module)), agentbox refuses the module: the manifest holds the data.
 

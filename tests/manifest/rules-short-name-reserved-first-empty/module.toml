@@ -1,0 +1,11 @@
+format = 1
+rules = "git"
+
+[settings.HOME]
+
+[settings.URL]
+check = "url"
+
+[[servers]]
+name = "{module}"
+url = "https://jc.example/mcp"
