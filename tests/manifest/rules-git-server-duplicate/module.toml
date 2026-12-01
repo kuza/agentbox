@@ -1,0 +1,8 @@
+format = 1
+rules = "git"
+
+[[servers]]
+url = "https://jira.example/mcp"
+
+[[servers]]
+url = "https://jira.example/2/mcp"

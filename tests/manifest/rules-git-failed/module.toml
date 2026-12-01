@@ -20,11 +20,10 @@ for_each = "TEAMS"
 help = "The token of {item}"
 
 [[servers]]
-name = "{module}"
 url = "{URL.base}/mcp"
 description = "Jira at {URL}"
 
 [[servers]]
 for_each = "TEAMS"
-name = "{module}-{item}"
+name = "{item}"
 url = "{URL.base}/{item}/mcp"

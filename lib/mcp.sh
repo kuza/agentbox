@@ -542,10 +542,11 @@ mcp_manifest_items() {  # <path>
 # full names of its settings, GITMOD_<MODULE>__<short name>: MCP_CONFIG,
 # the lists from it, the values and the messages use them. MCP_SHORT gives
 # the short name for each full name. The manifest, its templates and its
-# for_each use the short names.
+# for_each use the short names. Its secrets get the prefix git_<module>_,
+# and its servers the full name <module> (no name) or <module>-<name>.
 mcp_load_manifest() {  # <name> [--declared]
   local f="$MCP_DIR/module.toml" rc=0 k s i n name desc auth at names=" " c val it seen sub sub_unset sub_empty unset fe url why failed=" " nfailed
-  local empty=" " git="" pre=""
+  local empty=" " git="" pre="" spre="$1_" spath note
   local -a items=() all=() each=()
   local -A v=() l=() fld=()
   # The full name of each setting, by its name in the manifest. Without
@@ -586,6 +587,7 @@ mcp_load_manifest() {  # <name> [--declared]
     fi
     git=1
     pre="$(setting_git_prefix "$1")"
+    spre="git_$1_"
   fi
   # The name makes the prefix of the full names. It must give a variable
   # name, and "a--b" and "a-" would give a "__" in the prefix.
@@ -622,24 +624,24 @@ mcp_load_manifest() {  # <name> [--declared]
       MCP_PROBLEM="$(mcp_manifest_at "$(mcp_manifest_secret_at "$k")"): secrets.$k: {item} needs for_each in its table (bad-substitution)"
       return 2
     fi
-    MCP_SECRET[$k]="$1_$k"
-    MCP_SECRETS+=("$1_$k")
-    [[ -z "${v[secrets.$k.help]:-}" ]] || MCP_SECRET_HELP_OF[$1_$k]="${v[secrets.$k.help]}"
+    MCP_SECRET[$k]="$spre$k"
+    MCP_SECRETS+=("$spre$k")
+    [[ -z "${v[secrets.$k.help]:-}" ]] || MCP_SECRET_HELP_OF[$spre$k]="${v[secrets.$k.help]}"
   done
   read -ra all <<<"${v[own_secrets]:-}"
   for k in ${all[@]+"${all[@]}"}; do
     if [[ "$k" == mcp_caller ]]; then
       MCP_PROBLEM="$(mcp_manifest_at own_secrets): own_secrets: agentbox makes mcp_caller for a server with caller = true; remove it (reserved-secret)"
       return 2
-    elif [[ " ${MCP_OWN_SECRETS[*]-} " == *" $1_$k "* ]]; then
+    elif [[ " ${MCP_OWN_SECRETS[*]-} " == *" $spre$k "* ]]; then
       MCP_PROBLEM="$(mcp_manifest_at own_secrets): own_secrets: '$k' is two times in own_secrets: keep it one time (duplicate-secret)"
       return 2
     elif [[ -n "${MCP_SECRET[$k]+x}" ]]; then
       MCP_PROBLEM="$(mcp_manifest_at own_secrets): own_secrets: '$k' is also in [secrets]: keep it in one place (duplicate-secret)"
       return 2
     fi
-    MCP_SECRET[$k]="$1_$k"
-    MCP_OWN_SECRETS+=("$1_$k")
+    MCP_SECRET[$k]="$spre$k"
+    MCP_OWN_SECRETS+=("$spre$k")
   done
   for k in ${v[images]:-}; do
     MCP_IMAGE[$k]="${v[images.$k]}"
@@ -651,7 +653,7 @@ mcp_load_manifest() {  # <name> [--declared]
     return 2
   fi
   for (( i = 0; i < n; i++ )); do
-    [[ "${v[servers.$i.caller]:-}" != 1 ]] || MCP_CALLER_SECRET="$1_mcp_caller"
+    [[ "${v[servers.$i.caller]:-}" != 1 ]] || MCP_CALLER_SECRET="${spre}mcp_caller"
   done
   [[ -z "$MCP_CALLER_SECRET" ]] || MCP_SECRET[mcp_caller]="$MCP_CALLER_SECRET"
   # The templates, with no values yet: a bad one is an error of the
@@ -670,6 +672,12 @@ mcp_load_manifest() {  # <name> [--declared]
     if [[ -n "${v[servers.$i.for_each]+x}" ]]; then
       mcp_manifest_items "servers.$i.for_each" || return 2
       each=(x)
+    fi
+    # Without git rules, a server needs a name. With git rules, a server
+    # with no name gets the module name.
+    if [[ -z "$git" && -z "${v[servers.$i.name]+x}" ]]; then
+      MCP_PROBLEM="$(mcp_manifest_at "servers.$i.url"): servers.$i: a server needs a name (no-server-name)"
+      return 2
     fi
     if [[ -z "${v[servers.$i.url]:-}" ]]; then
       MCP_PROBLEM="$(mcp_manifest_at "servers.$i.url"): servers.$i.url: the URL is empty (empty-url)"
@@ -749,12 +757,12 @@ mcp_load_manifest() {  # <name> [--declared]
         MCP_PROBLEM="$(mcp_manifest_at "secrets.$k.for_each"): secrets.$k: '$name' is not a secret name, or another secret has it (bad-secret-name)"
         return 2
       fi
-      MCP_SECRET[$name]="$1_$name"
-      MCP_SECRETS+=("$1_$name")
-      MCP_FOR_EACH_SECRETS+=("$1_$name")
+      MCP_SECRET[$name]="$spre$name"
+      MCP_SECRETS+=("$spre$name")
+      MCP_FOR_EACH_SECRETS+=("$spre$name")
       [[ -n "${v[secrets.$k.help]:-}" ]] || continue
       mcp_manifest_subst "secrets.$k.help" "${v[secrets.$k.help]}" "$it" || return 2
-      MCP_SECRET_HELP_OF[$1_$name]="$sub"
+      MCP_SECRET_HELP_OF[$spre$name]="$sub"
     done
   done
   # After a failed check, the servers only add their missing settings: the
@@ -769,8 +777,13 @@ mcp_load_manifest() {  # <name> [--declared]
       mcp_manifest_items "servers.$i.for_each" || return 2
     fi
     for it in ${items[@]+"${items[@]}"}; do
-      mcp_manifest_subst "servers.$i.name" "${v[servers.$i.name]}" ${fe:+"$it"} || return 2
+      mcp_manifest_subst "servers.$i.name" "${v[servers.$i.name]-}" ${fe:+"$it"} || return 2
       name="$sub"; unset="$sub_unset"
+      # With git rules, the full name of a server is the module name, and
+      # "-" and its name when it has one.
+      if [[ -n "$git" ]]; then
+        if [[ -n "${v[servers.$i.name]+x}" ]]; then name="$1-$name"; else name="$1"; fi
+      fi
       mcp_manifest_subst "servers.$i.url" "${v[servers.$i.url]}" ${fe:+"$it"} || return 2
       url="$sub"; unset+="$sub_unset"
       # A setting with no value in a name or URL is missing (status 1).
@@ -792,12 +805,21 @@ mcp_load_manifest() {  # <name> [--declared]
         continue
       fi
       (( ! nfailed )) || continue
-      if [[ ! "$name" =~ $AB_NAME_RE ]]; then
-        MCP_PROBLEM="$(mcp_manifest_at "servers.$i.name"): servers.$i.name: '$name' is not a server name: use lowercase letters, digits and - (bad-server-name)"
+      # With git rules, the full name passes the rule of the module names
+      # (bad-module-name): "jira-" (name = "") fails.
+      # A server with no name: the messages name the server, not the key.
+      at="servers.$i.name"; spath="$at"; note=""
+      if [[ -z "${v[$at]+x}" ]]; then
+        at="servers.$i.url"; spath="servers.$i"; note=" (a server with no name has the module name)"
+      fi
+      if [[ ! "$name" =~ $AB_NAME_RE || ( -n "$git" && ( "$name" == *--* || "$name" == *- ) ) ]]; then
+        why="use lowercase letters, digits and -"
+        [[ -z "$git" ]] || why+=", with no -- and no - at the end"
+        MCP_PROBLEM="$(mcp_manifest_at "$at"): $spath: '$name' is not a server name: $why (bad-server-name)"
         return 2
       fi
       if [[ "$names" == *" $name "* ]]; then
-        MCP_PROBLEM="$(mcp_manifest_at "servers.$i.name"): servers.$i.name: the server '$name' is in the manifest two times (duplicate-server)"
+        MCP_PROBLEM="$(mcp_manifest_at "$at"): $spath: the server '$name' is in the manifest two times$note (duplicate-server)"
         return 2
       fi
       names+="$name "
@@ -828,6 +850,12 @@ mcp_load_manifest() {  # <name> [--declared]
       MCP_PROBLEM="$(mcp_manifest_at egress): egress: '$sub' is not a host name, .domain or host:port (bad-egress-host)"
       return 2
     fi
+    # With git rules, a .domain needs two labels or more: .com would allow
+    # each host under com.
+    if [[ -n "$git" && "$sub" == .* && "${sub%%:*}" != .*.* ]]; then
+      MCP_PROBLEM="$(mcp_manifest_at egress): egress: with git rules, '$sub' allows too many hosts: use a .domain with two labels or more (wide-egress-domain)"
+      return 2
+    fi
     MCP_EGRESS+=("$sub")
   done
 }
@@ -848,7 +876,7 @@ mcp_servers_problem() {  # <module name> <taken>
   while IFS='|' read -r server _; do
     if [[ "$2" == *" $server="* ]]; then
       owner="${2#* "$server"=}"; owner="${owner%% *}"
-      echo "its server '$server' has the name of one of module '$owner'"; return
+      echo "its server '$server' has the name of a server of module '$owner'"; return
     fi
   done < <(mcp_servers)
 }
@@ -1270,10 +1298,13 @@ mcp_skip() {  # <name> <why> [keep]
 # Required settings and secrets of every enabled module; a module without
 # them is skipped (mcp_skip). Caller tokens are created when missing. Also
 # collects images, session arguments, NO_PROXY hosts, remote hosts and the
-# registrations to clean up.
+# registrations to clean up. The modules go in the order of mcp_start_order:
+# a module with git rules thus loses each clash of server names with a
+# module without git rules. MCP_ENABLED keeps its order.
 mcp_check_secrets() {
-  local name s missing server why rc taken=" "
-  for name in "${MCP_ENABLED[@]}"; do
+  local name s missing server why rc taken=" " order=()
+  mapfile -t order < <(mcp_start_order)
+  for name in ${order[@]+"${order[@]}"}; do
     rc=0; mcp_load "$name" || rc=$?
     if (( rc == 1 )); then
       mcp_skip "$name" "$MCP_PROBLEM"
@@ -1304,8 +1335,8 @@ mcp_check_secrets() {
       continue
     fi
     # A module with a server that has the name of a server of a module
-    # before it is left out, and its sidecars stay. Only modules that are
-    # not left out for another reason take names.
+    # before it (in the order above) is left out, and its sidecars stay.
+    # Only modules that are not left out for another reason take names.
     why="$(mcp_servers_problem "$name" "$taken")"
     if [[ -n "$why" ]]; then
       mcp_skip "$name" "$why" keep
@@ -1409,7 +1440,8 @@ mcp_has_git_rules() {  # <name>
 # MCP_ENABLED in the order of the starts: first the modules without git
 # rules, then the modules with git rules, each in the order of AB_MCP. Thus
 # a shared or local module always gets its sidecar and host service names
-# (owner_refuses, lib/sidecars.sh) before a module from git.
+# (owner_refuses, lib/sidecars.sh) and its server names (mcp_check_secrets)
+# before a module from git.
 mcp_start_order() {
   local name
   for name in ${MCP_ENABLED[@]+"${MCP_ENABLED[@]}"}; do

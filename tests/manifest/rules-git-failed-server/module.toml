@@ -9,10 +9,9 @@ list = true
 check = "name"
 
 [[servers]]
-name = "{module}"
 url = "{URL}/mcp"
 
 [[servers]]
 for_each = "TEAMS"
-name = "{module}-{item}"
+name = "{item}"
 url = "https://jira.example/{item}/mcp"

@@ -1,6 +1,7 @@
 format = 1
 rules = "git"
-egress = ["{URL.host}"]
+own_secrets = ["key"]
+egress = ["{URL.host}", ".jira.example"]
 
 [settings.URL]
 required = true
@@ -15,16 +16,19 @@ lowercase = true
 [settings.MODE]
 default = "fast"
 
+[secrets.tok]
+help = "The API token"
+
 [secrets."team_{item}"]
 for_each = "TEAMS"
 help = "The token of {item}"
 
 [[servers]]
-name = "{module}"
 url = "{URL.base}/mcp"
 description = "Jira at {URL}"
+caller = true
 
 [[servers]]
 for_each = "TEAMS"
-name = "{module}-{item}"
+name = "{item}"
 url = "{URL.base}/{item}/mcp"

@@ -5,5 +5,4 @@ rules = "git"
 check = "url"
 
 [[servers]]
-name = "{module}"
 url = "{URL.port}"

@@ -1,0 +1,9 @@
+format = 1
+egress = [".{TLD}"]
+
+[settings.TLD]
+check = "name"
+
+[[servers]]
+name = "tracker"
+url = "https://mcp.tracker.example/mcp"

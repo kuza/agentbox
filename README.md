@@ -768,7 +768,7 @@ The keys of a server:
 
 | Key | |
 |---|---|
-| `name` | Required. Lowercase letters, digits and `-`. Each server name must be different from the other server names in the module and in other modules |
+| `name` | Required, except with `rules = "git"`. Lowercase letters, digits and `-`. Each server name must be different from the other server names in the module and in other modules |
 | `url` | Required. The URL that the agents connect to: `http://ab-mcp-<module>:<port>/mcp` for a sidecar. For a remote server, its URL; put its host in `egress` too. The agents reach a host without a dot without the proxy, unless the host is in `egress` |
 | `caller = true` | The agents send the caller token of the module to the server. agentbox makes the token on first use, as the Podman secret `<module>_mcp_caller`. The agents send `Authorization: Bearer <token>`, and the sidecar checks it. In the session, the environment variable `AB_MCP_TOKEN_<NAME>` holds the token. Without `caller`, the agents send no token (a remote server). Do not declare `[secrets.mcp_caller]` |
 | `description` | One line that pi shows. Without it, the server gets the `description` of the module |
@@ -791,6 +791,14 @@ If the manifest has an error, the start leaves the module out with `module.toml:
 ###### The rules of a module from git
 
 With `rules = "git"`, each setting gets a prefix. The full name of a setting has four parts. They are `GITMOD_`, the module name in upper case with `_` for `-`, `__`, and the name in the manifest (the short name). For example, the module `jira-cloud` with `[settings.URL]` reads `GITMOD_JIRA_CLOUD__URL` from `config.toml` or the environment. `agentbox setup`, the warnings and `agentbox uninstall` use the full name. The manifest uses the short name: in `[settings.URL]`, in `{URL}` and `{URL.base}`, and in `for_each = "URL"`. With these rules, the name of the module has only `a-z`, `0-9` and `-`, with no `--` and no `-` at the end (`bad-module-name`). A shared module cannot have the key `rules` (`rules-in-shared`).
+
+With `rules = "git"`, the Podman name of each secret starts with `git_<module>_`, not with `<module>_`. For example, `[secrets.tok]` of the module `jira-cloud` is `git_jira-cloud_tok`. Its caller token is `git_jira-cloud_mcp_caller`.
+
+With `rules = "git"`, a server name also gets the module name as a prefix. A server with no `name` has the module name (`jira-cloud`). A server with `name = "docs"` has the full name `jira-cloud-docs`. The full name has no `--` and no `-` at the end, so `name = ""` is an error (`bad-server-name`).
+
+A module without these rules always keeps its server names. If a module with these rules has the same server name, the start leaves out the module with these rules. The order in `AB_MCP` does not change this. If two modules with these rules have the same server name, the start keeps the first module in `AB_MCP`.
+
+With `rules = "git"`, an egress `.domain` must have two labels or more. `.example.com` is correct, and `.com` is an error (`wide-egress-domain`). This rule is only a minimum check: `.co.uk` and `.github.io` pass, but they also allow many hosts of other owners.
 
 A short name cannot have `__` (`bad-short-name`). A short name also cannot match a name of a fixed list (`reserved-short-name`). The list is `MCP_RESERVED_SHORT` in `lib/mcp.sh`. It has the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. It also has the shell names `HOME` to `TMPDIR` and the special variables of bash 5.3 (see [Reserved names](#reserved-names)). This list does not grow after v0.4.0, so that a new version of agentbox does not refuse a published module. The code of the module gets the values by the short names, only in arrays (see [The code: `mcp.sh`](#the-code-mcpsh)).
 

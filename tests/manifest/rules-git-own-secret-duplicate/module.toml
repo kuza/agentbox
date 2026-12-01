@@ -1,0 +1,6 @@
+format = 1
+rules = "git"
+own_secrets = ["key", "key"]
+
+[[servers]]
+url = "https://jira.example/mcp"

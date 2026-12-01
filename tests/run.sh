@@ -646,7 +646,7 @@ test_mcp_server_names_and_urls_checked() {
   config "AB_MCP=a b"
   ab_run --
   assert_skipped b
-  assert_out "MCP module 'b' left out of this session: its server 'shared' has the name of one of module 'a'"
+  assert_out "MCP module 'b' left out of this session: its server 'shared' has the name of a server of module 'a'"
   # The sidecars of b stay.
   printf 'ab-mcp-b x\n' >> "$STUB_DIR/running"
   ab_run --
@@ -715,6 +715,46 @@ test_mcp_server_names_and_urls_checked() {
   ab_run --
   assert_skipped c
   assert_out "c' left out of this session: .*/c/module.toml:[0-9]+: C_URL: the value gives no port for servers.0.url \\(empty-field\\)"
+}
+
+# A clash of server names (stories 34 to 36): a module with git rules loses
+# to a module without git rules, in both orders of AB_MCP. Between two
+# modules with git rules, the first in AB_MCP wins. The warning names the
+# two modules. The order of the servers in the configs follows AB_MCP.
+test_mcp_server_clash_git_rules() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$AB/mcp/sh"
+  printf '%s\n' 'format = 1' '[[servers]]' 'name = "jira-docs"' 'url = "https://sh.example/mcp"' > "$AB/mcp/sh/module.toml"
+  manifest_module jira 'format = 1' 'rules = "git"' '[[servers]]' 'name = "docs"' 'url = "https://jira.example/mcp"'
+  manifest_module jira-docs 'format = 1' 'rules = "git"' '[[servers]]' 'url = "https://jd.example/mcp"'
+  manifest_module wiki 'format = 1' 'rules = "git"' '[[servers]]' 'url = "https://wiki.example/mcp"'
+  local order
+  for order in "jira sh" "sh jira"; do
+    : > "$CFG/config.toml"; config "AB_MCP=$order"
+    ab_run --
+    assert_skipped jira
+    assert_out "MCP module 'jira' left out of this session: its server 'jira-docs' has the name of a server of module 'sh'"
+    assert_file_has "$(cache mcp-claude.json)" '"jira-docs": \{ "type": "http", "url": "https://sh.example/mcp" \}'
+  done
+  # The two passes do not change the order of the servers.
+  : > "$CFG/config.toml"; config "AB_MCP=wiki sh"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  [[ -z "$TEST_PYTHON" ]] || assert_eq "$(json_keys "$(cache mcp-claude.json)")" "context7 wiki jira-docs" "the order of the servers"
+  # Two modules with git rules: the first in AB_MCP wins.
+  : > "$CFG/config.toml"; config "AB_MCP=jira jira-docs"
+  ab_run --
+  # The server of jira has the name jira-docs: assert_skipped would find it.
+  assert_rc 0
+  assert_out "MCP module 'jira-docs' left out of this session: its server 'jira-docs' has the name of a server of module 'jira'"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira.example/mcp'
+  assert_file_lacks "$(cache mcp-claude.json)" 'jd.example'
+  : > "$CFG/config.toml"; config "AB_MCP=jira-docs jira"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' left out of this session: its server 'jira-docs' has the name of a server of module 'jira-docs'"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jd.example/mcp'
 }
 
 # mcp_load on its own: the status codes, the normalized variables, and
@@ -958,15 +998,15 @@ test_mcp_git_rules_full_names() {
   manifest_module jira-cloud 'format = 1' 'rules = "git"' 'egress = ["{URL.host}"]' \
     '[settings.URL]' 'required = true' 'check = "url"' '[settings.TEAMS]' 'list = true' 'check = "name"' \
     '[secrets."team_{item}"]' 'for_each = "TEAMS"' \
-    '[[servers]]' 'name = "{module}"' 'url = "{URL.base}/mcp"' \
-    '[[servers]]' 'for_each = "TEAMS"' 'name = "{module}-{item}"' 'url = "{URL.base}/{item}/mcp"'
+    '[[servers]]' 'url = "{URL.base}/mcp"' \
+    '[[servers]]' 'for_each = "TEAMS"' 'name = "{item}"' 'url = "{URL.base}/{item}/mcp"'
   printf '%s\n' 'mcp_start() {' \
     '  echo "url=${MCP_VALUE[URL]} base=${MCP_FIELD[URL.base]} teams=${MCP_ITEMS[TEAMS]} secret=${MCP_SECRET[team_red]}"' \
     '  echo "vars=${URL-none} ${TEAMS-none} ${GITMOD_JIRA_CLOUD__URL-none} ${GITMOD_JIRA_CLOUD__TEAMS-none}"; echo ${!MCP_VALUE[*]} ${!MCP_ITEMS[*]} ${!MCP_FIELD[*]}' \
     "} > '$T/vars'" 'mcp_check() { [[ "${MCP_FIELD[URL.host]}" != bad.example ]] || echo "bad host ${MCP_VALUE[URL]} ${GITMOD_JIRA_CLOUD__URL-none}"; }' \
     > "$CFG/mcp.local/jira-cloud/mcp.sh"
   config "AB_MCP=jira-cloud" "GITMOD_JIRA_CLOUD__URL=https://jira.example/api" "GITMOD_JIRA_CLOUD__TEAMS=red"
-  secrets jira-cloud_team_red
+  secrets git_jira-cloud_team_red
   ab_run --
   assert_rc 0
   assert_no_out "left out of this session|unknown key"
@@ -974,7 +1014,7 @@ test_mcp_git_rules_full_names() {
   assert_file_has "$(cache mcp-claude.json)" '"jira-cloud-red": \{ "type": "http", "url": "https://jira.example/api/red/mcp" \}'
   assert_file_has "$(cache squid-allow.conf)" 'dstdomain jira.example$'
   assert_eq "$(head -1 "$T/vars" 2>/dev/null)" \
-    "url=https://jira.example/api base=https://jira.example/api teams=red secret=jira-cloud_team_red" "the arrays of its code"
+    "url=https://jira.example/api base=https://jira.example/api teams=red secret=git_jira-cloud_team_red" "the arrays of its code"
   # No variable by the short name, and none by the full name of config.toml.
   assert_eq "$(sed -n 2p "$T/vars" 2>/dev/null)" "vars=none none none none" "the variables of its code"
   assert_eq "$(sed -n 3p "$T/vars" 2>/dev/null | tr ' ' '\n' | sort | paste -sd' ' -)" \
@@ -1119,6 +1159,18 @@ test_mcp_manifest_module_author_messages() {
   ab_run --
   assert_skipped a
   assert_out "'a' left out of this session: .*/a/module.toml:2: own_secrets: 'db' is two times in own_secrets: keep it one time \\(duplicate-secret\\)$"
+  # With git rules, the check uses the prefix git_a_ (the conformance
+  # case rules-git-own-secret-duplicate gives only the code).
+  manifest_module a 'format = 1' 'rules = "git"' 'own_secrets = ["db", "db"]' '[[servers]]' 'url = "https://a.example/mcp"'
+  ab_run --
+  assert_skipped a
+  assert_out "'a' left out of this session: .*/a/module.toml:3: own_secrets: 'db' is two times in own_secrets: keep it one time \\(duplicate-secret\\)$"
+  # A server with no name: the message names the server, not a name key.
+  manifest_module a 'format = 1' 'rules = "git"' '[[servers]]' 'url = "https://a.example/mcp"' \
+    '[[servers]]' 'url = "https://a.example/2/mcp"'
+  ab_run --
+  assert_skipped a
+  assert_out "'a' left out of this session: .*/a/module.toml:5: servers.1: the server 'a' is in the manifest two times \\(a server with no name has the module name\\) \\(duplicate-server\\)$"
 }
 
 # A program that the top level of mcp.sh starts in the background does not
@@ -5099,7 +5151,7 @@ test_setup_git_rules_module() {
     '[settings.URL]' 'check = "url"' 'help = "The URL of Jira"' \
     '[settings.TEAMS]' 'list = true' 'check = "name"' \
     '[secrets."team_{item}"]' 'for_each = "TEAMS"' 'help = "The token of team {item}"' \
-    '[[servers]]' 'name = "{module}"' 'url = "{URL.base}/mcp"'
+    '[[servers]]' 'url = "{URL.base}/mcp"'
   local jc; jc="$(setup_entry jc)"
   setup_run "q\n"
   assert_rc 0
@@ -5111,7 +5163,7 @@ test_setup_git_rules_module() {
   setup_run "$jc\nhttps://jira.example\nred\nt1\n$jc\ns\n"
   assert_rc 0
   grep -q 'GITMOD_JC__' "$CFG/config.toml" && fail "a forgotten setting saved: $(cat "$CFG/config.toml")"
-  [[ -e "$STUB_DIR/secret-jc_team_red" ]] && fail "a forgotten secret stored"
+  [[ -e "$STUB_DIR/secret-git_jc_team_red" ]] && fail "a forgotten secret stored"
   # mcp_secret_value gets the values of the menu by the short names, and
   # no variable by the full name.
   printf '%s\n' 'mcp_secret_value() { printf "%s" "$2@${MCP_FIELD[URL.host]}@${MCP_VALUE[TEAMS]}@${GITMOD_JC__URL-none}"; }' \
@@ -5119,12 +5171,12 @@ test_setup_git_rules_module() {
   setup_run "$jc\nhttps://jira.example\nred\nt1\ns\n"
   assert_rc 0
   assert_out "GITMOD_JC__URL \\(setting of jc, needed: The URL of Jira\\)"
-  assert_out "secret jc_team_red for jc \\(The token of team red;"
+  assert_out "secret git_jc_team_red for jc \\(The token of team red;"
   grep -qx 'GITMOD_JC__URL = "https://jira.example"' "$CFG/config.toml" || fail "URL not saved: $(cat "$CFG/config.toml")"
   grep -qx 'GITMOD_JC__TEAMS = \["red"\]' "$CFG/config.toml" || fail "TEAMS not saved: $(cat "$CFG/config.toml")"
-  assert_eq "$(cat "$STUB_DIR/secret-jc_team_red" 2>/dev/null)" "t1@jira.example@red@none" "the secret of the team"
+  assert_eq "$(cat "$STUB_DIR/secret-git_jc_team_red" 2>/dev/null)" "t1@jira.example@red@none" "the secret of the team"
   setup_run "q\n"
-  assert_out "GITMOD_JC__URL=https://jira.example · GITMOD_JC__TEAMS=red · secret jc_team_red: stored · e $jc"
+  assert_out "GITMOD_JC__URL=https://jira.example · GITMOD_JC__TEAMS=red · secret git_jc_team_red: stored · e $jc"
   # A value from the environment, by the full name, wins and is named.
   printf 'q\n' | env HOME="$T/home" PATH="$T/bin:$PATH" GITMOD_JC__URL=https://env.example \
     bash "$AB/agentbox" setup > "$T/out" 2>&1
@@ -6976,9 +7028,9 @@ test_uninstall_manifest_with_python() {
   manifest_module yours 'format = 1' '[secrets.tok]' '[[servers]]' 'name = "yours"' 'url = "https://yours.example/mcp"'
   # A module with git rules: its values in config.toml by the full names.
   manifest_module gm 'format = 1' 'rules = "git"' '[settings.TEAMS]' 'list = true' 'check = "name"' \
-    '[secrets."team_{item}"]' 'for_each = "TEAMS"' '[[servers]]' 'name = "gm"' 'url = "https://gm.example/mcp"'
+    '[secrets."team_{item}"]' 'for_each = "TEAMS"' '[[servers]]' 'url = "https://gm.example/mcp"'
   config "GITMOD_GM__TEAMS=c" "TEAMS=d"
-  secrets ix_tok ix_db ix_mcp_caller ix_team_a ix_team_b ix_team_gone ix_team_env yours_tok old_s github_pat_x gm_team_c gm_team_d
+  secrets ix_tok ix_db ix_mcp_caller ix_team_a ix_team_b ix_team_gone ix_team_env yours_tok old_s github_pat_x git_gm_team_c git_gm_team_d
   # An uninstall that keeps the secrets keeps the cache index too.
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$T/sysbin:$PATH" \
     bash "$T/tree/agentbox" uninstall --yes > "$T/out" 2>&1 < /dev/null
@@ -6986,7 +7038,7 @@ test_uninstall_manifest_with_python() {
   [[ -e "$(cache toml)" ]] && fail "the cache of the reader left"
   uninstall_all IX_TEAMS=env
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x gm_team_d" "secrets after --all"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x git_gm_team_d" "secrets after --all"
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
   assert_no_out "no index|cannot read|command not found"
 }

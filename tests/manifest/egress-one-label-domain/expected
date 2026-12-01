@@ -1,0 +1,4 @@
+egress.0=.com
+servers.0.name=tracker
+servers.0.url=https://mcp.tracker.example/mcp
+settings.TLD=com

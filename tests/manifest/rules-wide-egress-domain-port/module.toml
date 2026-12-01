@@ -1,0 +1,9 @@
+format = 1
+rules = "git"
+egress = [".{TLD}:8443"]
+
+[settings.TLD]
+check = "name"
+
+[[servers]]
+url = "https://jira.example/mcp"

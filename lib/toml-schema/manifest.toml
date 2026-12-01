@@ -53,7 +53,7 @@ for_each = { type = "string" }
 type = "array-of-tables"
 
 [servers.keys]
-name = { type = "string", required = true }
+name = { type = "string" }  # required without git rules (no-server-name)
 url = { type = "string", required = true }
 description = { type = "string" }
 caller = { type = "bool" }
