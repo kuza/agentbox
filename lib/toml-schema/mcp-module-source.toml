@@ -1,0 +1,14 @@
+# The schema of the source file of a module from git
+# (<AB_HOME>/mcp-modules.local.d/<name>.toml): for each key, its type
+# (string, int, bool or list) and whether it is required. lib/toml.sh
+# reads the files of this kind with it, and lib/mcp-git.sh checks the
+# values.
+[url]
+type = "string"
+required = true
+
+[ref]
+type = "string"
+
+[subdir]
+type = "string"

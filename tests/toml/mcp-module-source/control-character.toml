@@ -1,0 +1,3 @@
+# U+202E in the subdir.
+url = "https://example.com/acme/modules.git"
+subdir = "mcp/‮jira"

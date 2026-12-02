@@ -757,6 +757,194 @@ test_mcp_server_clash_git_rules() {
   assert_file_has "$(cache mcp-claude.json)" 'https://jd.example/mcp'
 }
 
+git_source() {  # <name> <TOML lines...>: the source file of a module from git
+  mkdir -p "$CFG/mcp-modules.local.d"
+  printf '%s\n' "${@:2}" > "$CFG/mcp-modules.local.d/$1.toml"
+}
+
+# A module from git with a good source and nothing on disk is "not
+# installed": the start leaves it out and says so. The accepted forms of
+# the URL. A bad source: the start leaves the module out with the reason.
+# Such a module is not a module that this version does not have.
+test_mcp_git_source_states() {
+  setup "${FUNCNAME[0]}"
+  local src="$CFG/mcp-modules.local.d" url line want
+  git_source jira 'url = "https://git.example/acme/jira.git"' 'ref = "v1"' 'subdir = "mcp/jira/"'
+  config "AB_MCP=jira"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' left out of this session: it is not installed; run agentbox setup$"
+  assert_no_out "Sidecars of it that run stay"
+  for url in ssh://git.example/acme/jira.git ssh://git@git.example:2222/acme/jira git@git.example:acme/jira.git \
+             https://git.example; do
+    git_source jira "url = \"$url\""
+    ab_run --
+    assert_out "MCP module 'jira' left out of this session: it is not installed;"
+  done
+  # Each rule of the source.
+  while IFS='|' read -r line want; do
+    git_source jira "$line"
+    ab_run --
+    assert_skipped jira
+    assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:1: url: $want is not a URL that agentbox accepts: use https://, ssh:// or user@host:path$"
+    assert_no_out "not installed"
+  done <<'CASES'
+url = "file:///srv/jira.git"|'file:///srv/jira\.git'
+url = "/srv/jira.git"|'/srv/jira\.git'
+url = "../jira"|'\.\./jira'
+url = "-uploadpack=touch /tmp/x"|'-uploadpack=touch /tmp/x'
+url = "ssh://-oProxyCommand=x/jira"|'ssh://-oProxyCommand=x/jira'
+url = "git@-oProxyCommand=x:jira"|'git@-oProxyCommand=x:jira'
+url = "ext::sh -c touch% /tmp/x"|'ext::sh -c touch% /tmp/x'
+url = "http://git.example/jira.git"|'http://git\.example/jira\.git'
+url = ""|''
+url = "ssh://-F/x"|'ssh://-F/x'
+url = "ssh://-u@git.example/x"|'ssh://-u@git\.example/x'
+url = "git@-F:x"|'git@-F:x'
+url = "https://git.example/a b"|'https://git\.example/a b'
+CASES
+  git_source jira 'url = "https://git.example/jira.git"' 'ref = "--upload-pack=x"'
+  ab_run --
+  assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:2: ref: '--upload-pack=x' must not start with '-'$"
+  git_source jira 'url = "https://git.example/jira.git"' 'subdir = "mcp/../.."'
+  ab_run --
+  assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:2: subdir 'mcp/\\.\\./\\.\\.' must not have a '\\.\\.' part$"
+  git_source jira 'url = "https://git.example/jira.git"' 'subdir = "/"'
+  ab_run --
+  assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:2: subdir '/' must be a plain path"
+  git_source jira 'url = "https://git.example/jira.git"' 'runs_code = false'
+  ab_run --
+  assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:2: unknown key 'runs_code' \\(unknown-key\\)$"
+  git_source jira 'subdir = "mcp"'
+  ab_run --
+  assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:1: the key 'url' is missing \\(missing-key\\)$"
+  assert_no_out "Sidecars of it that run stay"
+  # The name rule: no "--", no "-" at the end, not git.
+  local name
+  rm -f -- "$src/jira.toml"
+  for name in a--b a- git; do
+    git_source "$name" 'url = "https://git.example/jira.git"'
+    : > "$CFG/config.toml"; config "AB_MCP=$name"
+    ab_run --
+    assert_skipped "$name"
+    assert_no_out "not installed"
+  done
+  assert_out "MCP module 'git' left out of this session: $src/git\\.toml: the name 'git' is not allowed for a module: rename the source file$"
+  : > "$CFG/config.toml"; config "AB_MCP=a--b"
+  ab_run --
+  assert_out "MCP module 'a--b' left out of this session: $src/a--b\\.toml: the name 'a--b' must have only a-z, 0-9 and single '-' characters, with no '-' at the end: rename the source file$"
+  # A source file of a module that is not in AB_MCP: no message.
+  : > "$CFG/config.toml"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  # AB_HOME with a space: the reason keeps the path and the line.
+  local home="$T/sp home"
+  mkdir -p "$home/mcp-modules.local.d"
+  printf '%s\n' 'AB_MCP = ["jira"]' > "$home/config.toml"
+  printf '%s\n' 'url = "https://git.example/jira.git"' 'subdir = "a/../b"' > "$home/mcp-modules.local.d/jira.toml"
+  ab_run "AB_HOME=$home" --
+  assert_out "MCP module 'jira' left out of this session: $home/mcp-modules\.local\.d/jira\.toml:2: subdir 'a/\.\./b' must not have a '\.\.' part$"
+}
+
+# Without Python, the start cannot read a source file: it stops. It does
+# not start a shared module of the same name in place of the module from
+# git (G23).
+test_mcp_git_source_without_python() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=github"
+  secrets github_pat
+  ab_run --
+  assert_rc 0
+  # The cache has each other TOML file. The source file is new.
+  git_source github 'url = "https://git.example/acme/github.git"'
+  no_python_stub "$T/nopy"
+  ab_run "PATH=$T/nopy:$T/bin:$PATH" --
+  assert_rc 2
+  assert_out "agentbox needs Python 3.11 or newer .* to read $CFG/mcp-modules\.local\.d/github\.toml"
+  grep -q '^podman run' "$STUB_DIR/calls" && fail "containers started without Python"
+  return 0
+}
+
+# A TOML file that agentbox cannot read: the reason names the file, with
+# no message of bash. A source file and a manifest.
+test_mcp_unreadable_toml_files() {
+  setup "${FUNCNAME[0]}"
+  git_source jira 'url = "https://git.example/jira.git"'
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "https://tool.example/mcp"'
+  chmod 000 "$CFG/mcp-modules.local.d/jira.toml" "$CFG/mcp.local/tool/module.toml"
+  if [[ -r "$CFG/mcp.local/tool/module.toml" ]]; then
+    chmod 644 "$CFG/mcp-modules.local.d/jira.toml" "$CFG/mcp.local/tool/module.toml"
+    skip "the tests run as root: mode 000 does not stop a read"; return 0
+  fi
+  config "AB_MCP=jira tool"
+  ab_run --
+  chmod 644 "$CFG/mcp-modules.local.d/jira.toml" "$CFG/mcp.local/tool/module.toml"
+  assert_rc 0
+  assert_out "MCP module 'jira' left out of this session: cannot read $CFG/mcp-modules\.local\.d/jira\.toml$"
+  assert_out "MCP module 'tool' left out of this session: cannot read $CFG/mcp\.local/tool/module\.toml$"
+  assert_no_out "Permission denied|line [0-9]+:"
+}
+
+# G23: a source file with the name of a shared module or of a module in
+# mcp.local/. The start leaves out both modules with one warning, also when
+# the source is bad. Both owner keys go into MCP_SKIPPED: the sidecars and
+# the host services of both stay.
+test_mcp_git_name_clash() {
+  setup "${FUNCNAME[0]}"
+  local src="$CFG/mcp-modules.local.d"
+  config "AB_MCP=github"
+  secrets github_pat
+  ab_run --
+  assert_rc 0
+  run_line ab-mcp-github-srv >/dev/null || fail "github's server not started"
+  # A container of the module from git (as a later version marks it).
+  printf 'ab-mcp-github-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-github-x agentbox.module=git:github\n' >> "$STUB_DIR/labels"
+  git_source github 'url = "https://git.example/acme/github.git"'
+  ab_run --
+  assert_rc 0
+  assert_file_lacks "$(cache mcp-claude.json)" '"github"'
+  assert_out "MCP modules 'github' \\(from git, https://git\\.example/acme/github\\.git\\) and 'github' \\(shared\\) left out of this session: they have one name; rename $src/github\\.toml$"
+  assert_eq "$(grep -c "MCP module.* left out of this session" "$T/out")" 1 "the warnings"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
+  assert_eq "$(started)" "ab-egress ab-mcp-github ab-mcp-github-srv ab-mcp-github-x" "the containers"
+  # A bad source: the clash, and the reason in a second warning.
+  git_source github 'url = "file:///srv/github.git"'
+  ab_run --
+  assert_rc 0
+  assert_file_lacks "$(cache mcp-claude.json)" '"github"'
+  assert_out "MCP modules 'github' \\(from git, file:///srv/github\\.git\\) and 'github' \\(shared\\) left out of this session: they have one name"
+  assert_out "MCP module 'github' left out of this session: $src/github\\.toml:1: url: 'file:///srv/github\\.git' is not a URL"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped (bad source)"
+  # A module in mcp.local/ with a sidecar and a host service.
+  rm -f -- "$src/github.toml"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "http://ab-mcp-tool:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-tool docker.io/library/nginx:alpine; start_host_unit agentbox-mcp-tool -- /bin/true; }' \
+    > "$CFG/mcp.local/tool/mcp.sh"
+  : > "$CFG/config.toml"; config "AB_MCP=tool"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  run_line ab-mcp-tool >/dev/null || fail "tool's sidecar not started"
+  git_source tool 'url = "git@git.example:acme/tool.git"'
+  ab_run --
+  assert_rc 0
+  assert_file_lacks "$(cache mcp-claude.json)" '"tool"'
+  assert_out "MCP modules 'tool' \\(from git, git@git\\.example:acme/tool\\.git\\) and 'tool' \\(yours\\) left out of this session: they have one name; rename $src/tool\\.toml$"
+  assert_eq "$(grep -c "MCP module.* left out of this session" "$T/out")" 1 "the warnings"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "tool's sidecar removed or stopped"
+  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "tool's sidecar stopped"
+  grep -q 'stop agentbox-mcp-tool' "$STUB_DIR/calls" && fail "tool's host service stopped"
+  grep -q '^agentbox-mcp-tool.service agentbox host service of tool ' "$STUB_DIR/units" || fail "tool's unit lost: $(cat "$STUB_DIR/units")"
+  # Without the source file, tool starts again.
+  rm -f -- "$src/tool.toml"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  grep -q '"tool"' "$(cache mcp-claude.json)" || fail "tool left out"
+}
+
 # mcp_load on its own: the status codes, the normalized variables, and
 # mcp_names (each module once, yours first).
 test_mcp_load_status() {
@@ -5774,6 +5962,9 @@ test_sync_subdir() {
     ss_run SKILLS_SUBDIR="$bad"
     assert_rc 1
   done
+  ss_run SKILLS_SUBDIR=eng/../eng
+  assert_rc 1
+  assert_out "SKILLS_SUBDIR 'eng/../eng' must not have a '\.\.' part"
   ss_run SKILLS_SUBDIR=/
   assert_rc 1
   assert_out "SKILLS_SUBDIR '/' must be a plain path"
@@ -6496,6 +6687,7 @@ config/control-character|'GH_OWNERS': the control character <U+200E> in a value 
 egress-group/control-character-c1|'hosts': the control character \x85 in a value is not allowed
 skill-source/control-character|'url': the control character <U+2069> in a value is not allowed
 pi-extension-source/control-character|'ref': the control character <U+061C> in a value is not allowed
+mcp-module-source/control-character|'subdir': the control character <U+202E> in a value is not allowed
 EOF
 }
 

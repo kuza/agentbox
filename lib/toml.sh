@@ -79,7 +79,9 @@ toml_load() {  # <kind> <file> <values> [<lines>]
     return 2
   fi
   toml_version
-  if ! _tl_hash="$(sha256sum < "$_tl_file")"; then
+  # The diagnostic of bash about the redirect goes: the message below
+  # gives the reason.
+  if ! _tl_hash="$(sha256sum 2>/dev/null < "$_tl_file")"; then
     echo "error: cannot read $_tl_file" >&2
     return 2
   fi

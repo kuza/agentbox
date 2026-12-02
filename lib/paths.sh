@@ -11,6 +11,7 @@
 #   pi-extensions/     pi extensions you allow
 #   pi-extensions.local.d/  your pi extension sources
 #   pi-extensions.sources/  records of the pi extensions agentbox installed
+#   mcp-modules.local.d/    the source files of your modules from git
 #
 # The code can then be replaced (a new version, a fresh clone) without
 # touching them, and a session that has agentbox's code open as its repo
@@ -35,6 +36,8 @@ USER_PI_EXTENSIONS="$AB_HOME_DIR/pi-extensions"
 # which sessions mount.
 USER_PI_EXTENSIONS_RECORDS="$AB_HOME_DIR/pi-extensions.sources"
 USER_PI_EXTENSIONS_CONF_DIR="$AB_HOME_DIR/pi-extensions.local.d"
+# The source files of your modules from git (lib/mcp-git.sh).
+USER_MCP_SOURCES_DIR="$AB_HOME_DIR/mcp-modules.local.d"
 
 # Names of MCP modules, egress groups, skill sources and pi extensions, and
 # of the servers of a module.

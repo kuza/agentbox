@@ -635,6 +635,7 @@ mcp_load_manifest() {  # <name> [--declared]
     # Read again for the message, the first error only. A failed read is
     # not in the cache, and $(...) loses the values (they are not needed).
     MCP_PROBLEM="$(toml_load manifest "$f" v 2>&1 >/dev/null | head -1)" || true
+    MCP_PROBLEM="${MCP_PROBLEM#error: }"
     return 2
   fi
   MCP_MANIFEST_SHA="$TOML_SHA"
@@ -662,7 +663,7 @@ mcp_load_manifest() {  # <name> [--declared]
   fi
   # The name makes the prefix of the full names. It must give a variable
   # name, and "a--b" and "a-" would give a "__" in the prefix.
-  if [[ -n "$git" && ( ! "$1" =~ $AB_NAME_RE || "$1" == *--* || "$1" == *- ) ]]; then
+  if [[ -n "$git" ]] && ! mcp_git_name_ok "$1"; then
     MCP_PROBLEM="$f: the name '$1' must have only a-z, 0-9 and single '-' characters, with no '-' at the end: with git rules, give the module another name (bad-module-name)"
     return 2
   fi
@@ -996,8 +997,45 @@ mcp_config_keys_text() {  # <mcp.sh>
   sed -n 's/^MCP_CONFIG=(\([A-Za-z0-9_ ]*\))[[:space:]]*$/\1/p' "$1" | tr '\n' ' '
 }
 
+# mcp_init for <name> when it has the source file of a module from git
+# (mcp_git_state, lib/mcp-git.sh). Status 1: no source file, and mcp_init
+# goes on with the name. Status 0: the start leaves out the module from git,
+# with the message of its state. Such a module does not go to MCP_UNKNOWN.
+# Its owner key goes into MCP_SKIPPED. In a name clash (G23), the start
+# also leaves out the shared module or the module in mcp.local/ of that
+# name. One warning names both, and the owner keys of both go into
+# MCP_SKIPPED: their sidecars and host services stay. No Python: the start
+# stops.
+mcp_init_git() {  # <name>
+  local rc=0 key from
+  mcp_git_state "$1" || rc=$?
+  if (( rc == 3 )); then
+    toml_no_python "read $USER_MCP_SOURCES_DIR/$1.toml"
+    exit 2
+  fi
+  (( rc == 0 )) || return 1
+  key="$(mcp_owner_key "$1" git)"
+  MCP_LISTED_KEYS+=("$key")
+  MCP_SKIPPED+=("$key")
+  if [[ -n "$MCP_GIT_CLASH" ]]; then
+    MCP_LISTED_KEYS+=("$(mcp_owner_key "$1")")
+    MCP_SKIPPED+=("$(mcp_owner_key "$1")")
+    from="from git${MCP_GIT_URL:+, $MCP_GIT_URL}"
+    ab_warn "MCP modules '$1' ($from) and '$1' ($MCP_GIT_CLASH) left out of this session: they have one name;" \
+            "rename $USER_MCP_SOURCES_DIR/$1.toml"
+  fi
+  case "$MCP_GIT_STATE" in
+    "bad source") ab_warn "MCP module '$1' left out of this session: $MCP_GIT_REASON" ;;
+    "not installed")
+      ab_warn "MCP module '$1' left out of this session: it is not installed${MCP_GIT_REASON:+ ($MCP_GIT_REASON)};" \
+              "run agentbox setup" ;;
+  esac
+  return 0
+}
+
 # Enabled modules from AB_MCP, and the config keys they read. Run after the
 # first config pass (AB_MCP may come from config.toml), before the second.
+# Needs lib/mcp-git.sh and lib/git-source.sh for the modules from git.
 mcp_init() {
   local name keys rc d why seen=" " list="${AB_MCP:-}"
   MCP_ENABLED=()
@@ -1009,6 +1047,9 @@ mcp_init() {
     fi
     [[ "$seen" == *" $name "* ]] && continue
     seen+="$name "
+    # A name with a source file of a module from git (lib/mcp-git.sh).
+    rc=0; mcp_init_git "$name" || rc=$?
+    (( rc == 1 )) || continue
     # An old-format module: left out, and what it runs goes now. agentbox
     # does not manage it. An old copy of a shared module in mcp.local/
     # keeps the shared module out too, so the warning names the copy.
@@ -1377,11 +1418,22 @@ MCP_LISTED_KEYS=()
 # The owner key of module <name>: the mark on what the module runs (the
 # label agentbox.module, the .module file of the copies in the cache, the
 # description of a host service). AB_CURRENT_MODULE, MCP_SKIPPED,
-# MCP_UNKNOWN and module_remove use it too. Today the key is the name. A
-# module name cannot have a ":", so a later key such as "git:<name>" cannot
-# be the key of another module.
-mcp_owner_key() {  # <name>
-  printf '%s\n' "$1"
+# MCP_UNKNOWN and module_remove use it too. The key is the name, and
+# "git:<name>" for a module of the kind git. A module name cannot have a
+# ":", so the key of a module from git cannot be the key of another module.
+# The caller gives the kind git: in a name clash (lib/mcp-git.sh), the
+# name alone does not tell which module is meant.
+mcp_owner_key() {  # <name> [git]
+  if [[ "${2:-}" == git ]]; then printf 'git:%s\n' "$1"; else printf '%s\n' "$1"; fi
+}
+
+# 0 if <name> can be the name of a module with git rules: the rule of
+# module names, with no "--" and no "-" at the end. Such a name makes the
+# prefix of the full names of its settings (setting_git_prefix), and "a--b"
+# and "a-" would give a "__" in it. A module from git has the same rule
+# (lib/mcp-git.sh).
+mcp_git_name_ok() {  # <name>
+  [[ "$1" =~ $AB_NAME_RE && "$1" != *--* && "$1" != *- ]]
 }
 mcp_skip() {  # <name> <why> [keep]
   local n kept=()

@@ -1,0 +1,4 @@
+# An empty ref is present: the default branch.
+url = "https://example.com/acme/modules.git"
+ref = ""
+subdir = "mcp/jira"

@@ -31,13 +31,18 @@ git_source_clone() {  # <url> <dir> [ref]
 
 # A SUBDIR of a skill source as one form, for sync-skills.sh and the record
 # comparison in lib/skills.sh: without a trailing "/", and empty for the
-# whole repository ("" or "."). 1 for a value that is not a plain path, or
-# that names nothing ("/").
+# whole repository ("" or "."). 1 for a value that is not a plain path,
+# that names nothing ("/"), or that has a ".." part. The modules from git
+# (lib/mcp-git.sh) use it too.
 git_source_subdir() {  # <value> [its name, for messages]: prints the normal form
   local d="$1" label="${2:-SUBDIR}"
   [[ -z "$d" ]] && return 0
   if [[ ! "$d" =~ ^[A-Za-z0-9._/-]+$ || "$d" =~ ^/+$ ]]; then
     echo "error: $label '$d' must be a plain path in the repository" >&2
+    return 1
+  fi
+  if [[ "/$d/" == */../* ]]; then
+    echo "error: $label '$d' must not have a '..' part" >&2
     return 1
   fi
   # All trailing slashes: the result is the same when it runs on it again.
