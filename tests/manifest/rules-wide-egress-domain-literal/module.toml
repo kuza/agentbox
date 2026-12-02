@@ -1,0 +1,10 @@
+format = 1
+rules = "git"
+egress = ["api.tracker.example", ".com"]
+
+[settings.URL]
+required = true
+check = "url"
+
+[[servers]]
+url = "{URL}"

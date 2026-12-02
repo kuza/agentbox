@@ -1,0 +1,12 @@
+format = 1
+rules = "git"
+egress = ["api.example.com", ".example.com", "10.0.0.1", "api.example.com:8443", "api.example.com:443", ".example.org:8080", "{HOST}:9000", "10.0.0.1:8443", ".{HOST}", "{HOST}.{HOST}:{PORT}", "{HOST}:443"]
+
+[settings.HOST]
+check = "name"
+
+[settings.PORT]
+check = "port"
+
+[[servers]]
+url = "https://mcp.tracker.example/mcp"

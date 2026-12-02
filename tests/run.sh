@@ -765,6 +765,9 @@ test_mcp_load_status() {
     '[[servers]]' 'name = "a"' 'url = "https://a.example/mcp"' 'caller = true'
   manifest_module grafana 'format = 1' '[[servers]]' 'name = "grafana"' 'url = "https://g.example/mcp"'
   manifest_module nourl 'format = 1' '[[servers]]' 'name = "nourl"' 'url = ""'
+  manifest_module web 'format = 1' 'egress = ["web.example", "{H}"]' '[settings.H]' 'check = "name"' '[secrets.tok]' \
+    '[[servers]]' 'name = "web"' 'url = "https://web.example/mcp"' 'caller = true'
+  echo 'mcp_start() { :; }' > "$CFG/mcp.local/web/mcp.sh"
   mkdir -p "$CFG/mcp.local/broken"
   printf 'MCP_URL=https://a.example/mcp\nif\n' > "$CFG/mcp.local/broken/mcp.sh"
   local out
@@ -780,7 +783,11 @@ test_mcp_load_status() {
     rc=0; mcp_load grafana || rc=$?; echo "grafana $rc ${MCP_SERVERS[*]} ${#MCP_SECRET_HELP_OF[@]}"
     rc=0; mcp_load github || rc=$?; echo "github $rc ${MCP_SERVERS[0]%%|*}"
     echo "names $(mcp_names | tr '\n' ' ')"
-    rc=0; mcp_load nourl --declared || rc=$?; echo "nourl $rc ${MCP_PROBLEM#"$CFG/mcp.local/"}" )"
+    rc=0; mcp_load nourl --declared || rc=$?; echo "nourl $rc ${MCP_PROBLEM#"$CFG/mcp.local/"}"
+    mcp_load web --declared; echo "web ${#MCP_DECL_EGRESS[@]} ${#MCP_DECL_SECRETS[@]} ${MCP_DECL_SERVER_CALLER[*]} $MCP_HAS_CODE"
+    mcp_load grafana --declared
+    echo "reset ${#MCP_DECL_EGRESS[@]} ${#MCP_DECL_EGRESS_FROM[@]} ${#MCP_DECL_EGRESS_WARN[@]} ${#MCP_DECL_SECRETS[@]}" \
+      "${#MCP_DECL_SERVER_NAME[@]} ${#MCP_DECL_SERVER_URL[@]} ${#MCP_DECL_SERVER_CALLER[@]} ${#MCP_DECL_SERVER_FOR_EACH[@]} $MCP_HAS_CODE" )"
   assert_eq "$(sed -n 1p <<<"$out")" "nope 4 this agentbox has no such module (looked for module.toml or mcp.sh in $CFG/mcp.local/nope and mcp/nope)"
   # An old-format module (only mcp.sh) does not load. Its mcp.sh does not
   # run, so a parse error does not count.
@@ -797,6 +804,9 @@ test_mcp_load_status() {
   (( $(grep -o ' grafana ' <<<"$names" | wc -l) == 1 )) || fail "grafana not once: $names"
   # url = "" is an error of the manifest also with --declared.
   assert_eq "$(sed -n 10p <<<"$out")" "nourl 2 nourl/module.toml:2: servers.0.url: the URL is empty (empty-url)"
+  # Each mcp_load resets the declared view of the module before it.
+  assert_eq "$(sed -n 11p <<<"$out")" "web 2 1 1 1" "the declared view of web"
+  assert_eq "$(sed -n 12p <<<"$out")" "reset 0 0 0 0 1 1 1 1 " "the declared view after a second module"
 }
 
 test_mcp_missing_setting() {
@@ -6585,8 +6595,43 @@ manifest_line() {  # <key> <value> [all]
   printf '%s=%s\n' "${k//=/\\=}" "${val//=/\\=}"
 }
 
+# The status and the error of mcp_load, as tests/manifest/README gives
+# them (expected.err), for manifest_case.
+manifest_error() {  # <status>
+  echo "status=$1"
+  (( $1 != 1 )) || printf '%s\n' ${MCP_FAILED[@]+"${MCP_FAILED[@]}"}
+  (( $1 == 1 )) || sed -E 's/^(module\.toml(:[0-9]+)?): .*\(([a-z-]+)\)$/\1: \3/' <<<"${MCP_PROBLEM#"$MCP_DIR/"}"
+}
+
+# The dump of the declared view of module <name> (tests/manifest/README,
+# "The declared view"), or the status and the error, for manifest_case.
+manifest_view() {  # <name>
+  local rc=0 i
+  mcp_load "$1" --declared || rc=$?
+  if (( rc )); then manifest_error "$rc"; return 0; fi
+  {
+    for i in "${!MCP_DECL_SERVER_NAME[@]}"; do
+      manifest_line "servers.$i.name" "${MCP_DECL_SERVER_NAME[i]}"
+      manifest_line "servers.$i.url" "${MCP_DECL_SERVER_URL[i]}"
+      manifest_line "servers.$i.caller" "${MCP_DECL_SERVER_CALLER[i]}"
+      manifest_line "servers.$i.for_each" "${MCP_DECL_SERVER_FOR_EACH[i]}"
+    done
+    for i in "${!MCP_DECL_EGRESS[@]}"; do
+      manifest_line "egress.$i" "${MCP_DECL_EGRESS[i]}"
+      manifest_line "egress.$i.from" "${MCP_DECL_EGRESS_FROM[i]}"
+      manifest_line "egress.$i.warnings" "${MCP_DECL_EGRESS_WARN[i]}"
+    done
+    for i in "${!MCP_DECL_SECRETS[@]}"; do manifest_line "secrets.$i" "${MCP_DECL_SECRETS[i]}"; done
+    for i in "${!MCP_OWN_SECRETS[@]}"; do manifest_line "own_secrets.$i" "${MCP_OWN_SECRETS[i]}"; done
+    manifest_line caller_secret "$MCP_CALLER_SECRET"
+    for i in "${!MCP_IMAGE[@]}"; do manifest_line "image.$i" "${MCP_IMAGE[$i]}"; done
+    manifest_line code "$MCP_HAS_CODE"
+  } | LC_ALL=C sort
+}
+
 # The result of the case <dir> of tests/manifest, as tests/manifest/README
-# gives it: the dump of the resolution, or the status and the error.
+# gives it: the dump of the resolution, or the status and the error. With
+# view=declared in the context, the dump of the declared view.
 manifest_case() {  # <dir>
   (
     local name origin d k i server url auth desc rc
@@ -6604,17 +6649,17 @@ manifest_case() {  # <dir>
     MCP_DIRS=("$USER_MCP_DIR" "$d/shared")
     mkdir -p "$d/$origin/$name"
     cp "$1/module.toml" "$d/$origin/$name/"
+    [[ ! -f "$1/mcp.sh" ]] || cp "$1/mcp.sh" "$d/$origin/$name/"
+    if grep -qx 'view=declared' "$1/context"; then
+      manifest_view "$name"
+      exit 0
+    fi
     mcp_load "$name" --declared || true
     if [[ -f "$1/settings.toml" ]]; then settings_load "$1/settings.toml" 0 ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; fi
     # A relative path in settings.toml names a file of the case (check file).
     cd -- "$1"
     rc=0; mcp_load "$name" || rc=$?
-    if (( rc )); then
-      echo "status=$rc"
-      (( rc != 1 )) || printf '%s\n' ${MCP_FAILED[@]+"${MCP_FAILED[@]}"}
-      (( rc == 1 )) || sed -E 's/^(module\.toml(:[0-9]+)?): .*\(([a-z-]+)\)$/\1: \3/' <<<"${MCP_PROBLEM#"$MCP_DIR/"}"
-      exit 0
-    fi
+    if (( rc )); then manifest_error "$rc"; exit 0; fi
     {
       manifest_line description "$MCP_DESCRIPTION"
       for k in ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; do manifest_line "settings.$k" "${MCP_VALUE[$k]}" all; done
@@ -6828,7 +6873,7 @@ index_check() {
   (
     SCRIPT_DIR="$ROOT" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
     set -euo pipefail
-    for k in paths config toml mcp; do
+    for k in paths config toml egress mcp; do
       # shellcheck source=/dev/null
       source "$ROOT/lib/$k.sh"
     done

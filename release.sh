@@ -42,6 +42,8 @@ if [[ "${1:-}" == --index ]]; then
   source "$SCRIPT_DIR/lib/config.sh"
   # shellcheck source=lib/toml.sh
   source "$SCRIPT_DIR/lib/toml.sh"
+  # shellcheck source=lib/egress.sh
+  source "$SCRIPT_DIR/lib/egress.sh"
   # shellcheck source=lib/mcp.sh
   source "$SCRIPT_DIR/lib/mcp.sh"
   mcp_index_tree "$SCRIPT_DIR"

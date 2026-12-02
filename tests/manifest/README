@@ -6,7 +6,8 @@ tests/run.sh runs each case through mcp_load (lib/mcp.sh) and compares the
 result with the expected file. A later Go core must give the same results.
 
 This file gives version 2 of the dump format. Version 2 adds the full
-names of the settings of a module with git rules, and the "short" lines.
+names of the settings of a module with git rules, the "short" lines, and
+the dump of the declared view.
 
 
 The files of a case
@@ -16,12 +17,17 @@ module.toml    The manifest.
 context        Lines "<key>=<value>":
                  name=<the module name>
                  origin=shared | local
+                 view=declared   (optional)
                "shared" puts the module into mcp/, "local" into mcp.local/.
+               With view=declared, the case gives the declared view (see
+               "The declared view"), not the resolution.
 settings.toml  Optional. The setting values, as config.toml holds them.
                The runner reads the keys of the [settings] of the manifest
                from this file, by their full names (see "Git rules"). It
                runs in the directory of the case, so a relative path
                names a file of the case (the check file).
+mcp.sh         Optional. The code of the module. The runner copies it
+               with module.toml, and does not run it.
 expected       The dump, when the status is 0.
 expected.err   The status and the error, when the status is not 0.
 
@@ -87,6 +93,52 @@ caller_secret                The Podman name of the caller token,
                              caller = true.
 image.<local name>           The image reference.
 egress.<n>                   A host that the agent can reach.
+
+
+The declared view
+-----------------
+
+The declared view is what the manifest declares, with no values of
+settings. The consent screen and the update summary show it. A case with
+view=declared runs mcp_load with --declared, and settings.toml is not an
+input. Its dump has the format above, with these keys:
+
+servers.<n>.name             The full name of a server (see "Git rules"),
+                             as a template: jira-cloud-{item}. {module},
+                             {{ and }} become their text. {item} and the
+                             settings stay as the manifest writes them.
+servers.<n>.url              Its URL, as a template, with the rule of
+                             the name.
+servers.<n>.caller           1 when the server gets the caller token.
+servers.<n>.for_each         The full name of its for_each setting.
+egress.<n>                   An egress host, after the substitutions
+                             {module}, {{ and }}. A host from a setting
+                             keeps its settings as the manifest writes
+                             them ({URL.host}).
+egress.<n>.from              For a host from a setting: the full names of
+                             its settings, each once, joined with a space.
+egress.<n>.warnings          The warnings of the host, joined with a
+                             space, in this order:
+                               domain  a .domain: "allows each host under
+                                       <domain>"
+                               ip      an IP address: all labels are
+                                       digits
+                               port    a port other than 443
+                             For a host from a setting, only the literal
+                             parts give warnings: domain for a "." at the
+                             start (.{BASE}), port for a literal port at
+                             the end ({HOST}:9000).
+secrets.<n>                  The Podman name of each secret, in the order
+                             of the manifest. A secret with for_each is a
+                             template: git_jira-cloud_team_{item}.
+own_secrets.<n>              As in the dump of the resolution.
+caller_secret                As in the dump of the resolution.
+image.<local name>           As in the dump of the resolution.
+code                         1 when the module has an mcp.sh.
+
+The declared view runs steps 1 to 5 of the first error (see "The error").
+Its status is 0, 2, 3 or 4. A setting with no value is not an error, also
+a required one.
 
 
 Git rules
@@ -195,8 +247,10 @@ first error:
 5. The templates, before the values: each secret with for_each
    (bad-secret-name for a name with no {item}), each server
    (no-server-name, then empty-url for a URL that is "" in the file), then
-   egress (bad-substitution, unchecked-setting). The declared part checks
-   them too.
+   egress (bad-substitution, unchecked-setting). After the templates of
+   egress, each literal egress host in its order: bad-egress-host, then
+   wide-egress-domain (only with git rules). A literal host has no
+   substitution of a setting. The declared view checks steps 1 to 5 too.
 6. The settings, in their order: a missing setting or a failed check.
 7. Each secret with for_each whose list setting passed step 6, in its
    order: bad-value, bad-secret-name.
@@ -214,8 +268,8 @@ first error:
     with status 1. The "<KEY>: missing-setting" and "<KEY>: empty-field"
     lines of step 9 come after the lines of step 6, in the order of the
     servers.
-11. Each egress host: the substitutions (bad-value), bad-egress-host,
-    then wide-egress-domain (only with git rules).
+11. Each egress host from a setting: the substitutions (bad-value),
+    bad-egress-host, then wide-egress-domain (only with git rules).
 
 
 The error codes
@@ -314,10 +368,12 @@ bad-secret-name     The name of a secret with for_each has no {item}.
                     table header.
 bad-egress-host     An egress host after the substitutions is not a host
                     name, .domain or host:port (the rule of the egress
-                    hosts of agentbox). The line of "egress".
+                    hosts of agentbox). Step 5 checks a literal host,
+                    step 11 a host from a setting. The line of "egress".
 wide-egress-domain  The module has git rules, and an egress host after
                     the substitutions is a .domain with one label
-                    (.com, .com:8443). The line of "egress".
+                    (.com, .com:8443). Step 5 checks a literal host,
+                    step 11 a host from a setting. The line of "egress".
 pipe-in-server      The URL or the description of a server has a "|".
                     The description can come from the description of the
                     module, for a server with no description; then the

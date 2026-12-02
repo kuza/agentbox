@@ -1,0 +1,6 @@
+format = 1
+rules = "git"
+egress = [".com", "{NOPE}"]
+
+[[servers]]
+url = "https://mcp.tracker.example/mcp"

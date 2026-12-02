@@ -55,8 +55,8 @@
 # MCP_CONFIG_KEYS, MCP_IMAGES_ALL, MCP_SESSION_ARGS, MCP_NO_PROXY,
 # MCP_CLAUDE_JSON, MCP_PI_JSON, MCP_EGRESS_ALL ("host module" per entry,
 # for lib/egress.sh), MCP_MANAGED (name and URL per line, for cleaning up
-# old registrations). Needs lib/egress.sh (egress_host_ok) for mcp_load
-# without --declared.
+# old registrations). Needs lib/egress.sh (egress_host_ok) for mcp_load,
+# also with --declared.
 
 MCP_DIRS=("$USER_MCP_DIR" "$SCRIPT_DIR/mcp")
 
@@ -122,13 +122,17 @@ mcp_load_again() {  # <name>
 # MCP_SECRET_HELP_OF[<secret>] holds the help of each secret. MCP_NAME
 # gets <name>: the code of the module and the substitution {module} use it.
 # MCP_SHORT[<full name>] gives the short name of each setting of a module
-# with git rules (mcp_load_manifest).
+# with git rules (mcp_load_manifest). The MCP_DECL_* variables and
+# MCP_HAS_CODE give the declared view of a manifest (mcp_load_manifest),
+# also with --declared.
 mcp_load() {  # <name> [--declared]
   unset -f mcp_start mcp_secret_value mcp_check
   MCP_NAME="$1"; MCP_PROBLEM=""; MCP_FORMAT=""; MCP_MANIFEST_SHA=""; MCP_MISSING=(); MCP_FAILED=(); MCP_LIST_CONFIG=(); MCP_FOR_EACH_SECRETS=()
   MCP_URL=""; MCP_DESCRIPTION=""; MCP_CALLER_SECRET=""; MCP_SERVERS=(); MCP_SECRETS_BY_SETTING=()
   MCP_CONFIG=(); MCP_REQUIRED_CONFIG=(); MCP_SECRETS=(); MCP_SECRET_HELP=(); MCP_OWN_SECRETS=(); MCP_EGRESS=(); MCP_IMAGES=()
   declare -gA MCP_SECRET_HELP_OF=() MCP_SETTING_HELP=() MCP_IMAGE=() MCP_SECRET=() MCP_VALUE=() MCP_FIELD=() MCP_ITEMS=() MCP_SHORT=()
+  MCP_HAS_CODE=""; MCP_DECL_SECRETS=(); MCP_DECL_EGRESS=(); MCP_DECL_EGRESS_FROM=(); MCP_DECL_EGRESS_WARN=()
+  MCP_DECL_SERVER_NAME=(); MCP_DECL_SERVER_URL=(); MCP_DECL_SERVER_CALLER=(); MCP_DECL_SERVER_FOR_EACH=()
   if ! MCP_DIR="$(mcp_find "$1")"; then
     MCP_PROBLEM="this agentbox has no such module (looked for module.toml or mcp.sh in $USER_MCP_DIR/$1 and mcp/$1)"
     return 4
@@ -520,6 +524,51 @@ mcp_manifest_items() {  # <path>
   read -ra items <<<"${MCP_ITEMS[$fk]-}"
 }
 
+# 0 if <host> after the substitutions is a correct egress host, for
+# mcp_load_manifest (its git, f and l). Else status 2, with MCP_PROBLEM:
+# bad-egress-host, then wide-egress-domain. Step 5 and step 11 use it.
+mcp_manifest_egress_ok() {  # <host>
+  # lib/egress.sh would stop the start for all modules.
+  if ! egress_host_ok "$1"; then
+    MCP_PROBLEM="$(mcp_manifest_at egress): egress: '$1' is not a host name, .domain or host:port (bad-egress-host)"
+    return 2
+  fi
+  # With git rules, a .domain needs two labels or more: .com would allow
+  # each host under com.
+  if [[ -n "$git" && "$1" == .* && "${1%%:*}" != .*.* ]]; then
+    MCP_PROBLEM="$(mcp_manifest_at egress): egress: with git rules, '$1' allows too many hosts: use a .domain with two labels or more (wide-egress-domain)"
+    return 2
+  fi
+}
+
+# A template (a server name, a URL, an egress host) for the declared view,
+# into sub: {module}, {{ and }} become their text. {item} and the settings
+# stay as the manifest writes them. mcp_manifest_subst checked the template
+# first.
+mcp_manifest_decl_text() {  # <template>
+  local t="$1" tok re='^([^{}]*)(\{\{|\}\}|\{[^{}]*\}|\{|\})(.*)$'
+  sub=""
+  while [[ "$t" =~ $re ]]; do
+    sub+="${BASH_REMATCH[1]}"; tok="${BASH_REMATCH[2]}"; t="${BASH_REMATCH[3]}"
+    case "$tok" in
+      '{{') sub+='{' ;;
+      '}}') sub+='}' ;;
+      '{module}') sub+="$MCP_NAME" ;;
+      *) sub+="$tok" ;;
+    esac
+  done
+  sub+="$t"
+}
+
+# The full name of server <i> into name, for mcp_load_manifest (its v and
+# git). With git rules, it is the module name, and "-" and <name> when the
+# server has a name. Without git rules, it is <name>.
+mcp_manifest_server_name() {  # <i> <name>
+  name="$2"
+  [[ -n "$git" ]] || return 0
+  if [[ -n "${v[servers.$1.name]+x}" ]]; then name="$MCP_NAME-$2"; else name="$MCP_NAME"; fi
+}
+
 # The manifest adapter of mcp_load: reads $MCP_DIR/module.toml and runs no
 # module code. MCP_MANIFEST_SHA gets the sha256 of module.toml (for
 # mcp_index) when toml_load reads it. A broken manifest gives status 2, and
@@ -544,9 +593,30 @@ mcp_manifest_items() {  # <path>
 # the short name for each full name. The manifest, its templates and its
 # for_each use the short names. Its secrets get the prefix git_<module>_,
 # and its servers the full name <module> (no name) or <module>-<name>.
+# The declared view needs no values, so the consent screen can show it
+# before the settings have values. Also with --declared, it gives:
+# - MCP_DECL_SERVER_NAME, MCP_DECL_SERVER_URL, MCP_DECL_SERVER_CALLER (1 or
+#   empty) and MCP_DECL_SERVER_FOR_EACH (the full name of the setting, or
+#   empty): one item for each [[servers]]. The name is the full name, as a
+#   template. In the name and the URL, {module}, {{ and }} become their
+#   text, and {item} and the settings stay.
+# - MCP_DECL_EGRESS, MCP_DECL_EGRESS_FROM and MCP_DECL_EGRESS_WARN: one item
+#   for each egress host, after the substitutions {module}, {{ and }}. A
+#   host from a setting keeps its settings as the manifest writes them, and
+#   FROM has their full names. WARN has the warnings, with a
+#   space between them: "domain" (a .domain), "ip" (an IP address), "port"
+#   (a port other than 443). For a host from a setting, only its literal
+#   parts give warnings: "domain" for a "." at the start, "port" for a
+#   literal port at the end.
+# - MCP_DECL_SECRETS: the Podman name of each secret, in the order of the
+#   manifest. A secret with for_each is a template (git_x_team_{item}).
+# - MCP_HAS_CODE: 1 if the module has an mcp.sh.
+# The view is complete only at status 0. At status 2, it can have a part.
+# The own secrets, the images and the caller secret are in MCP_OWN_SECRETS,
+# MCP_IMAGE, MCP_IMAGES and MCP_CALLER_SECRET.
 mcp_load_manifest() {  # <name> [--declared]
   local f="$MCP_DIR/module.toml" rc=0 k s i n name desc auth at names=" " c val it seen sub sub_unset sub_empty unset fe url why failed=" " nfailed
-  local empty=" " git="" pre="" spre="$1_" spath note
+  local empty=" " git="" pre="" spre="$1_" spath note host warn
   local -a items=() all=() each=()
   local -A v=() l=() fld=()
   # The full name of each setting, by its name in the manifest. Without
@@ -556,6 +626,7 @@ mcp_load_manifest() {  # <name> [--declared]
   # the line of the default), for the reason of an empty field.
   local -A place=()
   MCP_FORMAT=manifest
+  [[ ! -f "$MCP_DIR/mcp.sh" ]] || MCP_HAS_CODE=1
   toml_load manifest "$f" v l 2>/dev/null || rc=$?
   if (( rc == 3 )); then
     MCP_PROBLEM="agentbox needs Python 3.11 or newer to read $f"
@@ -618,14 +689,19 @@ mcp_load_manifest() {  # <name> [--declared]
       MCP_PROBLEM="$(mcp_manifest_at "$at"): secrets.mcp_caller: agentbox makes this secret for a server with caller = true; remove it (reserved-secret)"
       return 2
     fi
-    # The resolved part adds the secrets with for_each.
-    [[ -z "${v[secrets.$k.for_each]+x}" ]] || continue
+    # The resolved part adds the secrets with for_each. The declared view
+    # has the template.
+    if [[ -n "${v[secrets.$k.for_each]+x}" ]]; then
+      MCP_DECL_SECRETS+=("$spre$k")
+      continue
+    fi
     if [[ "$k" == *"{"* ]]; then
       MCP_PROBLEM="$(mcp_manifest_at "$(mcp_manifest_secret_at "$k")"): secrets.$k: {item} needs for_each in its table (bad-substitution)"
       return 2
     fi
     MCP_SECRET[$k]="$spre$k"
     MCP_SECRETS+=("$spre$k")
+    MCP_DECL_SECRETS+=("$spre$k")
     [[ -z "${v[secrets.$k.help]:-}" ]] || MCP_SECRET_HELP_OF[$spre$k]="${v[secrets.$k.help]}"
   done
   read -ra all <<<"${v[own_secrets]:-}"
@@ -686,9 +762,45 @@ mcp_load_manifest() {  # <name> [--declared]
     for k in name url description; do
       mcp_manifest_subst "servers.$i.$k" "${v[servers.$i.$k]:-}" ${each[@]+"${each[@]}"} || return 2
     done
+    mcp_manifest_decl_text "${v[servers.$i.name]-}"
+    mcp_manifest_server_name "$i" "$sub"
+    MCP_DECL_SERVER_NAME+=("$name")
+    mcp_manifest_decl_text "${v[servers.$i.url]}"
+    MCP_DECL_SERVER_URL+=("$sub")
+    c=""; [[ "${v[servers.$i.caller]:-}" != 1 ]] || c=1
+    MCP_DECL_SERVER_CALLER+=("$c")
+    fe=""; [[ -z "${v[servers.$i.for_each]+x}" ]] || fe="${full[${v[servers.$i.for_each]}]}"
+    MCP_DECL_SERVER_FOR_EACH+=("$fe")
   done
   read -ra all <<<"${v[egress]:-}"
-  for k in ${all[@]+"${all[@]}"}; do mcp_manifest_subst egress "$k" || return 2; done
+  for k in ${all[@]+"${all[@]}"}; do
+    mcp_manifest_subst egress "$k" || return 2
+    warn=""
+    # A host from a setting: the names of its settings, each once, and the
+    # warnings of its literal parts.
+    if [[ -n "$sub_unset" ]]; then
+      fe=""
+      for s in $sub_unset; do [[ " $fe " == *" $s "* ]] || fe+="${fe:+ }$s"; done
+      [[ "$k" != .* ]] || warn+=" domain"
+      [[ ! "$k" =~ :([0-9]+)$ || "${BASH_REMATCH[1]}" == 443 ]] || warn+=" port"
+      mcp_manifest_decl_text "$k"
+      MCP_DECL_EGRESS+=("$sub"); MCP_DECL_EGRESS_FROM+=("$fe"); MCP_DECL_EGRESS_WARN+=("${warn# }")
+      continue
+    fi
+    # A literal host: its warnings. Its checks come after the templates.
+    host="${sub%%:*}"
+    [[ "$host" != .* ]] || warn+=" domain"
+    [[ ! "${host#.}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || warn+=" ip"
+    [[ "$sub" != *:* || "${sub##*:}" == 443 ]] || warn+=" port"
+    MCP_DECL_EGRESS+=("$sub"); MCP_DECL_EGRESS_FROM+=(""); MCP_DECL_EGRESS_WARN+=("${warn# }")
+  done
+  # Each literal host: bad-egress-host, then wide-egress-domain. A literal
+  # host needs no value, so the declared view checks it. Step 11 checks the
+  # hosts from a setting.
+  for i in "${!MCP_DECL_EGRESS[@]}"; do
+    [[ -z "${MCP_DECL_EGRESS_FROM[i]}" ]] || continue
+    mcp_manifest_egress_ok "${MCP_DECL_EGRESS[i]}" || return 2
+  done
   [[ "${2:-}" != --declared ]] || return 0
   for k in ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}; do
     # The value comes from the full name k, the manifest has the name s.
@@ -778,12 +890,8 @@ mcp_load_manifest() {  # <name> [--declared]
     fi
     for it in ${items[@]+"${items[@]}"}; do
       mcp_manifest_subst "servers.$i.name" "${v[servers.$i.name]-}" ${fe:+"$it"} || return 2
-      name="$sub"; unset="$sub_unset"
-      # With git rules, the full name of a server is the module name, and
-      # "-" and its name when it has one.
-      if [[ -n "$git" ]]; then
-        if [[ -n "${v[servers.$i.name]+x}" ]]; then name="$1-$name"; else name="$1"; fi
-      fi
+      unset="$sub_unset"
+      mcp_manifest_server_name "$i" "$sub"
       mcp_manifest_subst "servers.$i.url" "${v[servers.$i.url]}" ${fe:+"$it"} || return 2
       url="$sub"; unset+="$sub_unset"
       # A setting with no value in a name or URL is missing (status 1).
@@ -845,17 +953,7 @@ mcp_load_manifest() {  # <name> [--declared]
     mcp_manifest_subst egress "$k" || return 2
     # A setting that is not set gives no host.
     [[ -z "$sub_unset" ]] || continue
-    # lib/egress.sh would stop the start for all modules.
-    if ! egress_host_ok "$sub"; then
-      MCP_PROBLEM="$(mcp_manifest_at egress): egress: '$sub' is not a host name, .domain or host:port (bad-egress-host)"
-      return 2
-    fi
-    # With git rules, a .domain needs two labels or more: .com would allow
-    # each host under com.
-    if [[ -n "$git" && "$sub" == .* && "${sub%%:*}" != .*.* ]]; then
-      MCP_PROBLEM="$(mcp_manifest_at egress): egress: with git rules, '$sub' allows too many hosts: use a .domain with two labels or more (wide-egress-domain)"
-      return 2
-    fi
+    mcp_manifest_egress_ok "$sub" || return 2
     MCP_EGRESS+=("$sub")
   done
 }

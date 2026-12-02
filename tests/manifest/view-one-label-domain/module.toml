@@ -1,0 +1,6 @@
+format = 1
+egress = [".com"]
+
+[[servers]]
+name = "tracker"
+url = "https://mcp.tracker.example/mcp"
