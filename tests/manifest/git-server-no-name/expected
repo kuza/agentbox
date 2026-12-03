@@ -1,0 +1,4 @@
+servers.0.name=jira
+servers.0.url=https://jira.example/mcp
+servers.1.name=jira-docs
+servers.1.url=https://jira.example/docs/mcp

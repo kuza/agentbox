@@ -19,11 +19,12 @@
 
 # The mcp.sh of each module of the old format in mcp_names: yours and the
 # shared one, also when yours replaces it. Images and secrets of both can be
-# on the host. A manifest module goes to mcp_uninstall_names.
+# on the host. A manifest module goes to mcp_uninstall_names. Not mcp.git/:
+# uninstall does not read the modules from git yet.
 uninstall_mcp_files() {
   local n d
   while IFS= read -r n; do
-    for d in "${MCP_DIRS[@]}"; do
+    for d in "$USER_MCP_DIR" "$SCRIPT_DIR/mcp"; do
       [[ ! -f "$d/$n/mcp.sh" || -f "$d/$n/module.toml" ]] || printf '%s\n' "$d/$n/mcp.sh"
     done
   done < <(mcp_names)

@@ -1,0 +1,3 @@
+GITMOD_JIRA_CLOUD__URL = "https://jira.example/api/"
+GITMOD_JIRA_CLOUD__TEAMS = ["Red", "blue"]
+URL = "https://other.example"

@@ -1,5 +1,6 @@
-# MCP servers as modules: mcp/<name>/ (shared, in git) or
-# <AB_HOME>/mcp.local/<name>/ (yours; wins over mcp/). AB_MCP in
+# MCP servers as modules: mcp/<name>/ (shared, in git),
+# <AB_HOME>/mcp.local/<name>/ (yours; wins over the others) or
+# <AB_HOME>/mcp.git/<name> (a module from git, lib/mcp-git.sh). AB_MCP in
 # config.toml lists the enabled ones; context7 is always enabled.
 #
 # A module with module.toml (a manifest) describes itself as data:
@@ -56,26 +57,45 @@
 # MCP_CLAUDE_JSON, MCP_PI_JSON, MCP_EGRESS_ALL ("host module" per entry,
 # for lib/egress.sh), MCP_MANAGED (name and URL per line, for cleaning up
 # old registrations). Needs lib/egress.sh (egress_host_ok) for mcp_load,
-# also with --declared.
+# also with --declared, and lib/mcp-git.sh when mcp.git/ has an entry.
 
-MCP_DIRS=("$USER_MCP_DIR" "$SCRIPT_DIR/mcp")
+# The places of the modules, in the order of the search: yours, the modules
+# from git, the shared ones.
+MCP_DIRS=("$USER_MCP_DIR" "$USER_MCP_GIT_DIR" "$SCRIPT_DIR/mcp")
 
+# The directory of module <name> in <place>, one of MCP_DIRS: a directory
+# with a module.toml or an mcp.sh. In mcp.git/, the version directory of
+# the link (mcp_git_link, lib/mcp-git.sh): at a start, the version that
+# the start read one time.
+mcp_find_in() {  # <place> <name>: prints the directory; 1 if there is none
+  local m="$1/$2"
+  if [[ "$1" == "$USER_MCP_GIT_DIR" ]]; then
+    [[ -n "${MCP_GIT_FIXED:-}" || -L "$m" || -e "$m" ]] || return 1
+    mcp_git_link "$2" && [[ -n "$MCP_GIT_LINK_DIR" ]] || return 1
+    m="$MCP_GIT_LINK_DIR"
+  fi
+  [[ -f "$m/module.toml" || -f "$m/mcp.sh" ]] || return 1
+  printf '%s\n' "$m"
+}
+
+# The first match in MCP_DIRS.
 mcp_find() {  # <name>: prints the module's directory; 1 if there is none
   local d
   for d in "${MCP_DIRS[@]}"; do
-    if [[ -f "$d/$1/module.toml" || -f "$d/$1/mcp.sh" ]]; then printf '%s\n' "$d/$1"; return 0; fi
+    mcp_find_in "$d" "$1" && return 0
   done
   return 1
 }
 
-# Each module once, yours first: a directory with a module.toml or an mcp.sh.
+# Each module once, in the order of MCP_DIRS (yours first).
 mcp_names() {
   local d f name
   local -A found=()
   for d in "${MCP_DIRS[@]}"; do
-    for f in "$d"/*/; do
-      name="${f%/}"; name="${name##*/}"
-      [[ ( -f "$f/module.toml" || -f "$f/mcp.sh" ) && -z "${found[$name]+x}" ]] || continue
+    for f in "$d"/*; do
+      name="${f##*/}"
+      [[ "$name" =~ $AB_NAME_RE && -z "${found[$name]+x}" ]] || continue
+      mcp_find_in "$d" "$name" >/dev/null || continue
       found[$name]=1
       printf '%s\n' "$name"
     done
@@ -92,9 +112,14 @@ mcp_old_format() {  # <name>
 }
 
 # The kind of the module in <directory> (from mcp_find): local for a
-# module of yours (mcp.local/), else shared (mcp/).
+# module of yours (mcp.local/), git for a version directory or the pending
+# directory of a module from git (mcp.git.d/), else shared (mcp/).
 mcp_kind() {  # <directory>
-  if [[ "${1%/*}" == "$USER_MCP_DIR" ]]; then echo local; else echo shared; fi
+  case "${1%/*}" in
+    "$USER_MCP_DIR") echo local ;;
+    "$USER_MCP_GIT_DATA/versions"|"$USER_MCP_GIT_DATA/pending") echo git ;;
+    *) echo shared ;;
+  esac
 }
 
 # 0 if the mcp.sh in <directory> parses (bash -n).
@@ -124,19 +149,24 @@ mcp_load_again() {  # <name>
 # MCP_SHORT[<full name>] gives the short name of each setting of a module
 # with git rules (mcp_load_manifest). The MCP_DECL_* variables and
 # MCP_HAS_CODE give the declared view of a manifest (mcp_load_manifest),
-# also with --declared.
+# also with --declared. A module of the kind git (mcp_kind) has the git
+# rules. If it has no valid consent (mcp_git_consent_ok, lib/mcp-git.sh),
+# MCP_NO_CONSENT is 1: the mark "no consent". mcp_load still reads its
+# manifest and runs no code, and mcp_bind refuses it.
 mcp_load() {  # <name> [--declared]
   unset -f mcp_start mcp_secret_value mcp_check
   MCP_NAME="$1"; MCP_PROBLEM=""; MCP_FORMAT=""; MCP_MANIFEST_SHA=""; MCP_MISSING=(); MCP_FAILED=(); MCP_LIST_CONFIG=(); MCP_FOR_EACH_SECRETS=()
+  MCP_NO_CONSENT=""
   MCP_URL=""; MCP_DESCRIPTION=""; MCP_CALLER_SECRET=""; MCP_SERVERS=(); MCP_SECRETS_BY_SETTING=()
   MCP_CONFIG=(); MCP_REQUIRED_CONFIG=(); MCP_SECRETS=(); MCP_SECRET_HELP=(); MCP_OWN_SECRETS=(); MCP_EGRESS=(); MCP_IMAGES=()
   declare -gA MCP_SECRET_HELP_OF=() MCP_SETTING_HELP=() MCP_IMAGE=() MCP_SECRET=() MCP_VALUE=() MCP_FIELD=() MCP_ITEMS=() MCP_SHORT=()
   MCP_HAS_CODE=""; MCP_DECL_SECRETS=(); MCP_DECL_EGRESS=(); MCP_DECL_EGRESS_FROM=(); MCP_DECL_EGRESS_WARN=()
   MCP_DECL_SERVER_NAME=(); MCP_DECL_SERVER_URL=(); MCP_DECL_SERVER_CALLER=(); MCP_DECL_SERVER_FOR_EACH=()
   if ! MCP_DIR="$(mcp_find "$1")"; then
-    MCP_PROBLEM="this agentbox has no such module (looked for module.toml or mcp.sh in $USER_MCP_DIR/$1 and mcp/$1)"
+    MCP_PROBLEM="this agentbox has no such module (looked for module.toml or mcp.sh in $USER_MCP_DIR/$1, $USER_MCP_GIT_DIR/$1 and mcp/$1)"
     return 4
   fi
+  if [[ "$(mcp_kind "$MCP_DIR")" == git ]] && ! mcp_git_consent_ok "$1" "$MCP_DIR"; then MCP_NO_CONSENT=1; fi
   if [[ -f "$MCP_DIR/module.toml" ]]; then
     mcp_load_manifest "$1" "${2:-}"
     return
@@ -180,12 +210,20 @@ MCP_RESERVED_SHORT=(
 # --check, it also runs mcp_check: give --check only after status 0.
 # Status 0: usable, also for a module with no mcp.sh. Status 1: mcp_check
 # found a problem. Status 2: the mcp.sh is broken, stops at its top level
-# (exit, or an unset variable), or sets an old MCP_* variable. For 1 and 2,
-# the reason goes to stdout. Other output of the module code goes to
-# stderr. Run it in a subshell: what it sets stays there.
+# (exit, or an unset variable), or sets an old MCP_* variable. Status 2
+# also for a module of the kind git with no valid consent: then no code
+# runs. For 1 and 2, the reason goes to stdout. Other output of the module
+# code goes to stderr. Run it in a subshell: what it sets stays there.
 mcp_bind() {  # <name> [--check]
   # Names that the top level of mcp.sh does not use: it sees these locals.
   local _mcp_k _mcp_why _mcp_old
+  # The check point before code runs: a module of the kind git with no
+  # valid consent runs nothing. The test reads the disk again. It does not
+  # trust MCP_NO_CONSENT.
+  if [[ "$(mcp_kind "$MCP_DIR")" == git ]] && ! mcp_git_consent_ok "$1" "$MCP_DIR"; then
+    echo "it is not allowed yet; run agentbox setup to read it and allow it"
+    return 2
+  fi
   if [[ ! -f "$MCP_DIR/mcp.sh" ]]; then
     # Only the code of a module starts its sidecars, with its images.
     (( ! ${#MCP_IMAGES[@]} )) ||
@@ -616,7 +654,7 @@ mcp_manifest_server_name() {  # <i> <name>
 # MCP_IMAGE, MCP_IMAGES and MCP_CALLER_SECRET.
 mcp_load_manifest() {  # <name> [--declared]
   local f="$MCP_DIR/module.toml" rc=0 k s i n name desc auth at names=" " c val it seen sub sub_unset sub_empty unset fe url why failed=" " nfailed
-  local empty=" " git="" pre="" spre="$1_" spath note host warn
+  local empty=" " git="" pre="" spre="$1_" spath note host warn kind
   local -a items=() all=() each=()
   local -A v=() l=() fld=()
   # The full name of each setting, by its name in the manifest. Without
@@ -649,15 +687,21 @@ mcp_load_manifest() {  # <name> [--declared]
     MCP_PROBLEM="$f: the name 'git' is for the modules from git: give the module another name (reserved-name)"
     return 2
   fi
+  # The git rules: a module of the kind git, or a module of yours with
+  # rules = "git". mcp_has_git_rules makes the same decision.
+  kind="$(mcp_kind "$MCP_DIR")"
   if [[ -n "${v[rules]+x}" ]]; then
     if [[ "${v[rules]}" != git ]]; then
       MCP_PROBLEM="$(mcp_manifest_at rules): rules: '${v[rules]}' is not known: the only value is \"git\" (bad-rules)"
       return 2
-    elif [[ "$(mcp_kind "$MCP_DIR")" == shared ]]; then
+    elif [[ "$kind" == shared ]]; then
       MCP_PROBLEM="$(mcp_manifest_at rules): rules: a shared module cannot have rules: remove the key (rules-in-shared)"
       return 2
     fi
     git=1
+  fi
+  [[ "$kind" != git ]] || git=1
+  if [[ -n "$git" ]]; then
     pre="$(setting_git_prefix "$1")"
     spre="git_$1_"
   fi
@@ -997,47 +1041,103 @@ mcp_config_keys_text() {  # <mcp.sh>
   sed -n 's/^MCP_CONFIG=(\([A-Za-z0-9_ ]*\))[[:space:]]*$/\1/p' "$1" | tr '\n' ' '
 }
 
-# mcp_init for <name> when it has the source file of a module from git
-# (mcp_git_state, lib/mcp-git.sh). Status 1: no source file, and mcp_init
-# goes on with the name. Status 0: the start leaves out the module from git,
-# with the message of its state. Such a module does not go to MCP_UNKNOWN.
-# Its owner key goes into MCP_SKIPPED. In a name clash (G23), the start
-# also leaves out the shared module or the module in mcp.local/ of that
-# name. One warning names both, and the owner keys of both go into
-# MCP_SKIPPED: their sidecars and host services stay. No Python: the start
-# stops.
+# mcp_init for <name> when it is a module from git (mcp_git_state,
+# lib/mcp-git.sh). Status 1: mcp_init goes on with the name. Then it is not
+# a module from git, or it is one in the state "installed" or "update
+# waits", and mcp_find gives its version directory. Status 0: the start
+# leaves out the module from git, with the message of its state. Such a
+# module does not go to MCP_UNKNOWN.
+#
+# A link with no valid consent: what the module runs goes first
+# (module_remove), in each state. At agentbox login, nothing goes: the
+# next start does that. Else the owner key of the module from git goes
+# into MCP_SKIPPED, so its sidecars and host services stay.
+#
+# Another module with the name (G23, also in the state "removed"): the
+# start leaves out that module too. One warning names both. Its owner key
+# goes into MCP_SKIPPED, so its sidecars and host services stay.
+#
+# No Python: the start stops.
 mcp_init_git() {  # <name>
-  local rc=0 key from
+  local rc=0 key from files src="$USER_MCP_SOURCES_DIR/$1.toml"
   mcp_git_state "$1" || rc=$?
   if (( rc == 3 )); then
-    toml_no_python "read $USER_MCP_SOURCES_DIR/$1.toml"
+    toml_no_python "read $src"
     exit 2
   fi
   (( rc == 0 )) || return 1
   key="$(mcp_owner_key "$1" git)"
+  from="from git${MCP_GIT_ORIGIN:+, $MCP_GIT_ORIGIN}"
+  case "$MCP_GIT_STATE" in
+    installed|"update waits")
+      mcp_find_in "$USER_MCP_GIT_DIR" "$1" >/dev/null && return 1
+      # The files of the version are gone: left out, and what it runs
+      # stays.
+      MCP_LISTED_KEYS+=("$key")
+      MCP_SKIPPED+=("$key")
+      ab_warn "MCP module '$1' ($from) left out of this session: $MCP_GIT_LINK_DIR has no module.toml and no mcp.sh"
+      return 0 ;;
+  esac
   MCP_LISTED_KEYS+=("$key")
-  MCP_SKIPPED+=("$key")
+  if [[ -n "$MCP_GIT_HAS_LINK" && -z "$MCP_GIT_CONSENT" && "${AB_LOGIN:-}" != 1 ]]; then
+    module_remove "$key"
+  else
+    MCP_SKIPPED+=("$key")
+  fi
   if [[ -n "$MCP_GIT_CLASH" ]]; then
-    MCP_LISTED_KEYS+=("$(mcp_owner_key "$1")")
-    MCP_SKIPPED+=("$(mcp_owner_key "$1")")
-    from="from git${MCP_GIT_URL:+, $MCP_GIT_URL}"
-    ab_warn "MCP modules '$1' ($from) and '$1' ($MCP_GIT_CLASH) left out of this session: they have one name;" \
-            "rename $USER_MCP_SOURCES_DIR/$1.toml"
+    MCP_LISTED_KEYS+=("$(mcp_owner_key "$1" local)")
+    MCP_SKIPPED+=("$(mcp_owner_key "$1" local)")
+  fi
+  if [[ -n "$MCP_GIT_CLASH" && "$MCP_GIT_STATE" != removed ]]; then
+    ab_warn "MCP modules '$1' (from git${MCP_GIT_URL:+, $MCP_GIT_URL}) and '$1' ($MCP_GIT_CLASH) left out of this session: they have one name;" \
+            "rename $src"
   fi
   case "$MCP_GIT_STATE" in
     "bad source") ab_warn "MCP module '$1' left out of this session: $MCP_GIT_REASON" ;;
     "not installed")
       ab_warn "MCP module '$1' left out of this session: it is not installed${MCP_GIT_REASON:+ ($MCP_GIT_REASON)};" \
               "run agentbox setup" ;;
+    "not allowed yet"|"no consent")
+      ab_warn "MCP module '$1' ($from) left out of this session: it is not allowed yet;" \
+              "run agentbox setup to read it and allow it" ;;
+    # Until the removal (design 9) comes, the files of the module stay:
+    # the link, or else the data in mcp.git.d/.
+    removed)
+      if [[ -n "$MCP_GIT_HAS_LINK" ]]; then files="$USER_MCP_GIT_DIR/$1"; else files="$USER_MCP_GIT_DATA"; fi
+      if [[ -n "$MCP_GIT_CLASH" ]]; then
+        ab_warn "MCP modules '$1' ($from) and '$1' ($MCP_GIT_CLASH) left out of this session: they have one name." \
+                "The source file $src of the module from git is gone, and its files stay in $files"
+      else
+        ab_warn "MCP module '$1' ($from) left out of this session: its source file $src is gone;" \
+                "its files stay in $files"
+      fi ;;
   esac
   return 0
+}
+
+# The keys and the cache index of module <name> for mcp_init, with
+# MCP_DIRS set to <place>...: MCP_QUIET_KEYS gets its settings, and
+# mcp_index_save writes its index when it changed.
+mcp_init_quiet() {  # <name> <place>...
+  local d
+  local -a keys=() MCP_DIRS=("${@:2}")
+  d="$(mcp_find "$1")" || return 0
+  if [[ -f "$d/module.toml" ]]; then
+    if mcp_load "$1" --declared; then
+      keys=(${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"})
+      mcp_index_save "$1" || ab_warn "cannot write the index of MCP module '$1': agentbox uninstall can leave its secrets"
+    fi
+  else
+    read -ra keys <<<"$(mcp_config_keys_text "$d/mcp.sh")"
+  fi
+  MCP_QUIET_KEYS+=(${keys[@]+"${keys[@]}"})
 }
 
 # Enabled modules from AB_MCP, and the config keys they read. Run after the
 # first config pass (AB_MCP may come from config.toml), before the second.
 # Needs lib/mcp-git.sh and lib/git-source.sh for the modules from git.
 mcp_init() {
-  local name keys rc d why seen=" " list="${AB_MCP:-}"
+  local name rc d why seen=" " list="${AB_MCP:-}"
   MCP_ENABLED=()
   MCP_CONFIG_KEYS=()
   for name in context7 ${list//,/ }; do
@@ -1047,7 +1147,7 @@ mcp_init() {
     fi
     [[ "$seen" == *" $name "* ]] && continue
     seen+="$name "
-    # A name with a source file of a module from git (lib/mcp-git.sh).
+    # A module from git that the start does not use (lib/mcp-git.sh).
     rc=0; mcp_init_git "$name" || rc=$?
     (( rc == 1 )) || continue
     # An old-format module: left out, and what it runs goes now. agentbox
@@ -1097,24 +1197,17 @@ mcp_init() {
   # ignores them without a warning. Each manifest module that loads also
   # gets its cache index: mcp_index_save writes it when it changed. Each
   # name once, as mcp_find finds it: a module of yours replaces the shared
-  # one of that name. A key that no module has still warns. The keys come
-  # from the [settings] of a manifest (none when it cannot be read), and
-  # from the mcp.sh of a module of the old format as text: it is not
-  # sourced.
+  # one of that name. A module from git is its own entry. This is also
+  # so when a module of yours or a shared module has its name (G23). It
+  # is also so with no valid consent. A key that no module has still
+  # warns. The keys come from the [settings] of a manifest (none when it
+  # cannot be read), and from the mcp.sh of a module of the old format as
+  # text: it is not sourced.
   MCP_QUIET_KEYS=()
   while IFS= read -r name; do
     [[ "$name" =~ $AB_NAME_RE ]] || continue
-    d="$(mcp_find "$name")" || continue
-    if [[ -f "$d/module.toml" ]]; then
-      keys=()
-      if mcp_load "$name" --declared; then
-        keys=(${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"})
-        mcp_index_save "$name" || ab_warn "cannot write the index of MCP module '$name': agentbox uninstall can leave its secrets"
-      fi
-    else
-      read -ra keys <<<"$(mcp_config_keys_text "$d/mcp.sh")"
-    fi
-    MCP_QUIET_KEYS+=(${keys[@]+"${keys[@]}"})
+    mcp_init_quiet "$name" "$USER_MCP_DIR" "$SCRIPT_DIR/mcp"
+    mcp_init_quiet "$name" "$USER_MCP_GIT_DIR"
   done < <(mcp_names)
 }
 
@@ -1137,6 +1230,9 @@ mcp_init() {
 #   <cache>/agentbox/modules/<name>   mcp_init, mcp_check_secrets and
 #                                     agentbox setup write it when it
 #                                     changed (mcp_index_save)
+#   <cache>/agentbox/modules/git/<name>  the same, for a module from git
+#                                     (mcp_index_file). No module has the
+#                                     name git, so no index is in the way.
 #   mcp/<name>/module.index           in git, for each shared manifest;
 #                                     release.sh --index writes it, with
 #                                     no for_each names
@@ -1178,9 +1274,9 @@ mcp_index_save() {  # <name> [--add <for_each name>...]
   local dir="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules" f k i lock tmp rc=0
   local -a names=() order=() pairs=()
   local -A old=()
-  f="$dir/$1"
+  f="$(mcp_index_file "$1")"
   ! mcp_index_current "$f" "${@:2}" || return 0
-  { mkdir -p "$dir" && exec {lock}>> "$dir.lock"; } 2>/dev/null || return 1
+  { mkdir -p "${f%/*}" && exec {lock}>> "$dir.lock"; } 2>/dev/null || return 1
   if ! flock "$lock" || ! tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)"; then
     exec {lock}>&-
     return 1
@@ -1211,6 +1307,14 @@ mcp_index_save() {  # <name> [--add <for_each name>...]
   (( ! rc )) || rm -f -- "$tmp"
   exec {lock}>&-
   return "$rc"
+}
+
+# The path of the cache index of module <name>, as mcp_find finds it: in
+# modules/git/ for a module of the kind git (mcp_kind).
+mcp_index_file() {  # <name>
+  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules" d
+  if d="$(mcp_find "$1")" && [[ "$(mcp_kind "$d")" == git ]]; then dir+=/git; fi
+  printf '%s\n' "$dir/$1"
 }
 
 # The fields of the index file <file> in the array <array>, as pairs: a
@@ -1326,7 +1430,8 @@ mcp_uninstall_names() {  # images|secrets [<values>]
   local fields=images d f k v name cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules"
   # <the reason>, <the module>: for_each secrets that can stay.
   local keep="agentbox: %s, so it removes only the secrets of the list settings of MCP module '%s' that its index has. If you have other such secrets, remove them yourself (podman secret ls).\n"
-  local -a dirs=("${MCP_DIRS[@]}") MCP_DIRS=() names=() pairs=() w=()
+  # Not mcp.git/: uninstall does not read the modules from git yet.
+  local -a dirs=("$USER_MCP_DIR" "$SCRIPT_DIR/mcp") MCP_DIRS=() names=() pairs=() w=()
   local i
   [[ "$1" == images ]] || fields="secrets own_secrets caller_secret secrets.for_each"
   for f in "$SCRIPT_DIR"/mcp/*/module.index "$cache"/*; do
@@ -1419,12 +1524,15 @@ MCP_LISTED_KEYS=()
 # label agentbox.module, the .module file of the copies in the cache, the
 # description of a host service). AB_CURRENT_MODULE, MCP_SKIPPED,
 # MCP_UNKNOWN and module_remove use it too. The key is the name, and
-# "git:<name>" for a module of the kind git. A module name cannot have a
-# ":", so the key of a module from git cannot be the key of another module.
-# The caller gives the kind git: in a name clash (lib/mcp-git.sh), the
-# name alone does not tell which module is meant.
-mcp_owner_key() {  # <name> [git]
-  if [[ "${2:-}" == git ]]; then printf 'git:%s\n' "$1"; else printf '%s\n' "$1"; fi
+# "git:<name>" for a module of the kind git (mcp_kind). A module name
+# cannot have a ":", so the key of a module from git cannot be the key of
+# another module. Without <kind>, the kind comes from the directory that
+# mcp_find gives. In a name clash (G23), the name alone does not tell which
+# module is meant: there the caller gives <kind> (git, local or shared).
+mcp_owner_key() {  # <name> [kind]
+  local kind="${2:-}" d
+  if [[ -z "$kind" ]] && d="$(mcp_find "$1")"; then kind="$(mcp_kind "$d")"; fi
+  if [[ "$kind" == git ]]; then printf 'git:%s\n' "$1"; else printf '%s\n' "$1"; fi
 }
 
 # 0 if <name> can be the name of a module with git rules: the rule of
@@ -1456,7 +1564,11 @@ mcp_check_secrets() {
   mapfile -t order < <(mcp_start_order)
   for name in ${order[@]+"${order[@]}"}; do
     rc=0; mcp_load "$name" || rc=$?
-    if (( rc == 1 )); then
+    # mcp_init leaves out such a module. This is a second defense.
+    if [[ -n "$MCP_NO_CONSENT" ]]; then
+      mcp_skip "$name" "it is not allowed yet; run agentbox setup to read it and allow it"
+      continue
+    elif (( rc == 1 )); then
       mcp_skip "$name" "$MCP_PROBLEM"
       continue
     elif (( rc )); then
@@ -1572,16 +1684,17 @@ write_file() {  # <path> <content>: replace atomically (new inode)
   mv -f "$tmp" "$1"
 }
 
-# 0 if module <name> has the git rules: a module of yours with rules =
-# "git" in its manifest. It reads only the manifest (toml_load, with its
-# cache), so it does not change the MCP_* variables of mcp_load. It keeps
-# TOML_SHA too. mcp_load_manifest makes the same decision from its own read
-# (bad-rules, rules-in-shared). Ticket 08 of the modules from git adds the
-# modules from git.
+# 0 if module <name> has the git rules: a module of the kind git, or a
+# module of yours with rules = "git" in its manifest. It reads only the
+# manifest (toml_load, with its cache), so it does not change the MCP_*
+# variables of mcp_load. It keeps TOML_SHA too. mcp_load_manifest makes the
+# same decision from its own read (bad-rules, rules-in-shared).
 mcp_has_git_rules() {  # <name>
   local d sha="$TOML_SHA" rc=0
   local -A manifest=()
-  d="$(mcp_find "$1")" && [[ -f "$d/module.toml" && "$(mcp_kind "$d")" == local ]] || return 1
+  d="$(mcp_find "$1")" || return 1
+  [[ "$(mcp_kind "$d")" != git ]] || return 0
+  [[ -f "$d/module.toml" && "$(mcp_kind "$d")" == local ]] || return 1
   toml_load manifest "$d/module.toml" manifest 2>/dev/null || rc=1
   TOML_SHA="$sha"
   (( ! rc )) && [[ "${manifest[rules]:-}" == git ]]

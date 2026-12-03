@@ -16,9 +16,10 @@ The files of a case
 module.toml    The manifest.
 context        Lines "<key>=<value>":
                  name=<the module name>
-                 origin=shared | local
+                 origin=shared | local | git
                  view=declared   (optional)
                "shared" puts the module into mcp/, "local" into mcp.local/.
+               "git" makes it a module from git (see "Modules from git").
                With view=declared, the case gives the declared view (see
                "The declared view"), not the resolution.
 settings.toml  Optional. The setting values, as config.toml holds them.
@@ -32,7 +33,26 @@ expected       The dump, when the status is 0.
 expected.err   The status and the error, when the status is not 0.
 
 The existence of a Podman secret is not an input: the start checks it,
-not the resolution.
+not the resolution. The consent of a module from git is not an input
+either.
+
+
+Modules from git
+----------------
+
+For origin=git, the runner puts the files of the case into a version
+directory, as an install of agentbox leaves them. It runs no git. In a
+scratch AB_HOME, it writes:
+
+  mcp.git/<name>                          a link with the text
+                                          ../mcp.git.d/versions/<name>.<tree>
+  mcp.git.d/versions/<name>.<tree>/       module.toml and mcp.sh
+  mcp.git.d/records/<name>.<tree>.install the install record
+  mcp.git.d/records/<name>.<tree>.consent the consent record
+
+The tree id is fixed (GIT_TREE in tests/run.sh), and the URL is
+https://git.test/<name>. Thus the module has a valid consent. A module
+from git has the git rules, with or without the key rules = "git".
 
 
 The dump (expected)
@@ -145,15 +165,15 @@ Git rules
 ---------
 
 A module of yours (origin=local) with rules = "git" in its manifest has
-the git rules. The modules from git will have them too. With git rules,
-the full name of a setting is GITMOD_, the module name in upper case with
-"_" for "-", "__", and the short name. The module jira-cloud and the
-setting [settings.URL] give GITMOD_JIRA_CLOUD__URL. config.toml, the
-environment, the dump and the messages use the full name. The manifest
-uses the short name: in [settings.<name>], in a substitution ({URL},
-{URL.base}) and in for_each. Without git rules, the two names are the
-same. With git rules, a short name cannot have "__" (bad-short-name), and
-it cannot be in the fixed list of reserved short names
+the git rules. Each module from git (origin=git) has them too. With git
+rules, the full name of a setting is GITMOD_, the module name in upper
+case with "_" for "-", "__", and the short name. The module jira-cloud
+and the setting [settings.URL] give GITMOD_JIRA_CLOUD__URL. config.toml,
+the environment, the dump and the messages use the full name. The
+manifest uses the short name: in [settings.<name>], in a substitution
+({URL}, {URL.base}) and in for_each. Without git rules, the two names are
+the same. With git rules, a short name cannot have "__" (bad-short-name),
+and it cannot be in the fixed list of reserved short names
 (reserved-short-name).
 
 With git rules, the Podman name of each secret starts with
@@ -315,7 +335,8 @@ reserved-name       The module has the name "git". The prefix "git_" of
 bad-rules           The value of "rules" is not "git". The line of
                     "rules".
 rules-in-shared     A shared module (origin=shared) has the key "rules".
-                    The line of "rules".
+                    The line of "rules". A module from git can have
+                    rules = "git".
 bad-module-name     The module has git rules, and its name has a
                     character other than a-z, 0-9 and "-", has "--", or
                     ends with "-". The name is not a key, so the error

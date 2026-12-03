@@ -1,0 +1,9 @@
+format = 1
+egress = ["api.tracker.example", ".com"]
+
+[settings.URL]
+required = true
+check = "url"
+
+[[servers]]
+url = "{URL}"

@@ -150,10 +150,11 @@ assert_rc() { [[ "$RC" == "$1" ]] || fail "exit status $RC, expected $1"$'\n'"$(
 assert_out() { grep -qE -- "$1" "$T/out" || fail "output lacks /$1/"$'\n'"$(sed 's/^/      | /' "$T/out")"; }
 assert_no_out() { ! grep -qE -- "$1" "$T/out" || fail "output has /$1/"; }
 assert_file_has() { grep -qE -- "$2" "$1" 2>/dev/null || fail "$(basename "$1") lacks /$2/"; }
-# assert_skipped <module>: the start went on, without that MCP module.
+# assert_skipped <module>: the start went on, without that MCP module. The
+# warning can give the origin of the module in parentheses.
 assert_skipped() {
   assert_rc 0
-  assert_out "MCP module '$1' left out of this session"
+  assert_out "MCP module '$1'( \\([^)]*\\))? left out of this session"
   grep -q "\"$1\"" "$T/home/.cache/agentbox/mcp-claude.json" && fail "$1 still in the agents' MCP config"
   grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "the session did not start"
   return 0
@@ -513,7 +514,8 @@ test_mcp_host_unit_name_of_another_module() {
 }
 
 # The modules start in two passes: first the modules without git rules,
-# then the modules with git rules. Each pass keeps the order of AB_MCP.
+# then the modules with git rules (also the modules from git). Each pass
+# keeps the order of AB_MCP.
 test_mcp_start_order() {
   setup "${FUNCNAME[0]}"
   local m
@@ -535,6 +537,16 @@ test_mcp_start_order() {
   assert_no_out "left out of this session"
   assert_eq "$(sed -n 's/^podman run -d --replace --name \(ab-mcp-[a-z]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -)" \
     "ab-mcp-ya ab-mcp-zb ab-mcp-xc" "the two passes"
+  # A module from git (first in AB_MCP) is in the second pass too.
+  git_module wa 'format = 1' '[[servers]]' 'url = "http://ab-mcp-wa:8080/mcp"'
+  printf '%s\n' "mcp_start() { start_sidecar ab-mcp-wa docker.io/library/nginx:alpine; }" > "$GIT_VDIR/mcp.sh"
+  : > "$CFG/config.toml"; config "AB_MCP=wa zb ya xc"
+  sed -i '/^ab-mcp-/d' "$STUB_DIR/running" "$STUB_DIR/labels"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(sed -n 's/^podman run -d --replace --name \(ab-mcp-[a-z]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -)" \
+    "ab-mcp-ya ab-mcp-wa ab-mcp-zb ab-mcp-xc" "the two passes with a module from git"
 }
 
 # The take-away of a module removes the copies of a sidecar whose container
@@ -762,6 +774,43 @@ git_source() {  # <name> <TOML lines...>: the source file of a module from git
   printf '%s\n' "${@:2}" > "$CFG/mcp-modules.local.d/$1.toml"
 }
 
+# A tree id and a commit for the modules from git of the tests. No git
+# runs for them.
+GIT_TREE=0123456789abcdef0123456789abcdef01234567
+GIT_COMMIT=89abcdef0123456789abcdef0123456789abcdef
+
+# git_version <home> <name> <url> [tree]: the data of an installed module
+# from git in <home> (an AB_HOME), as an install leaves it for the tree
+# (default GIT_TREE): the version directory, the link, the install record
+# and the consent record. GIT_VDIR is the version directory. The caller
+# puts the files of the module into it.
+git_version() {
+  local d="$1/mcp.git.d" tree="${4:-$GIT_TREE}"
+  GIT_VDIR="$d/versions/$2.$tree"
+  mkdir -p "$GIT_VDIR" "$d/records" "$1/mcp.git"
+  ln -sfn "../mcp.git.d/versions/$2.$tree" "$1/mcp.git/$2"
+  printf '%s\n' "URL=$3" "REF=" "SUBDIR=" "COMMIT=$GIT_COMMIT" "TREE=$tree" > "$d/records/$2.$tree.install"
+  printf '%s\n' "MODULE=$2" "URL=$3" "SUBDIR=" "TREE=$tree" "COMMIT=$GIT_COMMIT" > "$d/records/$2.$tree.consent"
+}
+
+# git_module <name> <TOML lines...>: an installed module from git in the
+# AB_HOME of the test: its source file (url https://git.test/<name>), its
+# data (git_version) and its manifest.
+git_module() {
+  git_source "$1" "url = \"https://git.test/$1\""
+  git_version "$CFG" "$1" "https://git.test/$1"
+  printf '%s\n' "${@:2}" > "$GIT_VDIR/module.toml"
+}
+
+# git_pending <name>: a pending version of module <name>, as a fetch
+# leaves it: the pending directory and its record.
+git_pending() {
+  local d="$CFG/mcp.git.d"
+  mkdir -p "$d/pending/$1" "$d/records"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://pending.example/mcp"' > "$d/pending/$1/module.toml"
+  printf '%s\n' "URL=https://git.test/$1" "REF=" "SUBDIR=" "COMMIT=$GIT_COMMIT" "TREE=$GIT_TREE" > "$d/records/$1.pending"
+}
+
 # A module from git with a good source and nothing on disk is "not
 # installed": the start leaves it out and says so. The accepted forms of
 # the URL. A bad source: the start leaves the module out with the reason.
@@ -945,6 +994,341 @@ test_mcp_git_name_clash() {
   grep -q '"tool"' "$(cache mcp-claude.json)" || fail "tool left out"
 }
 
+# A module from git with a valid consent: the start uses it with the git
+# rules (the full names of its settings, secrets and servers). Its code
+# gets MCP_NAME. Its sidecar has the owner key git:<name>, and its cache
+# index is in modules/git/. With a pending version ("update waits"), the
+# start uses the installed version. With no source file ("removed"), the
+# start leaves it out, and its sidecar stays. Such a module does not go to
+# MCP_UNKNOWN.
+test_mcp_git_module_starts() {
+  setup "${FUNCNAME[0]}"
+  git_module jira 'format = 1' '[settings.URL]' 'required = true' 'check = "url"' '[secrets.tok]' \
+    '[[servers]]' 'url = "http://ab-mcp-{module}:8080/mcp"' 'caller = true' \
+    '[[servers]]' 'name = "docs"' 'url = "{URL.base}/mcp"'
+  printf '%s\n' 'mcp_start() { start_sidecar "ab-mcp-$MCP_NAME" -e "U=${MCP_VALUE[URL]}" docker.io/library/nginx:alpine; }' > "$GIT_VDIR/mcp.sh"
+  config "AB_MCP=jira" "GITMOD_JIRA__URL=https://jira.example"
+  secrets git_jira_tok
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session|unknown key"
+  assert_file_has "$(cache mcp-claude.json)" '"jira": \{ "type": "http", "url": "http://ab-mcp-jira:8080/mcp", "headers": \{ "Authorization": "Bearer \$\{AB_MCP_TOKEN_JIRA\}" \} \}'
+  assert_file_has "$(cache mcp-claude.json)" '"jira-docs": \{ "type": "http", "url": "https://jira\.example/mcp" \}'
+  session_args | grep -qx 'git_jira_mcp_caller,type=env,target=AB_MCP_TOKEN_JIRA' || fail "the caller token: $(session_args | grep -A1 -- --secret)"
+  run_line ab-mcp-jira | grep -q -- '--label agentbox.module=git:jira -e U=https://jira.example ' || fail "the sidecar: $(run_line ab-mcp-jira)"
+  [[ -f "$(cache modules/git/jira)" ]] || fail "no cache index in modules/git/"
+  [[ -e "$(cache modules/jira)" ]] && fail "a cache index in modules/"
+  assert_eq "$(index_of git/jira | cut -d'|' -f7-8)" "secrets|git_jira_tok" "the secrets in the index"
+  # Update waits: the installed version is used.
+  git_pending jira
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  grep -q '"jira-docs"' "$(cache mcp-claude.json)" || fail "the installed version not used"
+  assert_file_lacks "$(cache mcp-claude.json)" 'pending\.example'
+  # Removed: left out with a short message. Its sidecar stays.
+  rm -f -- "$CFG/mcp-modules.local.d/jira.toml"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone; its files stay in $CFG/mcp\\.git/jira$"
+  assert_no_out "Sidecars of it that run stay|unknown key"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
+  [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "the sidecar of jira stopped"
+  return 0
+}
+
+# A module from git with no valid consent runs no code. The start removes
+# what it runs first (story 27), and leaves it out with a message that
+# names agentbox setup. agentbox login removes nothing. Each part of the
+# test of a valid consent counts. Also "not allowed yet": a pending
+# version and no link.
+test_mcp_git_no_consent() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" rec="$CFG/mcp.git.d/records/jira.$GIT_TREE" case
+  git_module jira 'format = 1' '[[servers]]' 'url = "http://ab-mcp-{module}:8080/mcp"'
+  printf '%s\n' "touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; }" \
+    "mcp_start() { touch '$T/ran.start'; start_sidecar ab-mcp-jira docker.io/library/nginx:alpine; }" > "$GIT_VDIR/mcp.sh"
+  config "AB_MCP=jira"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  run_line ab-mcp-jira | grep -q -- '--label agentbox.module=git:jira ' || fail "the sidecar: $(run_line ab-mcp-jira)"
+  rm -f -- "$T"/ran.*
+  # A removed consent record: agentbox login removes nothing.
+  rm -f -- "$rec.consent"
+  ab_run AB_LOGIN=1 --
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: it is not allowed yet; run agentbox setup to read it and allow it$"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "agentbox login removed a container"
+  [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "agentbox login stopped the sidecar"
+  # The start removes the sidecar at once, before the cleanup at its end:
+  # also a start that stops after mcp_init removes it.
+  ab_run AB_UPDATE_EVERY=x --
+  assert_rc 2
+  grep -qx 'podman rm -f -v ab-mcp-jira' "$STUB_DIR/calls" || fail "the sidecar of jira kept by a start that stops"
+  printf 'ab-mcp-jira docker.io/library/nginx:alpine\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-jira agentbox.module=git:jira\n' >> "$STUB_DIR/labels"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: it is not allowed yet; run agentbox setup to read it and allow it$"
+  assert_no_out "Sidecars of it that run stay"
+  grep -qx 'podman rm -f -v ab-mcp-jira' "$STUB_DIR/calls" || fail "the sidecar of jira kept"
+  compgen -G "$T/ran.*" >/dev/null && fail "code of the module ran: $(ls "$T"/ran.*)"
+  # Each other part of the test.
+  for case in link-text link-target record-install record-install-empty module tree url subdir directory \
+              version-link record-link tree-form bad-source; do
+    rm -rf -- "$CFG/mcp.git" "$d"
+    git_module jira 'format = 1' '[[servers]]' 'url = "http://ab-mcp-{module}:8080/mcp"'
+    printf '%s\n' "touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; }" > "$GIT_VDIR/mcp.sh"
+    case "$case" in
+      link-text) ln -sfn "$GIT_VDIR" "$CFG/mcp.git/jira" ;;
+      link-target) ln -sfn "../mcp.git.d/versions/jira.${GIT_TREE//0/1}" "$CFG/mcp.git/jira" ;;
+      record-install) rm -f -- "$rec.install" ;;
+      module) sed -i 's/^MODULE=.*/MODULE=other/' "$rec.consent" ;;
+      tree) sed -i "s/^TREE=.*/TREE=${GIT_TREE//0/1}/" "$rec.consent" ;;
+      url) sed -i 's|^URL=.*|URL=https://git.test/other|' "$rec.consent" ;;
+      subdir) sed -i 's|^SUBDIR=.*|SUBDIR=mcp|' "$rec.consent" ;;
+      directory) rm -f -- "$CFG/mcp.git/jira"; cp -R "$GIT_VDIR" "$CFG/mcp.git/jira" ;;
+      # No install record, and a consent record with an empty URL and
+      # SUBDIR: the install record is not optional.
+      record-install-empty) rm -f -- "$rec.install"; sed -i 's|^URL=.*|URL=|' "$rec.consent" ;;
+      # The version directory is a link to a copy.
+      version-link) mv -- "$GIT_VDIR" "$d/versions/copy"; ln -s copy "$GIT_VDIR" ;;
+      # The consent record is a link to a good record.
+      record-link) mv -- "$rec.consent" "$d/good"; ln -s ../good "$rec.consent" ;;
+      # A tree id that is not 40 hex digits.
+      tree-form)
+        rm -rf -- "$CFG/mcp.git" "$d"
+        git_version "$CFG" jira https://git.test/jira "${GIT_TREE:0:39}."
+        printf '%s\n' 'format = 1' '[[servers]]' 'url = "http://ab-mcp-{module}:8080/mcp"' > "$GIT_VDIR/module.toml"
+        printf '%s\n' "touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; }" > "$GIT_VDIR/mcp.sh" ;;
+      # A bad source with a link and no consent: what it runs goes too.
+      bad-source)
+        rm -f -- "$rec.consent"
+        git_source jira 'url = "file:///srv/jira.git"'
+        printf 'ab-mcp-jira docker.io/x/x:1\n' >> "$STUB_DIR/running"
+        printf 'ab-mcp-jira agentbox.module=git:jira\n' >> "$STUB_DIR/labels" ;;
+    esac
+    ab_run --
+    assert_skipped jira
+    if [[ "$case" == bad-source ]]; then
+      assert_out "MCP module 'jira' left out of this session: .*jira\\.toml:1: url: 'file:///srv/jira\\.git' is not a URL"
+      grep -qx 'podman rm -f -v ab-mcp-jira' "$STUB_DIR/calls" || fail "bad-source: the sidecar of jira kept"
+    else
+      assert_out "MCP module 'jira' \\(from git(, [^)]*)?\\) left out of this session: it is not allowed yet; run agentbox setup"
+    fi
+    compgen -G "$T/ran.*" >/dev/null && fail "$case: code of the module ran: $(ls "$T"/ran.*)"
+  done
+  # Not allowed yet: no link, and a pending version.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  git_source jira 'url = "https://git.test/jira"'
+  git_pending jira
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira\\) left out of this session: it is not allowed yet; run agentbox setup to read it and allow it$"
+  assert_no_out "Sidecars of it that run stay"
+  return 0
+}
+
+# The state "removed" with a module of yours of the same name: both are
+# left out with one warning that names the files of the module from git.
+# The sidecar of the module of yours stays.
+test_mcp_git_removed_keeps_other() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "http://ab-mcp-tool:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-tool docker.io/library/nginx:alpine; }' > "$CFG/mcp.local/tool/mcp.sh"
+  config "AB_MCP=tool"
+  ab_run --
+  assert_rc 0
+  run_line ab-mcp-tool >/dev/null || fail "the sidecar of tool not started"
+  # The files of a module from git tool, and no source file.
+  git_version "$CFG" tool https://git.test/tool
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://tool.example/mcp"' > "$GIT_VDIR/module.toml"
+  ab_run --
+  assert_rc 0
+  assert_file_lacks "$(cache mcp-claude.json)" '"tool"'
+  assert_out "MCP modules 'tool' \\(from git, https://git\\.test/tool, commit 89abcde\\) and 'tool' \\(yours\\) left out of this session: they have one name\\. The source file $CFG/mcp-modules\\.local\\.d/tool\\.toml of the module from git is gone, and its files stay in $CFG/mcp\\.git/tool$"
+  assert_eq "$(grep -c "MCP module.* left out of this session" "$T/out")" 1 "the warnings"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
+  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "the sidecar of tool stopped"
+  # No valid consent: the container of the module from git goes. The
+  # sidecar of the module of yours stays.
+  rm -f -- "$CFG/mcp.git.d/records/tool.$GIT_TREE.consent"
+  printf 'ab-mcp-tool-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-tool-x agentbox.module=git:tool\n' >> "$STUB_DIR/labels"
+  ab_run --
+  assert_rc 0
+  grep -qx 'podman rm -f -v ab-mcp-tool-x' "$STUB_DIR/calls" || fail "the container of the module from git kept"
+  grep -q 'podman rm -f -v ab-mcp-tool$' "$STUB_DIR/calls" && fail "the sidecar of the module of yours removed"
+  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "the sidecar of tool stopped (no consent)"
+  # No link, only a pending version: the message names mcp.git.d/.
+  rm -rf -- "$CFG/mcp.git" "$CFG/mcp.git.d"
+  git_pending tool
+  ab_run --
+  assert_rc 0
+  assert_out "The source file $CFG/mcp-modules\\.local\\.d/tool\\.toml of the module from git is gone, and its files stay in $CFG/mcp\\.git\\.d$"
+  return 0
+}
+
+# The start reads the link of a module from git one time: a change of the
+# link during the start does not change the version that the start uses.
+# The top level of mcp.sh of version A points the link to version B.
+test_mcp_git_link_once_per_start() {
+  setup "${FUNCNAME[0]}"
+  local b="fedcba9876543210fedcba9876543210fedcba98"
+  git_version "$CFG" jira https://git.test/jira "$b"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://b.example/mcp"' > "$GIT_VDIR/module.toml"
+  printf '%s\n' "mcp_start() { touch '$T/ran.b'; }" > "$GIT_VDIR/mcp.sh"
+  git_module jira 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"'
+  printf '%s\n' "ln -sfn '../mcp.git.d/versions/jira.$b' '$CFG/mcp.git/jira'" "mcp_start() { touch '$T/ran.a'; }" > "$GIT_VDIR/mcp.sh"
+  config "AB_MCP=jira"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$b" "the link after the start"
+  assert_file_has "$(cache mcp-claude.json)" '"jira": \{ "type": "http", "url": "https://a\.example/mcp" \}'
+  [[ -e "$T/ran.a" ]] || fail "mcp_start of version A did not run"
+  [[ -e "$T/ran.b" ]] && fail "mcp_start of version B ran"
+  return 0
+}
+
+# A version directory with no module.toml and no mcp.sh: the start leaves
+# out the module from git with its own message. Its owner key is git:<name>,
+# so its sidecars stay. It does not go to MCP_UNKNOWN.
+test_mcp_git_empty_version() {
+  setup "${FUNCNAME[0]}"
+  git_module jira 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  rm -f -- "$GIT_VDIR/module.toml"
+  printf 'ab-mcp-jira docker.io/x/x:1\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-jira agentbox.module=git:jira\n' >> "$STUB_DIR/labels"
+  config "AB_MCP=jira"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: $CFG/mcp\\.git\\.d/versions/jira\\.$GIT_TREE has no module\\.toml and no mcp\\.sh$"
+  assert_no_out "Sidecars of it that run stay"
+  grep -E '^podman (rm|stop) .*ab-mcp-jira' "$STUB_DIR/calls" && fail "the sidecar of jira removed or stopped"
+  [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "the sidecar of jira stopped"
+  return 0
+}
+
+# The second defense: mcp_load gives the mark "no consent", and
+# mcp_check_secrets leaves out such a module and removes what it runs
+# (not "keep"), also when mcp_init did not leave it out.
+test_mcp_git_no_consent_mark() {
+  setup "${FUNCNAME[0]}"
+  git_module jira 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  rm -f -- "$CFG/mcp.git.d/records/jira.$GIT_TREE.consent"
+  local out
+  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH"
+    for k in paths config toml sidecars mcp mcp-git egress; do
+      # shellcheck source=/dev/null
+      source "$AB/lib/$k.sh"
+    done
+    mcp_load jira --declared
+    echo "mark ${MCP_NO_CONSENT:-none}"
+    MCP_ENABLED=(jira)
+    mcp_check_secrets 2>&1
+    echo "enabled ${MCP_ENABLED[*]-} skipped ${MCP_SKIPPED[*]-}" )"
+  assert_eq "$(sed -n 1p <<<"$out")" "mark 1" "the mark"
+  grep -q "MCP module 'jira' left out of this session: it is not allowed yet" <<<"$out" || fail "no warning: $out"
+  assert_eq "$(tail -1 <<<"$out")" "enabled  skipped " "the lists"
+}
+
+# The menu runs no code of a module from git with no valid consent: not the
+# top level of its mcp.sh, not mcp_check. It reads the manifest.
+test_setup_git_no_consent_runs_no_code() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  git_module jira 'format = 1' '[settings.URL]' 'check = "url"' '[[servers]]' 'url = "https://jira.example/mcp"'
+  printf '%s\n' "touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; }" > "$GIT_VDIR/mcp.sh"
+  rm -f -- "$CFG/mcp.git.d/records/jira.$GIT_TREE.consent"
+  config "AB_MCP=jira"
+  setup_run "e $(setup_entry jira)\n\nq\n"
+  assert_rc 0
+  assert_out "GITMOD_JIRA__URL"
+  compgen -G "$T/ran.*" >/dev/null && fail "code of the module ran: $(ls "$T"/ran.*)"
+  return 0
+}
+
+# Owner keys of a module from git (git:<name>): MCP_LISTED_KEYS has the key
+# of a module from git that the start leaves out, so that another module
+# cannot take its sidecar. A module from git that the start leaves out with
+# "keep" keeps its sidecars.
+test_mcp_git_owner_keys() {
+  setup "${FUNCNAME[0]}"
+  git_module jira 'format = 1' '[[servers]]' 'url = "http://ab-mcp-{module}:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-jira docker.io/library/nginx:alpine; }' > "$GIT_VDIR/mcp.sh"
+  config "AB_MCP=jira"
+  ab_run --
+  assert_rc 0
+  run_line ab-mcp-jira | grep -q -- '--label agentbox.module=git:jira ' || fail "the sidecar: $(run_line ab-mcp-jira)"
+  # Its start fails: left out with "keep", and its sidecar stays.
+  printf '%s\n' 'mcp_start() { ab_error "no luck"; return 1; }' > "$GIT_VDIR/mcp.sh"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' left out of this session: no luck; open sessions keep what it already runs"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
+  [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "the sidecar of jira stopped"
+  # Left out for its state (a pending version waits, and no link): a module
+  # of yours cannot take its sidecar.
+  rm -rf -- "$CFG/mcp.git" "$CFG/mcp.git.d"
+  git_pending jira
+  manifest_module mine 'format = 1' '[[servers]]' 'name = "mine"' 'url = "http://ab-mcp-mine:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-jira docker.io/library/nginx:alpine; }' > "$CFG/mcp.local/mine/mcp.sh"
+  : > "$CFG/config.toml"; config "AB_MCP=jira mine"
+  ab_run --
+  assert_skipped mine
+  assert_out "MCP module 'mine' left out of this session: ab-mcp-jira belongs to MCP module 'git:jira': use another name"
+  grep -E '^podman (rm|run) .*ab-mcp-jira( |$)' "$STUB_DIR/calls" && fail "the sidecar of jira recreated or removed"
+  return 0
+}
+
+# G23 with an installed module from git: both modules are left out. The
+# quiet keys and the cache index walk the module from git as its own
+# entry. With no valid consent, the containers of the module from git go,
+# and the containers of the module of yours with the same name stay.
+test_mcp_git_clash_installed() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[settings.TOOL_MODE]' '[[servers]]' 'name = "tool"' 'url = "http://ab-mcp-tool:8080/mcp"'
+  printf '%s\n' 'mcp_start() { start_sidecar ab-mcp-tool docker.io/library/nginx:alpine; }' > "$CFG/mcp.local/tool/mcp.sh"
+  config "AB_MCP=tool" "TOOL_MODE=x"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  git_module tool 'format = 1' '[settings.URL]' 'check = "url"' '[secrets.tok]' '[[servers]]' 'url = "https://tool.example/mcp"'
+  config "GITMOD_TOOL__URL=https://tool.example"
+  # A container of the module from git, from an earlier start.
+  printf 'ab-mcp-tool-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-tool-x agentbox.module=git:tool\n' >> "$STUB_DIR/labels"
+  ab_run --
+  assert_rc 0
+  assert_out "MCP modules 'tool' \\(from git, https://git\\.test/tool\\) and 'tool' \\(yours\\) left out of this session: they have one name"
+  assert_no_out "unknown key"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
+  local sha
+  sha="$(sha256sum < "$GIT_VDIR/module.toml" | cut -d' ' -f1)"
+  assert_eq "$(index_of git/tool | cut -d'|' -f1-4,7-8)" "index.format|1|manifest.sha|$sha|secrets|git_tool_tok" "the index of the module from git"
+  [[ -f "$(cache modules/tool)" ]] || fail "no index of the module of yours"
+  # The index of the module from git stays current.
+  printf '%s\n' '[secrets.key]' >> "$GIT_VDIR/module.toml"
+  ab_run --
+  assert_eq "$(index_of git/tool | cut -d'|' -f7-8)" "secrets|git_tool_tok git_tool_key" "the index after a change"
+  # No valid consent: the container of the module from git goes at once,
+  # also in a start that stops after mcp_init.
+  rm -f -- "$CFG/mcp.git.d/records/tool.$GIT_TREE.consent"
+  ab_run AB_UPDATE_EVERY=x --
+  assert_rc 2
+  grep -qx 'podman rm -f -v ab-mcp-tool-x' "$STUB_DIR/calls" || fail "the container of the module from git kept by a start that stops"
+  printf 'ab-mcp-tool-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-tool-x agentbox.module=git:tool\n' >> "$STUB_DIR/labels"
+  ab_run --
+  assert_rc 0
+  assert_out "MCP modules 'tool' \\(from git, https://git\\.test/tool\\) and 'tool' \\(yours\\) left out of this session: they have one name"
+  grep -qx 'podman rm -f -v ab-mcp-tool-x' "$STUB_DIR/calls" || fail "the container of the module from git kept"
+  grep -q 'podman rm -f -v ab-mcp-tool$' "$STUB_DIR/calls" && fail "the sidecar of the module of yours removed"
+  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "the sidecar of the module of yours stopped"
+  return 0
+}
+
 # mcp_load on its own: the status codes, the normalized variables, and
 # mcp_names (each module once, yours first).
 test_mcp_load_status() {
@@ -976,7 +1360,7 @@ test_mcp_load_status() {
     mcp_load grafana --declared
     echo "reset ${#MCP_DECL_EGRESS[@]} ${#MCP_DECL_EGRESS_FROM[@]} ${#MCP_DECL_EGRESS_WARN[@]} ${#MCP_DECL_SECRETS[@]}" \
       "${#MCP_DECL_SERVER_NAME[@]} ${#MCP_DECL_SERVER_URL[@]} ${#MCP_DECL_SERVER_CALLER[@]} ${#MCP_DECL_SERVER_FOR_EACH[@]} $MCP_HAS_CODE" )"
-  assert_eq "$(sed -n 1p <<<"$out")" "nope 4 this agentbox has no such module (looked for module.toml or mcp.sh in $CFG/mcp.local/nope and mcp/nope)"
+  assert_eq "$(sed -n 1p <<<"$out")" "nope 4 this agentbox has no such module (looked for module.toml or mcp.sh in $CFG/mcp.local/nope, $CFG/mcp.git/nope and mcp/nope)"
   # An old-format module (only mcp.sh) does not load. Its mcp.sh does not
   # run, so a parse error does not count.
   assert_eq "$(sed -n 2p <<<"$out")" "broken 2 old format: see README, Converting a module"
@@ -6829,7 +7213,7 @@ manifest_case() {  # <dir>
     local name origin d k i server url auth desc rc
     SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
     set -euo pipefail
-    for k in paths config toml mcp egress; do
+    for k in paths config toml mcp mcp-git egress; do
       # shellcheck source=/dev/null
       source "$AB/lib/$k.sh"
     done
@@ -6838,10 +7222,19 @@ manifest_case() {  # <dir>
     d="$T/manifest/${1##*/}"
     rm -rf -- "$d"
     USER_MCP_DIR="$d/local"
-    MCP_DIRS=("$USER_MCP_DIR" "$d/shared")
-    mkdir -p "$d/$origin/$name"
-    cp "$1/module.toml" "$d/$origin/$name/"
-    [[ ! -f "$1/mcp.sh" ]] || cp "$1/mcp.sh" "$d/$origin/$name/"
+    USER_MCP_GIT_DIR="$d/mcp.git"
+    USER_MCP_GIT_DATA="$d/mcp.git.d"
+    MCP_DIRS=("$USER_MCP_DIR" "$USER_MCP_GIT_DIR" "$d/shared")
+    # origin=git: the version directory of the tree GIT_TREE, the link and
+    # the records, with no git.
+    if [[ "$origin" == git ]]; then
+      git_version "$d" "$name" "https://git.test/$name"
+    else
+      GIT_VDIR="$d/$origin/$name"
+    fi
+    mkdir -p "$GIT_VDIR"
+    cp "$1/module.toml" "$GIT_VDIR/"
+    [[ ! -f "$1/mcp.sh" ]] || cp "$1/mcp.sh" "$GIT_VDIR/"
     if grep -qx 'view=declared' "$1/context"; then
       manifest_view "$name"
       exit 0
@@ -7008,7 +7401,7 @@ test_mcp_index_damaged() {
     # cache index, with no other index and no manifest.
     names() {
       printf "$2" > "$f"
-      echo "$1 $(SCRIPT_DIR="$T/no-tree"; MCP_DIRS=(); mcp_uninstall_names secrets | paste -sd' ' -)"
+      echo "$1 $(SCRIPT_DIR="$T/no-tree"; USER_MCP_DIR="$T/no-tree/local"; mcp_uninstall_names secrets | paste -sd' ' -)"
     }
     mkdir -p "$T/no-tree/mcp" "$T/glob"
     touch "$T/glob/ix_team_x" "$T/glob/ix_team_y"

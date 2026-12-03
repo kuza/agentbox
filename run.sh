@@ -110,6 +110,8 @@ WORK_DIR="/work/$(basename "$REPO")"
 user_paths_check_old
 convert_old_files
 config_first_pass
+# The version of each module from git for this start (lib/mcp-git.sh).
+mcp_git_links_fix
 mcp_init
 config_second_pass ${MCP_CONFIG_KEYS[@]+"${MCP_CONFIG_KEYS[@]}"} -- ${MCP_QUIET_KEYS[@]+"${MCP_QUIET_KEYS[@]}"}
 UPDATE_EVERY="${AB_UPDATE_EVERY:-$((6 * 3600))}"

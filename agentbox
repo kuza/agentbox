@@ -45,7 +45,7 @@ case "${1:-}" in
     source "$SCRIPT_DIR/lib/paths.sh"
     # shellcheck source=lib/config.sh
     source "$SCRIPT_DIR/lib/config.sh"
-    for lib in toml convert sidecars mcp egress skills pi-extensions setup; do
+    for lib in toml convert sidecars mcp mcp-git git-source egress skills pi-extensions setup; do
       # shellcheck source=/dev/null
       source "$SCRIPT_DIR/lib/$lib.sh"
     done
@@ -66,6 +66,8 @@ case "${1:-}" in
     source "$SCRIPT_DIR/lib/egress.sh"
     # shellcheck source=lib/mcp.sh
     source "$SCRIPT_DIR/lib/mcp.sh"
+    # shellcheck source=lib/mcp-git.sh
+    source "$SCRIPT_DIR/lib/mcp-git.sh"
     # shellcheck source=lib/uninstall.sh
     source "$SCRIPT_DIR/lib/uninstall.sh"
     agentbox_uninstall "$@" ;;
