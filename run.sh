@@ -74,9 +74,10 @@ done
 
 # This start's warnings, for warnings_review before the session. The EXIT
 # trap removes the file when the start or the session stops; warnings_review
-# removes it before the session starts.
+# removes it before the session starts. It also releases the use lock of
+# the modules from git (lib/mcp-git.sh), if a stop comes before the release.
 AB_WARNINGS_FILE="$(mktemp)"
-trap 'rm -f -- "$AB_WARNINGS_FILE" "$AB_WARNINGS_FILE.err"' EXIT
+trap 'mcp_git_use_release; rm -f -- "$AB_WARNINGS_FILE" "$AB_WARNINGS_FILE.err"' EXIT
 
 # Which agentbox runs: the release, or a clone and where it is.
 RUNNING_VERSION="$(agentbox_version)"
@@ -112,8 +113,11 @@ convert_old_files
 config_first_pass
 # The modules from git (lib/mcp-git.sh): first the sync (not at agentbox
 # login), then the version of each module for this start. A failure of the
-# sync gives a warning and does not stop the start.
+# sync gives a warning and does not stop the start. The use lock keeps the
+# version directories of this start until mcp_write_configs ends: that is
+# the last read of a manifest before the session.
 mcp_git_sync || true
+mcp_git_use_hold
 mcp_git_links_fix
 mcp_init
 config_second_pass ${MCP_CONFIG_KEYS[@]+"${MCP_CONFIG_KEYS[@]}"} -- ${MCP_QUIET_KEYS[@]+"${MCP_QUIET_KEYS[@]}"}
@@ -210,6 +214,7 @@ secret_ids_reload
 mcp_start_all
 egress_init
 mcp_write_configs
+mcp_git_use_release
 egress_write_conf
 egress_start
 openai_start

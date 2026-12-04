@@ -14,10 +14,13 @@
 # This file holds the work on the sources and the versions. The other code
 # asks it the state of a name (mcp_git_state), the version directory of a
 # name (mcp_git_link), and if a version has a valid consent
-# (mcp_git_consent_ok). The start calls mcp_git_sync: it fetches a module
-# that is not installed into its pending directory, and at a terminal it
-# shows the consent screen (mcp_git_consent). A yes installs the version
-# that the screen showed (mcp_git_install).
+# (mcp_git_consent_ok). The start calls mcp_git_sync. The sync removes
+# what a stop left (mcp_git_cleanup). It installs again a version whose
+# files are gone. It fetches a module that is not installed into its
+# pending directory. At a terminal it shows the consent screen
+# (mcp_git_consent). A yes installs the version that the screen showed
+# (mcp_git_install). Then the start holds the use lock (mcp_git_use_hold)
+# until mcp_write_configs ends.
 #
 # The data on disk, in AB_HOME (USER_MCP_GIT_DIR, USER_MCP_GIT_DATA):
 #
@@ -30,6 +33,10 @@
 #   mcp.git.d/records/<name>.pending          URL, REF, SUBDIR, COMMIT, TREE
 #   mcp.git.d/tmp/                        the temporary directories
 #   mcp.git.d/lock                        the write lock (flock, exclusive)
+#   mcp.git.d/use.lock                    the use lock (flock): a start holds
+#                                         it shared while it uses a version
+#   mcp.git.d/screen/<name>.lock          the screen lock (flock): one start
+#                                         shows the consent screen of <name>
 #
 # <tree> is the git tree id of the subdir: 40 hex digits (SHA-1). A record
 # has lines KEY=value. agentbox reads a record as data and never sources it.
@@ -140,17 +147,27 @@ mcp_git_record() {  # <file> <array>
 MCP_GIT_FIXED=""
 declare -gA MCP_GIT_AT=()
 
-# Reads the link of module <name> from disk into MCP_GIT_LINK_DIR (see
-# mcp_git_link).
-mcp_git_link_read() {  # <name>
-  local link="$USER_MCP_GIT_DIR/$1" t tree
-  MCP_GIT_LINK_DIR=""
+# Reads the link mcp.git/<name> from disk. Status 1: there is no link.
+# Status 0: MCP_GIT_LINK_TREE is the tree of the link, or empty when the
+# link does not have the exact form ../mcp.git.d/versions/<name>.<tree>.
+mcp_git_link_tree() {  # <name>
+  local link="$USER_MCP_GIT_DIR/$1" t
+  MCP_GIT_LINK_TREE=""
   [[ -L "$link" || -e "$link" ]] || return 1
   t="$(readlink -- "$link" 2>/dev/null)" || return 0
   [[ "$t" == "../mcp.git.d/versions/$1".* ]] || return 0
-  tree="${t#"../mcp.git.d/versions/$1".}"
-  mcp_git_tree_ok "$tree" || return 0
-  t="$USER_MCP_GIT_DATA/versions/$1.$tree"
+  t="${t#"../mcp.git.d/versions/$1".}"
+  ! mcp_git_tree_ok "$t" || MCP_GIT_LINK_TREE="$t"
+}
+
+# Reads the link of module <name> from disk into MCP_GIT_LINK_DIR (see
+# mcp_git_link).
+mcp_git_link_read() {  # <name>
+  local t
+  MCP_GIT_LINK_DIR=""
+  mcp_git_link_tree "$1" || return 1
+  [[ -n "$MCP_GIT_LINK_TREE" ]] || return 0
+  t="$USER_MCP_GIT_DATA/versions/$1.$MCP_GIT_LINK_TREE"
   [[ -d "$t" && ! -L "$t" ]] || return 0
   MCP_GIT_LINK_DIR="$t"
 }
@@ -192,13 +209,19 @@ mcp_git_link() {  # <name>
 # The source file is not part of the test. A pending version never has a
 # consent.
 mcp_git_consent_ok() {  # <name> <dir>
-  local tree
-  local -A c=() i=()
   mcp_git_link "$1" && [[ -n "$MCP_GIT_LINK_DIR" && "$MCP_GIT_LINK_DIR" == "$2" ]] || return 1
-  tree="${2##*/"$1".}"
-  mcp_git_record "$USER_MCP_GIT_DATA/records/$1.$tree.consent" c \
-    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.$tree.install" i || return 1
-  [[ "${c[MODULE]-}" == "$1" && "${c[TREE]-}" == "$tree" \
+  mcp_git_pair_ok "$1" "${2##*/"$1".}"
+}
+
+# 0 if the records of tree <tree> of module <name> give a consent:
+#   - the install record and the consent record exist;
+#   - the consent record has the name and the tree;
+#   - its URL and SUBDIR are the ones of the install record.
+mcp_git_pair_ok() {  # <name> <tree>
+  local -A c=() i=()
+  mcp_git_record "$USER_MCP_GIT_DATA/records/$1.$2.consent" c \
+    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.$2.install" i || return 1
+  [[ "${c[MODULE]-}" == "$1" && "${c[TREE]-}" == "$2" \
     && "${c[URL]-}" == "${i[URL]-}" && "${c[SUBDIR]-}" == "${i[SUBDIR]-}" ]]
 }
 
@@ -312,6 +335,8 @@ mcp_git_state() {  # <name>
 MCP_GIT_TIMEOUT=120
 # The file descriptor of the write lock while mcp_git_sync holds it.
 MCP_GIT_LOCK_FD=""
+# The file descriptor of the screen lock while mcp_git_consent holds it.
+MCP_GIT_SCREEN_FD=""
 # The status of a signal that the sync got (130 SIGINT, 143 SIGTERM, 129
 # SIGHUP), else empty. The traps of mcp_git_sync set it. The consent
 # prompt and the install look at it, and stop where they can.
@@ -358,6 +383,7 @@ mcp_git_cmd() {  # [-i] <git dir or ""> <git args...>
   (
     cd / || exit 1
     [[ -z "$MCP_GIT_LOCK_FD" ]] || exec {MCP_GIT_LOCK_FD}>&-
+    [[ -z "$MCP_GIT_SCREEN_FD" ]] || exec {MCP_GIT_SCREEN_FD}>&-
     unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
           GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE \
           GIT_REPLACE_REF_BASE GIT_QUARANTINE_PATH GIT_PREFIX GIT_ASKPASS SSH_ASKPASS
@@ -474,9 +500,10 @@ mcp_git_tree_check() {  # <repo> <tree> <list>
 
 # Fetches module <name> into its pending directory, and writes the
 # pending record (mcp_git_fetch). It works in the directory <tmp>, which
-# the caller removes.
-mcp_git_fetch_in() {  # <name> <tmp>
-  local name="$1" tmp="$2" repo="$2/repo" ref="$MCP_GIT_REF" sub="$MCP_GIT_SUBDIR" url err rc=0
+# the caller removes. With <commit>, it fetches that commit in place of
+# MCP_GIT_REF, and the record keeps MCP_GIT_REF.
+mcp_git_fetch_in() {  # <name> <tmp> [commit]
+  local name="$1" tmp="$2" repo="$2/repo" ref="${3:-$MCP_GIT_REF}" sub="$MCP_GIT_SUBDIR" url err rc=0
   local commit="" tree path="" part entry at why line meta mode id pend rec format
   local -a parts=()
   mcp_shown_into url "$MCP_GIT_URL"
@@ -594,7 +621,7 @@ mcp_git_fetch_in() {  # <name> <tmp>
   # no record is not a pending version.
   pend="$USER_MCP_GIT_DATA/pending/$name"
   rec="$USER_MCP_GIT_DATA/records/$name.pending"
-  if ! { printf '%s=%s\n' URL "$MCP_GIT_URL" REF "$ref" SUBDIR "$sub" COMMIT "$commit" TREE "$tree" > "$tmp/record" \
+  if ! { printf '%s=%s\n' URL "$MCP_GIT_URL" REF "$MCP_GIT_REF" SUBDIR "$sub" COMMIT "$commit" TREE "$tree" > "$tmp/record" \
          && rm -f -- "$rec" && rm -rf -- "$pend" && mv -- "$tmp/files" "$pend" && mv -- "$tmp/record" "$rec"; }; then
     ab_warn "cannot write the pending version of module '$name' in $USER_MCP_GIT_DATA: it stays as it is"
     return 1
@@ -610,14 +637,15 @@ mcp_git_signal_status() {  # <status>
 
 # Fetches module <name> from its source into its pending directory
 # mcp.git.d/pending/<name>/, and writes the pending record. The source is
-# in MCP_GIT_URL, MCP_GIT_REF and MCP_GIT_SUBDIR (mcp_git_state). Nothing
+# in MCP_GIT_URL, MCP_GIT_REF and MCP_GIT_SUBDIR (mcp_git_state). With
+# <commit>, it fetches that commit (the install again). Nothing
 # runs from the files. The caller holds the write lock. The work is in a
 # temporary directory in mcp.git.d/tmp/, which a trap removes at the end,
 # also after a failure or a signal. Its path is absolute: git runs in /.
 # Status 1: a failure, with a warning (no network, a refused tree,
 # SHA-256). Status 129, 130 or 143: a signal stopped the fetch
 # (mcp_git_signal_status).
-mcp_git_fetch() {  # <name>
+mcp_git_fetch() {  # <name> [commit]
   local tmp
   if ! { mkdir -p -- "$USER_MCP_GIT_DATA/tmp" "$USER_MCP_GIT_DATA/pending" "$USER_MCP_GIT_DATA/records" \
          && tmp="$(mktemp -d "$USER_MCP_GIT_DATA/tmp/fetch.XXXXXX")" && tmp="$(realpath -- "$tmp")"; } 2>/dev/null; then
@@ -629,7 +657,7 @@ mcp_git_fetch() {  # <name>
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    mcp_git_fetch_in "$1" "$tmp"
+    mcp_git_fetch_in "$1" "$tmp" "${2:-}"
   )
 }
 
@@ -774,8 +802,36 @@ mcp_git_flush_input() {
 # pending version. The traps of mcp_git_sync only set MCP_GIT_SIGNAL, and
 # bash then goes on with the read. Thus the read waits at most one second
 # at a time, and then it looks at MCP_GIT_SIGNAL. The caller holds the
-# write lock and has a terminal. Status 0: the module is installed. Status 1: no install.
+# write lock and has a terminal. The lock is free during the screen and
+# the prompt (spec M3), so that other starts do not wait for the answer.
+# Only one start shows the screen of a module: the screen lock
+# mcp.git.d/screen/<name>.lock, with no wait. If another start holds it,
+# this start shows no screen, and the module waits.
+# The tree and the commit of the screen stay in memory. After the yes, the
+# install takes the lock again and compares them with the pending record.
+# Status 0: the module is installed. Status 1: no install. With each
+# status, the write lock can be free (mcp_git_lock takes it again).
 mcp_git_consent() {  # <name>
+  local rc=0
+  mkdir -p -- "$USER_MCP_GIT_DATA/screen" 2>/dev/null
+  if ! { exec {MCP_GIT_SCREEN_FD}>> "$USER_MCP_GIT_DATA/screen/$1.lock"; } 2>/dev/null; then
+    MCP_GIT_SCREEN_FD=""
+    ab_warn "cannot open $USER_MCP_GIT_DATA/screen/$1.lock: module '$1' waits for your consent"
+    return 1
+  fi
+  if flock -n "$MCP_GIT_SCREEN_FD"; then
+    mcp_git_consent_ask "$1" || rc=$?
+  else
+    echo "agentbox: MCP module '$1': another start shows its consent screen now; the module waits" >&2
+    rc=1
+  fi
+  exec {MCP_GIT_SCREEN_FD}>&-
+  MCP_GIT_SCREEN_FD=""
+  return "$rc"
+}
+
+# The work of mcp_git_consent, under the screen lock.
+mcp_git_consent_ask() {  # <name>
   local name="$1" reply="" part rc tree commit
   local -a prompt=()
   local -A r=()
@@ -784,6 +840,7 @@ mcp_git_consent() {  # <name>
   commit="${r[COMMIT]-}"
   mcp_git_tree_ok "$tree" && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
   mcp_git_pending_load "$name" || return 1
+  mcp_git_unlock
   mcp_git_consent_screen "$name" r
   mcp_git_flush_input
   prompt=(-p "agentbox: allow module '$name'? [y/N] ")
@@ -805,6 +862,7 @@ mcp_git_consent() {  # <name>
     echo "agentbox: MCP module '$name' waits for your consent: run agentbox setup to allow it" >&2
     return 1
   fi
+  mcp_git_lock || return 1
   mcp_git_install "$name" "$tree" "$commit"
 }
 
@@ -851,11 +909,16 @@ mcp_git_dir_tree() {  # <repo> <dir>
 }
 
 # Installs the pending version of module <name> after the yes (spec "The
-# install"). <tree> and <commit> are the values that the screen showed. The
-# caller holds the write lock. The steps:
+# install"). <tree> and <commit> are the values that the screen showed.
+# With "again", the install again of a version whose files are gone, with
+# no screen. The caller holds the write lock. The steps:
 #   1. The pending record still has <tree> and <commit>.
 #   2. The files of the pending directory, with their executable bits, give
 #      <tree> (mcp_git_dir_tree). Else the pending version goes.
+#   A version directory of <tree> that the link does not use is left from
+#   an earlier install, and the pending version replaces it. A start can
+#   still use it: it goes only under the use lock (mcp_git_use_excl). If a
+#   start holds that lock, the pending version waits.
 #   3. module_remove with the owner key: what the old version runs stops.
 #   4. The pending directory becomes versions/<name>.<tree>/.
 #   5. The install record and the consent record of <tree>.
@@ -869,8 +932,8 @@ mcp_git_dir_tree() {  # <repo> <dir>
 # the step fails. A failure before step 6 keeps the old version, and the
 # pending record stays. A failure after step 6 keeps the new version.
 # Status 1: no install, with a warning. After a signal, no warning.
-mcp_git_install() {  # <name> <tree> <commit>
-  local name="$1" tree="$2" commit="$3" d="$USER_MCP_GIT_DATA" pend rec vdir tmp got rc=0
+mcp_git_install() {  # <name> <tree> <commit> [again]
+  local name="$1" tree="$2" commit="$3" again="${4:-}" d="$USER_MCP_GIT_DATA" pend rec vdir tmp got rc=0
   local -A r=()
   pend="$d/pending/$name"
   rec="$d/records/$name.pending"
@@ -910,20 +973,32 @@ mcp_git_install() {  # <name> <tree> <commit>
     rm -rf -- "$pend"
     return 1
   fi
+  mcp_git_link_read "$name" || true
+  if [[ "$MCP_GIT_LINK_DIR" != "$vdir" && ( -e "$vdir" || -L "$vdir" ) ]]; then
+    rc=0
+    mcp_git_use_excl rm -rf -- "$vdir" 2>/dev/null || rc=$?
+    if [[ -n "${MCP_GIT_SIGNAL:-}" ]] || (( rc )); then
+      rm -rf -- "$tmp"
+      if [[ -n "${MCP_GIT_SIGNAL:-}" ]]; then
+        :
+      elif (( rc == 75 )); then
+        ab_warn "a start that runs uses an earlier copy of this version of module '$name' in $vdir: the pending version waits"
+      elif (( rc == 73 )); then
+        ab_warn "cannot open $d/use.lock: the pending version of module '$name' waits"
+      else
+        ab_warn "cannot remove $vdir: the pending version of module '$name' waits"
+      fi
+      return 1
+    fi
+  fi
   module_remove "$(mcp_owner_key "$name" git)"
   if [[ -n "${MCP_GIT_SIGNAL:-}" ]]; then
     rm -rf -- "$tmp"
     return 1
   fi
-  # A directory of this tree that the link does not use is left from an
-  # earlier install: the pending version replaces it. If the link uses it,
-  # it has the same tree, and the pending directory is not needed.
-  mcp_git_link_read "$name" || true
-  if [[ "$MCP_GIT_LINK_DIR" == "$vdir" ]]; then
-    rm -rf -- "$pend"
-  elif [[ -e "$vdir" || -L "$vdir" ]]; then
-    rm -rf -- "$vdir"
-  fi
+  # If the link uses the directory of this tree, the pending directory is
+  # not needed.
+  [[ "$MCP_GIT_LINK_DIR" != "$vdir" ]] || rm -rf -- "$pend"
   if ! { [[ ! -d "$pend" ]] || mv -T -- "$pend" "$vdir"; } \
      || ! printf '%s=%s\n' URL "${r[URL]-}" REF "${r[REF]-}" SUBDIR "${r[SUBDIR]-}" COMMIT "$commit" TREE "$tree" > "$tmp/install" \
      || ! printf '%s=%s\n' MODULE "$name" URL "${r[URL]-}" SUBDIR "${r[SUBDIR]-}" TREE "$tree" COMMIT "$commit" > "$tmp/consent" \
@@ -944,23 +1019,228 @@ mcp_git_install() {  # <name> <tree> <commit>
   mcp_git_link_read "$name" || true
   mcp_git_origin "$name"
   if [[ " ${AB_MCP:-} " == *[\ ,]"$name"[\ ,]* ]]; then
-    echo "agentbox: MCP module '$name' (from git, $MCP_GIT_ORIGIN) is installed" >&2
+    echo "agentbox: MCP module '$name' (from git, $MCP_GIT_ORIGIN) is installed${again:+ again}" >&2
   else
-    echo "agentbox: MCP module '$name' (from git, $MCP_GIT_ORIGIN) is installed; add it to AB_MCP to use it" >&2
+    echo "agentbox: MCP module '$name' (from git, $MCP_GIT_ORIGIN) is installed${again:+ again}; add it to AB_MCP to use it" >&2
   fi
 }
 
+# --- The locks, the cleanup and the install again ----------------------------
+
+# Takes the write lock mcp.git.d/lock (MCP_GIT_LOCK_FD), and waits while
+# another process holds it. While it waits, it looks at MCP_GIT_SIGNAL
+# each second. Nothing to do when this process holds it already. Status 1:
+# no lock, after a signal or with a warning.
+mcp_git_lock() {
+  local rc=0 tries=0
+  [[ -z "$MCP_GIT_LOCK_FD" ]] || return 0
+  if ! { mkdir -p -- "$USER_MCP_GIT_DATA" && exec {MCP_GIT_LOCK_FD}>> "$USER_MCP_GIT_DATA/lock"; } 2>/dev/null; then
+    MCP_GIT_LOCK_FD=""
+    ab_warn "cannot open $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
+    return 1
+  fi
+  flock -n -E 75 "$MCP_GIT_LOCK_FD" || rc=$?
+  (( rc != 75 )) || echo "agentbox: another agentbox process holds the lock $USER_MCP_GIT_DATA/lock: agentbox waits for it" >&2
+  # 75: another process holds the lock. Else flock failed: try one more
+  # time with no message, and then give the warning.
+  while (( rc )) && [[ -z "${MCP_GIT_SIGNAL:-}" ]] && (( rc == 75 || tries++ < 1 )); do
+    rc=0
+    flock -w 1 -E 75 "$MCP_GIT_LOCK_FD" || rc=$?
+  done
+  (( rc )) || return 0
+  mcp_git_unlock
+  [[ -n "${MCP_GIT_SIGNAL:-}" ]] || ab_warn "cannot lock $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
+  return 1
+}
+
+# Releases the write lock: closes MCP_GIT_LOCK_FD.
+mcp_git_unlock() {
+  [[ -z "$MCP_GIT_LOCK_FD" ]] || exec {MCP_GIT_LOCK_FD}>&-
+  MCP_GIT_LOCK_FD=""
+}
+
+# The use lock mcp.git.d/use.lock (spec M2). A start holds it shared from
+# the read of the links (mcp_git_links_fix) until mcp_write_configs ends.
+# That is the last read of a manifest before the session. A
+# version directory goes only under the use lock exclusive, with no wait
+# (mcp_git_use_excl). A helper process holds the shared lock, not the main
+# process. A program that the start starts and that stays (conmon, the
+# pause process of podman) gets the open files of the main process. With
+# the lock, it would keep the lock with no end. The pid of the helper:
+MCP_GIT_USE_PID=""
+
+# Takes the use lock shared, for this start. The helper process keeps it
+# until mcp_git_use_release, or until the main process ends. It ignores
+# Ctrl-C: the start can go on after Ctrl-C. Nothing to do when there is no
+# mcp.git.d/: then no module from git is installed. Nothing to do at
+# agentbox login (AB_LOGIN=1): the login reads no version directory.
+mcp_git_use_hold() {
+  local fd line=""
+  [[ -z "$MCP_GIT_USE_PID" && -d "$USER_MCP_GIT_DATA" && "${AB_LOGIN:-}" != 1 ]] || return 0
+  exec {fd}< <(
+    exec 2>/dev/null < /dev/null
+    trap '' INT HUP
+    exec {lock}>> "$USER_MCP_GIT_DATA/use.lock" && flock -s "$lock" || exit 1
+    echo held
+    exec > /dev/null
+    # sleep does not get the lock, so the lock goes with this process.
+    while kill -0 "$$"; do sleep 1 {lock}>&-; done
+  )
+  MCP_GIT_USE_PID=$!
+  read -r line <&"$fd" || line=""
+  exec {fd}<&-
+  if [[ "$line" != held ]]; then
+    MCP_GIT_USE_PID=""
+    ab_warn "cannot lock $USER_MCP_GIT_DATA/use.lock: another start can remove a version of a module from git that this start uses"
+  fi
+  return 0
+}
+
+# Releases the use lock of this start (mcp_git_use_hold).
+mcp_git_use_release() {
+  [[ -n "$MCP_GIT_USE_PID" ]] || return 0
+  kill -TERM "$MCP_GIT_USE_PID" 2>/dev/null || true
+  wait "$MCP_GIT_USE_PID" 2>/dev/null || true
+  MCP_GIT_USE_PID=""
+}
+
+# Runs <command...> with the use lock exclusive, if no start holds the
+# lock now. Status 75: a start holds it, and <command> does not run.
+# Status 73: the lock file does not open, and <command> does not run. Else
+# the status of <command>.
+mcp_git_use_excl() {  # <command...>
+  local fd rc=0
+  { exec {fd}>> "$USER_MCP_GIT_DATA/use.lock"; } 2>/dev/null || return 73
+  if flock -n "$fd"; then
+    "$@" || rc=$?
+  else
+    rc=75
+  fi
+  exec {fd}>&-
+  return "$rc"
+}
+
+# The cleanup of module <name> (spec "The install"), in the sync, under the
+# write lock. A stop at each step of an install leaves one valid version.
+# The cleanup removes the rest:
+#   - a pending directory with no pending record, and a pending record with
+#     no pending directory;
+#   - with a link of the exact form (mcp_git_link_tree): the version
+#     directories and the records of each other tree;
+#   - with no link: each version directory, and the records of each tree
+#     that has no consent (mcp_git_pair_ok). The install again needs the
+#     records with a consent.
+# With a link of another form, no version directory and no record goes.
+# The trees go only under the use lock exclusive, with no wait. If a start
+# holds the use lock, they stay for a later start. Their records stay too:
+# that start reads them again (mcp_load_again).
+mcp_git_cleanup() {  # <name>
+  local name="$1" d="$USER_MCP_GIT_DATA" keep="" f t
+  local -a gone=()
+  if [[ -d "$d/pending/$name" && ! -e "$d/records/$name.pending" ]]; then
+    rm -rf -- "$d/pending/$name"
+  elif [[ -f "$d/records/$name.pending" && ! -d "$d/pending/$name" ]]; then
+    rm -f -- "$d/records/$name.pending"
+  fi
+  if mcp_git_link_tree "$name"; then
+    [[ -n "$MCP_GIT_LINK_TREE" ]] || return 0
+    keep="$MCP_GIT_LINK_TREE"
+  fi
+  for f in "$d/versions/$name".*; do
+    t="${f##*/"$name".}"
+    mcp_git_tree_ok "$t" && [[ "$t" != "$keep" ]] || continue
+    gone+=("$f")
+  done
+  for f in "$d/records/$name".*.install "$d/records/$name".*.consent; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    t="${f##*/"$name".}"
+    t="${t%.*}"
+    mcp_git_tree_ok "$t" && [[ "$t" != "$keep" ]] || continue
+    [[ -n "$keep" ]] || ! mcp_git_pair_ok "$name" "$t" || continue
+    gone+=("$f")
+  done
+  (( ${#gone[@]} )) || return 0
+  mcp_git_use_excl rm -rf -- "${gone[@]}" 2>/dev/null || true
+}
+
+# The install again (spec "The install"). These must be true:
+#   - the link or its version directory is gone;
+#   - no pending version waits;
+#   - the records of one tree give a consent. With a link, that tree is the
+#     tree of the link. With no link, only one tree can have such records.
+# Status 0 sets MCP_GIT_AGAIN to that tree. MCP_GIT_AGAIN_COMMIT,
+# MCP_GIT_AGAIN_URL, MCP_GIT_AGAIN_REF and MCP_GIT_AGAIN_SUBDIR get the
+# values of the install record. The values of the source file stay. Status
+# 1: no install again, or a value of the install record fails a rule of the
+# source file.
+mcp_git_again_tree() {  # <name>
+  local f t tree="" sub
+  local -A r=()
+  ! mcp_git_has_pending "$1" || return 1
+  if mcp_git_link_tree "$1"; then
+    tree="$MCP_GIT_LINK_TREE"
+    t="$USER_MCP_GIT_DATA/versions/$1.$tree"
+    [[ -n "$tree" && ! -e "$t" && ! -L "$t" ]] && mcp_git_pair_ok "$1" "$tree" || return 1
+  else
+    for f in "$USER_MCP_GIT_DATA/records/$1".*.install; do
+      t="${f##*/"$1".}"
+      t="${t%.install}"
+      mcp_git_tree_ok "$t" && mcp_git_pair_ok "$1" "$t" || continue
+      [[ -z "$tree" ]] || return 1
+      tree="$t"
+    done
+    [[ -n "$tree" ]] || return 1
+  fi
+  mcp_git_record "$USER_MCP_GIT_DATA/records/$1.$tree.install" r || return 1
+  sub="$(git_source_subdir "${r[SUBDIR]-}" 2>/dev/null)" || return 1
+  [[ "${r[COMMIT]-}" =~ ^[0-9a-f]{40}$ && "${r[TREE]-}" == "$tree" && "${r[REF]-}" != -* \
+     && "$sub" == "${r[SUBDIR]-}" ]] && mcp_git_url_ok "${r[URL]-}" || return 1
+  MCP_GIT_AGAIN="$tree"
+  MCP_GIT_AGAIN_COMMIT="${r[COMMIT]}"
+  MCP_GIT_AGAIN_URL="${r[URL]}"
+  MCP_GIT_AGAIN_REF="${r[REF]-}"
+  MCP_GIT_AGAIN_SUBDIR="$sub"
+}
+
+# 0 if the pending version of module <name> has a tree that you allowed:
+# the records of that tree give a consent (mcp_git_pair_ok). The URL and the
+# SUBDIR of the pending record must be the ones of the consent record. This
+# occurs when an install stopped at a busy use lock, for example the
+# install again. MCP_GIT_PEND_TREE and MCP_GIT_PEND_COMMIT get the tree and
+# the commit of the pending record.
+mcp_git_pending_allowed() {  # <name>
+  local -A p=() c=()
+  mcp_git_has_pending "$1" && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.pending" p || return 1
+  mcp_git_tree_ok "${p[TREE]-}" && [[ "${p[COMMIT]-}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  mcp_git_pair_ok "$1" "${p[TREE]}" \
+    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.${p[TREE]}.consent" c || return 1
+  [[ "${c[URL]-}" == "${p[URL]-}" && "${c[SUBDIR]-}" == "${p[SUBDIR]-}" ]] || return 1
+  MCP_GIT_PEND_TREE="${p[TREE]}"
+  MCP_GIT_PEND_COMMIT="${p[COMMIT]}"
+}
+
+# --- The sync ----------------------------------------------------------------
+
 # The sync of the modules from git at a start (spec "The start"). run.sh
-# calls it after config_first_pass, before mcp_git_links_fix and mcp_init.
-# Under the write lock mcp.git.d/lock, for each source file: a module in
-# the state "not installed" goes into its pending directory
-# (mcp_git_fetch). At a terminal, the consent screen of that pending
-# version follows (mcp_git_consent), and a yes installs it. The write lock
-# stays held over the prompt. With no terminal, the pending version waits
-# for agentbox setup. A manifest that fails a check removes the pending
-# version (mcp_git_pending_load). It does nothing at agentbox login
-# (AB_LOGIN=1). A failure gives a warning, and the start goes on: the
-# status is 0.
+# calls it after config_first_pass, before mcp_git_use_hold,
+# mcp_git_links_fix and mcp_init. Under the write lock mcp.git.d/lock, for
+# each source file:
+#   - the cleanup (mcp_git_cleanup);
+#   - a pending version with a tree that you allowed (an install that a
+#     busy use lock stopped) installs with no question
+#     (mcp_git_pending_allowed);
+#   - the install again from the recorded commit (mcp_git_again_tree), with
+#     no question when the tree and the ids of the files agree;
+#   - a module in the state "not installed" goes into its pending directory
+#     (mcp_git_fetch).
+# At a terminal, the consent screen follows for a pending version that this
+# sync fetched, and for one that waits from an earlier start
+# (mcp_git_consent). A yes installs it. The write lock
+# is free during the screen and the prompt. With no terminal, the pending
+# version waits for agentbox setup. A manifest that fails a check removes
+# the pending version (mcp_git_pending_load). The sync does nothing at
+# agentbox login (AB_LOGIN=1). A failure gives a warning, and the start
+# goes on: the status is 0.
 #
 # A signal during a fetch stops the start: SIGINT (Ctrl-C) with status
 # 130, SIGTERM with 143, SIGHUP with 129. Each fetch runs in the background
@@ -975,8 +1255,9 @@ mcp_git_install() {  # <name> <tree> <commit>
 # own traps make it wait for the subshell of mcp_git_fetch, which removes
 # the temporary directory.
 mcp_git_sync() {
-  local f name rc job=""
+  local f name rc job="" again commit
   local -a names=()
+  local -A r=()
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
   for f in "$USER_MCP_SOURCES_DIR"/*.toml; do
     [[ -f "$f" ]] || continue
@@ -985,36 +1266,57 @@ mcp_git_sync() {
   done
   (( ${#names[@]} )) || return 0
   MCP_GIT_SIGNAL=""
-  if ! { mkdir -p -- "$USER_MCP_GIT_DATA" && exec {MCP_GIT_LOCK_FD}>> "$USER_MCP_GIT_DATA/lock"; } 2>/dev/null; then
-    MCP_GIT_LOCK_FD=""
-    ab_warn "cannot open $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
-    return 0
-  fi
-  rc=0
-  flock -n -E 75 "$MCP_GIT_LOCK_FD" || rc=$?
-  if (( rc )); then
-    # 75: another process holds the lock. Else flock failed: try again
-    # with no message, and the second flock gives the warning.
-    (( rc != 75 )) || echo "agentbox: another agentbox process holds the lock $USER_MCP_GIT_DATA/lock: agentbox waits for it" >&2
-    if ! flock "$MCP_GIT_LOCK_FD"; then
-      exec {MCP_GIT_LOCK_FD}>&-
-      MCP_GIT_LOCK_FD=""
-      ab_warn "cannot lock $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
-      return 0
-    fi
-  fi
-  # Each user of tmp/ holds the write lock. Thus what is in tmp/ now is
-  # left from a stop.
-  find "$USER_MCP_GIT_DATA/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
   trap 'MCP_GIT_SIGNAL=130; [[ -z "$job" ]] || kill -INT -- "-$job" 2>/dev/null' INT
   trap 'MCP_GIT_SIGNAL=143; [[ -z "$job" ]] || kill -TERM -- "-$job" 2>/dev/null' TERM
   trap 'MCP_GIT_SIGNAL=129; [[ -z "$job" ]] || kill -HUP -- "-$job" 2>/dev/null' HUP
-  for name in "${names[@]}"; do
+  if mcp_git_lock; then
+    # Each user of tmp/ holds the write lock. Thus what is in tmp/ now is
+    # left from a stop.
+    find "$USER_MCP_GIT_DATA/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+    for name in "${names[@]}"; do
+      ! mcp_git_name_ok "$name" || mcp_git_cleanup "$name"
+    done
+  else
+    names=()
+  fi
+  for name in ${names[@]+"${names[@]}"}; do
     [[ -z "$MCP_GIT_SIGNAL" ]] || break
+    # The consent prompt releases the lock.
+    mcp_git_lock || break
     mcp_git_state "$name" || continue
-    [[ "$MCP_GIT_STATE" == "not installed" ]] || continue
+    again=""
+    commit=""
+    if [[ "$MCP_GIT_STATE" == "not allowed yet" || "$MCP_GIT_STATE" == "no consent" ]] \
+       && mcp_git_pending_allowed "$name"; then
+      # An install that a busy use lock stopped: no question again.
+      echo "agentbox: MCP module '$name': you allowed the tree of its pending version before; agentbox installs it" >&2
+      # The manifest check of the screen path (a later agentbox can have
+      # stricter rules).
+      ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$MCP_GIT_PEND_TREE" "$MCP_GIT_PEND_COMMIT" || true
+      continue
+    elif [[ "$MCP_GIT_STATE" == "not allowed yet" ]]; then
+      # A pending version from an earlier start (a no, no terminal, or a
+      # busy use lock after a yes): the screen again, at a terminal.
+      if [[ -t 0 && -t 2 ]]; then
+        mcp_git_consent "$name" || true
+      fi
+      continue
+    elif [[ "$MCP_GIT_STATE" == "not installed" || "$MCP_GIT_STATE" == "no consent" ]] \
+       && mcp_git_again_tree "$name"; then
+      again="$MCP_GIT_AGAIN"
+      commit="$MCP_GIT_AGAIN_COMMIT"
+      echo "agentbox: MCP module '$name': the files of its version are gone; agentbox installs commit ${commit:0:7} again" >&2
+    elif [[ "$MCP_GIT_STATE" != "not installed" ]]; then
+      continue
+    fi
     set -m
-    { trap '' TTOU; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; mcp_git_fetch "$name"; } < /dev/null &
+    # The install again fetches with the values of the install record. The
+    # job sets them only for itself.
+    { trap '' TTOU; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+      if [[ -n "$again" ]]; then
+        MCP_GIT_URL="$MCP_GIT_AGAIN_URL" MCP_GIT_REF="$MCP_GIT_AGAIN_REF" MCP_GIT_SUBDIR="$MCP_GIT_AGAIN_SUBDIR"
+      fi
+      mcp_git_fetch "$name" "$commit"; } < /dev/null &
     job=$!
     set +m
     # A signal before job=$! did not reach the fetch.
@@ -1029,6 +1331,15 @@ mcp_git_sync() {
     job=""
     ! mcp_git_signal_status "$rc" || MCP_GIT_SIGNAL="${MCP_GIT_SIGNAL:-$rc}"
     (( rc == 0 )) && [[ -z "$MCP_GIT_SIGNAL" ]] || continue
+    if [[ -n "$again" ]]; then
+      # The consent of the records covers the tree, not the commit.
+      mcp_git_record "$USER_MCP_GIT_DATA/records/$name.pending" r || true
+      if [[ "${r[TREE]-}" == "$again" ]]; then
+        ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$again" "${r[COMMIT]-}" again || true
+        continue
+      fi
+      ab_warn "the recorded commit ${commit:0:7} of module '$name' gives another tree than the one that you allowed: it needs your consent again"
+    fi
     # A pending version that this sync made. In the main process, not in
     # a job: only the foreground process group can read the terminal.
     if [[ -t 0 && -t 2 ]]; then
@@ -1038,8 +1349,7 @@ mcp_git_sync() {
     fi
   done
   trap - INT TERM HUP
-  exec {MCP_GIT_LOCK_FD}>&-
-  MCP_GIT_LOCK_FD=""
+  mcp_git_unlock
   if [[ -n "$MCP_GIT_SIGNAL" ]]; then
     echo "agentbox: stopped" >&2
     exit "$MCP_GIT_SIGNAL"

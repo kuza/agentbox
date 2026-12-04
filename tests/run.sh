@@ -1539,8 +1539,14 @@ test_mcp_git_consent_screen() {
   [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after a no"
   [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after a no"
   [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
-  # A pending version from an earlier start: no screen at the start.
-  TTY_FEED="" tty_run '' AB_WARNINGS_ASK=0 --
+  # A pending version from an earlier start: the screen again, with no
+  # clone. With no terminal, no screen.
+  TTY_FEED="" tty_run 'n\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "asks for your consent"
+  assert_no_out "git clone"
+  assert_out "it is not allowed yet; run agentbox setup"
+  ab_run --
   assert_rc 0
   assert_no_out "asks for your consent|git clone"
   assert_out "it is not allowed yet; run agentbox setup"
@@ -1646,7 +1652,7 @@ test_mcp_git_consent_two_subdirs() {
 main_pid() {
   local p cmd start best="" best_start=""
   for p in /proc/[0-9]*; do
-    cmd="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" || continue
+    cmd="$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" || continue
     [[ "$cmd" == "bash $1 "* ]] || continue
     start="$(awk '{ print $22 }' "$p/stat" 2>/dev/null)" || continue
     if [[ -z "$best" ]] || (( start < best_start )); then best="${p#/proc/}" best_start="$start"; fi
@@ -1759,10 +1765,452 @@ test_mcp_git_consent_install_steps() {
   printf 'ab-mcp-jira-old docker.io/library/nginx:alpine\n' >> "$STUB_DIR/running"
   printf 'ab-mcp-jira-old agentbox.module=git:jira\n' >> "$STUB_DIR/labels"
   sed -i "2i case \"\$*\" in 'rm -f -v ab-mcp-jira-old') if [ -e '$CFG/mcp.git/jira' ]; then echo after; else echo before; fi >> '$T/rm-at' ;; esac" "$T/bin/podman"
+  # The install after the yes holds the write lock again (the prompt
+  # released it).
+  sed -i "2i case \"\$*\" in 'rm -f -v ab-mcp-jira-old') if flock -n '$d/lock' true; then echo free; else echo held; fi >> '$T/lock-at' ;; esac" "$T/bin/podman"
   TTY_FEED="" tty_run '\p\p\py\n' AB_WARNINGS_ASK=0 --
   assert_rc 0
   assert_out "is installed"
   assert_eq "$(head -n1 "$T/rm-at" 2>/dev/null)" before "the removal of the old sidecar"
+  assert_eq "$(head -n1 "$T/lock-at" 2>/dev/null)" held "the write lock during the install"
+}
+
+# --- Install robustness (ticket 11) ---
+
+# remote_install <name> <commit> [tree]: the data of an installed module
+# from git, as an install leaves it. These are:
+#   - the files of <commit> of the fake remote (git_remote), in
+#     versions/<name>.<tree>;
+#   - the link, the install record and the consent record.
+# <tree> is the tree of <commit> by default. The version directory is in
+# GIT_VDIR.
+remote_install() {
+  local d="$CFG/mcp.git.d" tree="${3:-}"
+  [[ -n "$tree" ]] || tree="$(git -C "$GIT_REMOTE" rev-parse "$2^{tree}")"
+  GIT_VDIR="$d/versions/$1.$tree"
+  mkdir -p "$GIT_VDIR" "$d/records" "$CFG/mcp.git"
+  git -C "$GIT_REMOTE" archive "$2" | tar -x -C "$GIT_VDIR"
+  remote_records "$1" "$2" "$tree"
+  ln -sfn "../mcp.git.d/versions/$1.$tree" "$CFG/mcp.git/$1"
+}
+
+# remote_records <name> <commit> <tree>: the install record and the consent
+# record of <tree>, as the install writes them.
+remote_records() {
+  local d="$CFG/mcp.git.d/records"
+  mkdir -p "$d"
+  printf '%s\n' "URL=https://git.test/$1" "REF=" "SUBDIR=" "COMMIT=$2" "TREE=$3" > "$d/$1.$3.install"
+  printf '%s\n' "MODULE=$1" "URL=https://git.test/$1" "SUBDIR=" "TREE=$3" "COMMIT=$2" > "$d/$1.$3.consent"
+}
+
+# use_hold: a background shell holds the use lock shared, as a start that
+# runs. use_free ends it.
+use_hold() {
+  local i
+  rm -f -- "$T/held" "$T/release"
+  mkdir -p "$CFG/mcp.git.d"
+  ( exec 9>> "$CFG/mcp.git.d/use.lock"; flock -s 9; touch "$T/held"
+    for i in $(seq 600); do [[ -e "$T/release" ]] && break; sleep 0.1; done ) &
+  USE_HOLDER=$!
+  for i in $(seq 50); do [[ -e "$T/held" ]] && break; sleep 0.1; done
+}
+use_free() {
+  touch "$T/release"
+  wait "$USE_HOLDER"
+}
+
+# git_lists: the names in versions/ and records/, for a comparison.
+git_lists() {
+  echo "versions: $(ls -A "$CFG/mcp.git.d/versions" 2>/dev/null | paste -sd' ' -)"
+  echo "records: $(ls -A "$CFG/mcp.git.d/records" 2>/dev/null | paste -sd' ' -)"
+}
+
+# Story 28: the write lock is free while a start waits at the consent
+# screen, also when that start stops (Ctrl-Z; SIGSTOP in the test). A
+# second start runs to its end with no wait. A third start at a terminal
+# shows no screen of the same module, and does not wait. After the yes,
+# the first start takes the lock again and installs.
+test_mcp_git_prompt_lock_free() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  consent_feed() {
+    local pid p rc=0
+    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    pid="$(main_pid "$AB/run.sh")"
+    [[ -n "$pid" ]] && kill -STOP "$pid"
+    flock -n "$d/lock" true && touch "$T/lock-free"
+    env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 \
+      timeout 30 bash "$AB/run.sh" "$REPO" > "$T/out2" 2>&1 < /dev/null || rc=$?
+    echo "$rc" > "$T/rc2"
+    # A third start at a terminal shows no screen of the same module.
+    rc=0
+    timeout 30 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 AB_WARNINGS_ASK=0 bash "$AB/run.sh" "$REPO")" /dev/null \
+      > "$T/out3" 2>&1 < /dev/null || rc=$?
+    echo "$rc" > "$T/rc3"
+    # script(1) stops itself when its child stops: continue both.
+    for p in /proc/[0-9]*; do
+      [[ "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" == *"$AB/run.sh"* ]] && kill -CONT "${p#/proc/}" 2>/dev/null
+    done
+    sleep 0.3
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -e "$T/lock-free" ]] || fail "the write lock is held at the prompt"
+  [[ "$(cat "$T/rc2" 2>/dev/null)" == 0 ]] \
+    || fail "the second start: status $(cat "$T/rc2" 2>/dev/null)"$'\n'"$(sed 's/^/      | /' "$T/out2" 2>/dev/null)"
+  grep -q "MCP module 'jira' (from git, https://git.test/jira) left out of this session: it is not allowed yet" "$T/out2" \
+    || fail "the second start: $(sed 's/^/      | /' "$T/out2")"
+  grep -q "agentbox waits for it" "$T/out2" && fail "the second start waited for the lock"
+  [[ "$(cat "$T/rc3" 2>/dev/null)" == 0 ]] \
+    || fail "the third start: status $(cat "$T/rc3" 2>/dev/null)"$'\n'"$(sed 's/^/      | /' "$T/out3" 2>/dev/null)"
+  grep -q "asks for your consent" "$T/out3" && fail "the third start showed the screen too"
+  grep -q "MCP module 'jira': another start shows its consent screen now; the module waits" "$T/out3" \
+    || fail "the third start: $(sed 's/^/      | /' "$T/out3")"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit [0-9a-f]{7}\\) is installed"
+  [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed after the yes"
+  flock -n "$d/lock" true || fail "the write lock is held after the start"
+}
+
+# The data as each step of an install leaves it (spec "The install",
+# steps 3 to 7) gives one valid version. The next start uses that version.
+# It removes the rest:
+#   - the version directory and the records of the other tree;
+#   - a pending record with no pending directory;
+#   - a pending directory with no pending record (a stop in the fetch).
+# A first install that stops after step 4 leaves no version. After step 5
+# (the records), the next start installs it again with no question.
+test_mcp_git_install_stop_steps() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c1 c2 t1 t2 step want url
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t1="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for step in 2 3 4 5 6 7 first4 first5; do
+    rm -rf -- "$CFG/mcp.git" "$d"
+    [[ "$step" == first* ]] || remote_install jira "$c1"
+    # The pending version of c2, as the fetch leaves it, then the steps.
+    mkdir -p "$d/pending/jira" "$d/versions" "$d/records"
+    git -C "$GIT_REMOTE" archive "$c2" | tar -x -C "$d/pending/jira"
+    printf '%s\n' "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t2" > "$d/records/jira.pending"
+    # Step 2 here: the fetch stopped before it wrote the pending record.
+    [[ "$step" != 2 ]] || rm -f -- "$d/records/jira.pending"
+    [[ "${step#first}" < 4 ]] || mv -T -- "$d/pending/jira" "$d/versions/jira.$t2"
+    [[ "${step#first}" < 5 ]] || remote_records jira "$c2" "$t2"
+    [[ "$step" == first* || "$step" < 6 ]] || ln -sfn "../mcp.git.d/versions/jira.$t2" "$CFG/mcp.git/jira"
+    [[ "$step" == first* || "$step" < 7 ]] || rm -f -- "$d/records/jira.pending"
+    ab_run --
+    assert_rc 0
+    case "$step" in
+      2)
+        assert_no_out "git clone|left out of this session"
+        assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+        assert_eq "$(git_lists)" "versions: jira.$t1
+records: jira.$t1.consent jira.$t1.install" "after step $step"
+        [[ ! -e "$d/pending/jira" ]] || fail "the pending directory with no record stays" ;;
+      3)
+        assert_no_out "git clone|left out of this session"
+        assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+        assert_eq "$(git_lists)" "versions: jira.$t1
+records: jira.$t1.consent jira.$t1.install jira.pending" "after step $step"
+        [[ -d "$d/pending/jira" ]] || fail "the pending version went after step 3" ;;
+      first4)
+        # The version and the pending record go. The start fetches again,
+        # and the new pending version waits.
+        assert_out "git clone"
+        assert_out "it is not allowed yet"
+        assert_eq "$(git_lists)" "versions: 
+records: jira.pending" "after step $step"
+        [[ -d "$d/pending/jira" && ! -e "$CFG/mcp.git/jira" ]] || fail "no pending version after step $step" ;;
+      first5)
+        assert_out "MCP module 'jira': the files of its version are gone; agentbox installs commit ${c2:0:7} again"
+        assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed again"
+        assert_no_out "asks for your consent|left out of this session"
+        assert_file_has "$(cache mcp-claude.json)" 'https://jira2\.example/mcp'
+        assert_eq "$(git_lists)" "versions: jira.$t2
+records: jira.$t2.consent jira.$t2.install" "after step $step"
+        assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after step $step" ;;
+      *)
+        if [[ "$step" < 6 ]]; then want="$t1" url='https://jira\.example/mcp'; else want="$t2" url='https://jira2\.example/mcp'; fi
+        assert_no_out "git clone|left out of this session"
+        assert_file_has "$(cache mcp-claude.json)" "$url"
+        assert_eq "$(git_lists)" "versions: jira.$want
+records: jira.$want.consent jira.$want.install" "after step $step"
+        assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$want" "the link after step $step" ;;
+    esac
+  done
+}
+
+# The install again: the version directory or the link is gone. The start
+# clones the recorded commit, not the head of the branch, and installs it
+# with no question. With no consent record, the start fetches the head of
+# the branch, and the new version waits for a consent. A recorded commit
+# with another tree than the records also waits for a consent.
+test_mcp_git_install_again() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c1 t1 c2 v gone case
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t1="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  v="$d/versions/jira.$t1"
+  for gone in version link; do
+    rm -rf -- "$CFG/mcp.git" "$d"
+    remote_install jira "$c1"
+    rm -rf -- "$v"
+    [[ "$gone" == version ]] || rm -f -- "$CFG/mcp.git/jira"
+    ab_run --
+    assert_rc 0
+    assert_out "MCP module 'jira': the files of its version are gone; agentbox installs commit ${c1:0:7} again"
+    assert_out "is installed again"
+    assert_no_out "asks for your consent|left out of this session"
+    assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link ($gone gone)"
+    [[ -x "$v/mcp.sh" && -f "$v/module.toml" ]] || fail "the files ($gone gone)"
+    assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+    assert_eq "$(cat "$d/records/jira.$t1.install")" "URL=https://git.test/jira
+REF=
+SUBDIR=
+COMMIT=$c1
+TREE=$t1" "the install record ($gone gone)"
+    [[ -e "$T/ran-jira" ]] || fail "the code did not run ($gone gone)"
+    rm -f -- "$T/ran-jira"
+  done
+  # No consent record: no install again.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  remote_install jira "$c1"
+  rm -rf -- "$v" "$CFG/mcp.git/jira" "$d/records/jira.$t1.consent"
+  ab_run --
+  assert_rc 0
+  assert_no_out "installs commit|installed again"
+  assert_out "it is not allowed yet"
+  assert_eq "$(source_value "$d/records/jira.pending" COMMIT)" "$c2" "the commit of the pending version"
+  # The recorded commit has another tree than the records.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  remote_install jira "$c1" "$GIT_TREE"
+  rm -rf -- "$d/versions/jira.$GIT_TREE"
+  ab_run --
+  assert_rc 0
+  assert_out "warning: the recorded commit ${c1:0:7} of module 'jira' gives another tree than the one that you allowed: it needs your consent again"
+  assert_no_out "installed again"
+  assert_out "it is not allowed yet"
+  assert_eq "$(source_value "$d/records/jira.pending" COMMIT)" "$c1" "the commit of the pending version"
+  assert_eq "$(source_value "$d/records/jira.pending" TREE)" "$t1" "the tree of the pending version"
+  [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
+  # A start uses the version directory: the install again stops, and the
+  # pending version waits. The next start installs it with no question
+  # and with no clone.
+  busy_pending() {
+    rm -rf -- "$CFG/mcp.git" "$d"
+    remote_install jira "$c1"
+    rm -f -- "$CFG/mcp.git/jira"
+    use_hold
+    ab_run --
+    use_free
+    assert_rc 0
+    assert_out "installs commit ${c1:0:7} again"
+    assert_out "warning: a start that runs uses an earlier copy of this version of module 'jira' in $v: the pending version waits"
+    [[ ! -e "$CFG/mcp.git/jira" && -d "$d/pending/jira" ]] || fail "no pending version, or a link, with a busy use lock"
+  }
+  # The pending version needs a consent pair of its tree, with its URL and
+  # SUBDIR: another URL, or no install record, gives no install. The use
+  # lock stays busy, so that the cleanup keeps the records.
+  for case in url install-record; do
+    busy_pending
+    case "$case" in
+      url) sed -i 's|^URL=.*|URL=https://git.test/other|' "$d/records/jira.pending" ;;
+      install-record) rm -f -- "$d/records/jira.$t1.install" ;;
+    esac
+    use_hold
+    ab_run --
+    use_free
+    assert_rc 0
+    assert_no_out "you allowed the tree|is installed"
+    assert_out "it is not allowed yet"
+    [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed with no question: $case"
+  done
+  busy_pending
+  ab_run --
+  assert_rc 0
+  assert_out "MCP module 'jira': you allowed the tree of its pending version before; agentbox installs it"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c1:0:7}\\) is installed$"
+  assert_no_out "git clone|asks for your consent|left out of this session"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link after the busy use lock"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the pending version stays"
+  # A version directory that agentbox cannot remove stops the install
+  # before module_remove. The pending version waits.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  remote_install jira "$c1"
+  rm -f -- "$CFG/mcp.git/jira"
+  chmod 555 "$v"
+  if [[ -w "$v" ]]; then
+    chmod 755 "$v"
+    skip "the tests run as root: mode 555 does not stop a removal"; return 0
+  fi
+  ab_run --
+  chmod 755 "$v"
+  assert_rc 0
+  assert_out "warning: cannot remove $v: the pending version of module 'jira' waits"
+  assert_no_out "cannot install module|is installed"
+  [[ -d "$d/pending/jira" && ! -e "$CFG/mcp.git/jira" ]] || fail "no pending version, or a link, after a failed removal"
+}
+
+# One version for one start. Start A uses version X and waits in the podman
+# stub. A second start at a terminal installs another version, with a yes.
+# A loads and runs version X to its end. The version directory of X stays
+# while A holds the use lock, and a later start removes it. An install
+# that must replace a version directory that a start uses waits.
+test_mcp_git_one_version_per_start() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c2 t2 x="$GIT_TREE" i a
+  git_remote jira
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  # Version X: its own files, and records with the commit c2. Thus the
+  # install again of X gives the tree of c2, which needs a consent.
+  remote_install jira "$c2" "$x"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"' > "$GIT_VDIR/module.toml"
+  printf '%s\n' "mcp_start() { touch '$T/ran-a'; }" > "$GIT_VDIR/mcp.sh"
+  sed -i "2i case \"\$*\" in 'secret ls'*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" "$T/bin/podman"
+  touch "$T/pause"
+  ( env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 \
+      timeout 60 bash "$AB/run.sh" "$REPO" > "$T/out-a" 2>&1 < /dev/null
+    echo "$?" > "$T/rc-a" ) &
+  a=$!
+  for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || { fail "start A did not reach the stub"$'\n'"$(sed 's/^/      | /' "$T/out-a")"; touch "$T/go"; wait "$a"; return 0; }
+  rm -f -- "$CFG/mcp.git/jira"
+  consent_feed() {
+    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "gives another tree than the one that you allowed"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after the yes"
+  [[ -f "$d/versions/jira.$x/module.toml" ]] || fail "the version directory of start A went"
+  touch "$T/go"
+  wait "$a"
+  assert_eq "$(cat "$T/rc-a" 2>/dev/null)" 0 "the status of start A"
+  grep -q 'left out of this session' "$T/out-a" && fail "start A left out jira: $(sed 's/^/      | /' "$T/out-a")"
+  [[ -e "$T/ran-a" ]] || fail "start A did not run the code of version X"
+  assert_file_has "$(cache mcp-claude.json)" 'https://a\.example/mcp'
+  # A later start: version t2, and X goes.
+  ab_run --
+  assert_rc 0
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira2\.example/mcp'
+  assert_eq "$(git_lists)" "versions: jira.$t2
+records: jira.$t2.consent jira.$t2.install" "after the later start"
+  # A start holds the use lock. A version directory of t2 that no link
+  # uses stays, and the install of t2 waits.
+  # The yes is not lost: the next start at a terminal shows the screen of
+  # the pending version again, and a yes installs it.
+  rm -rf -- "$CFG/mcp.git/jira" "$d/records"
+  use_hold
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  use_free
+  assert_rc 0
+  assert_out "warning: a start that runs uses an earlier copy of this version of module 'jira' in $d/versions/jira\\.$t2: the pending version waits"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed while a start uses the version directory"
+  [[ -d "$d/pending/jira" && -d "$d/versions/jira.$t2" ]] || fail "the pending version or the version directory went"
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "asks for your consent"
+  assert_no_out "git clone"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after the second yes"
+}
+
+# A start that waits for the write lock stops at once on SIGTERM, with
+# status 143, also while another process still holds the lock.
+test_mcp_git_lock_wait_signal() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" holder start pid i
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  mkdir -p "$d"
+  ( exec 9>> "$d/lock"; flock 9; touch "$T/held"
+    for i in $(seq 300); do [[ -e "$T/release" ]] && break; sleep 0.1; done ) &
+  holder=$!
+  for i in $(seq 50); do [[ -e "$T/held" ]] && break; sleep 0.1; done
+  ( env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 \
+      bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null
+    echo "$?" > "$T/rc" ) &
+  start=$!
+  for i in $(seq 100); do grep -q 'agentbox waits for it' "$T/out" 2>/dev/null && break; sleep 0.1; done
+  pid="$(main_pid "$AB/run.sh")"
+  [[ -n "$pid" ]] && kill -TERM "$pid"
+  for i in $(seq 50); do [[ -e "$T/rc" ]] && break; sleep 0.1; done
+  [[ -e "$T/rc" ]] || fail "the start did not stop on SIGTERM while it waited for the lock"
+  touch "$T/release"
+  wait "$holder"
+  wait "$start"
+  assert_eq "$(cat "$T/rc" 2>/dev/null)" 143 "the status after SIGTERM"
+  assert_out "agentbox: stopped$"
+  [[ ! -e "$d/pending/jira" ]] || fail "the start fetched after SIGTERM"
+}
+
+# The start holds the use lock until mcp_write_configs ends: that reads
+# the version directory again. Start A waits after mcp_start_all, in the
+# TOML reader of egress_init. The link moves to version Y, and start B
+# runs. B cannot remove version X, and A ends with X. The use lock is free
+# during the session. A later start removes X.
+test_mcp_git_use_lock_until_configs() {
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" y="fedcba9876543210fedcba9876543210fedcba98" real a i
+  real="$(command -v "$TEST_PYTHON")"
+  git_module jira 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"'
+  # mcp_start of X: the next read of an egress group runs Python again,
+  # and the wrapper waits there.
+  printf '%s\n' "mcp_start() { rm -f '$T/home/.cache/agentbox/toml/'*/egress-group-*; touch '$T/pause'; }" > "$GIT_VDIR/mcp.sh"
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *egress-group*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
+    "exec '$real' \"\$@\"" > "$T/bin/python3"
+  chmod +x "$T/bin/python3"
+  sed -i "2i case \"\$*\" in 'run --rm -i'*) if flock -n '$d/use.lock' true; then echo free; else echo held; fi >> '$T/session-lock' ;; esac" "$T/bin/podman"
+  config "AB_MCP=jira"
+  ( env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 \
+      timeout 60 bash "$AB/run.sh" "$REPO" > "$T/out-a" 2>&1 < /dev/null
+    echo "$?" > "$T/rc-a" ) &
+  a=$!
+  for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || { fail "start A did not reach the TOML reader"$'\n'"$(sed 's/^/      | /' "$T/out-a")"; touch "$T/go"; wait "$a"; return 0; }
+  git_version "$CFG" jira https://git.test/jira "$y"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://y.example/mcp"' > "$GIT_VDIR/module.toml"
+  ab_run --
+  assert_rc 0
+  [[ -f "$d/versions/jira.$GIT_TREE/module.toml" ]] || fail "start B removed the version of start A"
+  # The session of B sees the use lock of A: only the session of A counts.
+  rm -f -- "$T/session-lock"
+  touch "$T/go"
+  wait "$a"
+  assert_eq "$(cat "$T/rc-a" 2>/dev/null)" 0 "the status of start A"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  assert_file_has "$(cache mcp-claude.json)" 'https://a\.example/mcp'
+  assert_eq "$(sort -u "$T/session-lock" 2>/dev/null)" free "the use lock during the session of A"
+  ab_run --
+  assert_rc 0
+  assert_file_has "$(cache mcp-claude.json)" 'https://y\.example/mcp'
+  [[ ! -e "$d/versions/jira.$GIT_TREE" ]] || fail "version X stays after the starts"
 }
 
 # Without Python, the start cannot read a source file: it stops. It does
@@ -1923,9 +2371,15 @@ test_mcp_git_no_consent() {
   assert_no_out "left out of this session"
   run_line ab-mcp-jira | grep -q -- '--label agentbox.module=git:jira ' || fail "the sidecar: $(run_line ab-mcp-jira)"
   rm -f -- "$T"/ran.*
-  # A removed consent record: agentbox login removes nothing.
+  # A removed consent record: agentbox login removes nothing. It does not
+  # take the use lock.
   rm -f -- "$rec.consent"
+  cp "$T/bin/podman" "$T/podman.orig"
+  sed -i "2i if [ \"\${AB_LOGIN:-}\" = 1 ]; then if flock -n '$d/use.lock' true; then echo free; else echo held; fi >> '$T/login-lock'; fi" "$T/bin/podman"
   ab_run AB_LOGIN=1 --
+  cp "$T/podman.orig" "$T/bin/podman"
+  [[ -s "$T/login-lock" ]] || fail "no podman call at agentbox login"
+  grep -q held "$T/login-lock" && fail "agentbox login holds the use lock"
   assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: it is not allowed yet; run agentbox setup to read it and allow it$"
   grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "agentbox login removed a container"
   [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "agentbox login stopped the sidecar"
