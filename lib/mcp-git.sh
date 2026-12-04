@@ -15,7 +15,9 @@
 # asks it the state of a name (mcp_git_state), the version directory of a
 # name (mcp_git_link), and if a version has a valid consent
 # (mcp_git_consent_ok). The start calls mcp_git_sync: it fetches a module
-# that is not installed into its pending directory.
+# that is not installed into its pending directory, and at a terminal it
+# shows the consent screen (mcp_git_consent). A yes installs the version
+# that the screen showed (mcp_git_install).
 #
 # The data on disk, in AB_HOME (USER_MCP_GIT_DIR, USER_MCP_GIT_DATA):
 #
@@ -310,6 +312,10 @@ mcp_git_state() {  # <name>
 MCP_GIT_TIMEOUT=120
 # The file descriptor of the write lock while mcp_git_sync holds it.
 MCP_GIT_LOCK_FD=""
+# The status of a signal that the sync got (130 SIGINT, 143 SIGTERM, 129
+# SIGHUP), else empty. The traps of mcp_git_sync set it. The consent
+# prompt and the install look at it, and stop where they can.
+MCP_GIT_SIGNAL=""
 
 # Runs git <args...> for the modules from git, in this way:
 #   - in /, with --git-dir=<git dir> (a bare repository of agentbox in
@@ -627,12 +633,334 @@ mcp_git_fetch() {  # <name>
   )
 }
 
+# --- The consent screen and the install --------------------------------------
+
+# Loads the declared view of the pending version of module <name>:
+# mcp_load --declared, with MCP_DIRS of the pending directory only. No code
+# of the module runs. Status 0: the view is complete. Status 1: no view,
+# with a warning. Status 2 of mcp_load means that the manifest fails a
+# check, for example a literal one-label .domain. Then agentbox refuses the
+# module: the pending version goes, and the next start fetches again. For
+# each other failure (no Python, no module.toml), the pending version
+# stays. After a signal (MCP_GIT_SIGNAL), the load can fail with status 2
+# too: then there is no warning, and the pending version stays. The caller
+# holds the write lock.
+mcp_git_pending_load() {  # <name>
+  local rc=0 url why
+  local -a MCP_DIRS=("$USER_MCP_GIT_DATA/pending")
+  local -A r=()
+  mcp_load "$1" --declared || rc=$?
+  (( rc )) || return 0
+  [[ -z "${MCP_GIT_SIGNAL:-}" ]] || return 1
+  mcp_git_record "$USER_MCP_GIT_DATA/records/$1.pending" r || true
+  mcp_shown_into url "${r[URL]-}" 200 || url+="..."
+  mcp_shown_into why "$MCP_PROBLEM" 400 || why+="..."
+  if (( rc != 2 )); then
+    ab_warn "cannot read the pending version of module '$1' ($why): it waits"
+    return 1
+  fi
+  ab_warn "$url: the manifest of module '$1' fails a check ($why); agentbox does not install module '$1'"
+  rm -f -- "$USER_MCP_GIT_DATA/records/$1.pending"
+  rm -rf -- "${USER_MCP_GIT_DATA:?}/pending/$1"
+  return 1
+}
+
+# The visible form of each <text> (mcp_shown_into, at most <max>
+# characters, and "..." after a cut), joined with a space, into the
+# variable t of the caller. "none" if there is no <text>.
+mcp_git_shown_list() {  # <max> <text>...
+  local u max="$1"
+  local -a list=()
+  shift
+  for u in "$@"; do
+    mcp_shown_into u "$u" "$max" || u+="..."
+    list+=("$u")
+  done
+  t="${list[*]:-none}"
+}
+
+# Prints the consent screen of module <name> to stderr: the origin text, the
+# servers, the egress hosts with their warnings, the secrets, the images,
+# and for a module with code, "runs code on the host" and a command to read
+# the code. If another version of the module is installed (a link), the
+# warning that a session that runs loses the servers of the module. The
+# view comes from mcp_git_pending_load, the origin from the pending record
+# in the associative array <record>. Each text from the module goes
+# through the rule of terminal text (mcp_shown_into). The names of the
+# settings come from the manifest unit, which checked them.
+mcp_git_consent_screen() {  # <name> <record>
+  local -n _mcs_r="$2"
+  local name="$1" dir t u h w i line sub commit
+  local -a notes=()
+  dir="$USER_MCP_GIT_DATA/pending/$name"
+  mcp_shown_into t "${_mcs_r[URL]-}" 200 || t+="..."
+  commit="${_mcs_r[COMMIT]-}"
+  mcp_shown_into sub "${_mcs_r[SUBDIR]-}" 200 || sub+="..."
+  {
+    echo
+    echo "agentbox: MCP module '$name' from git asks for your consent:"
+    echo "  origin:       $t, commit ${commit:0:7}${sub:+, directory $sub}"
+    if [[ -n "$MCP_DESCRIPTION" ]]; then
+      mcp_shown_into t "$MCP_DESCRIPTION" 200 || t+="..."
+      echo "  description:  $t"
+    fi
+    echo "  servers:"
+    for i in "${!MCP_DECL_SERVER_NAME[@]}"; do
+      mcp_shown_into t "${MCP_DECL_SERVER_NAME[i]}" 100 || t+="..."
+      mcp_shown_into u "${MCP_DECL_SERVER_URL[i]}" 200 || u+="..."
+      line="    $t: $u"
+      [[ -z "${MCP_DECL_SERVER_FOR_EACH[i]}" ]] || line+=" (one server for each item of ${MCP_DECL_SERVER_FOR_EACH[i]})"
+      [[ -z "${MCP_DECL_SERVER_CALLER[i]}" ]] || line+=" (with a caller token)"
+      echo "$line"
+    done
+    if (( ${#MCP_DECL_EGRESS[@]} )); then
+      echo "  egress hosts:"
+    else
+      echo "  egress hosts: none"
+    fi
+    for i in "${!MCP_DECL_EGRESS[@]}"; do
+      mcp_shown_into h "${MCP_DECL_EGRESS[i]}" 200 || h+="..."
+      notes=()
+      if [[ -n "${MCP_DECL_EGRESS_FROM[i]}" ]]; then
+        notes+=("from setting ${MCP_DECL_EGRESS_FROM[i]// /, }: the value of the setting gives the host and the port")
+      fi
+      for w in ${MCP_DECL_EGRESS_WARN[i]}; do
+        case "$w" in
+          domain) t="${h#.}"; notes+=("allows each host under ${t%%:*}") ;;
+          ip) notes+=("an IP address") ;;
+          port) notes+=("port ${h##*:}, not 443") ;;
+        esac
+      done
+      line="    $h"
+      if (( ${#notes[@]} )); then
+        printf -v t '%s; ' "${notes[@]}"
+        line+=": ${t%; }"
+      fi
+      echo "$line"
+    done
+    mcp_git_shown_list 100 ${MCP_DECL_SECRETS[@]+"${MCP_DECL_SECRETS[@]}"}
+    echo "  secrets:      $t"
+    if (( ${#MCP_OWN_SECRETS[@]} )); then
+      mcp_git_shown_list 100 "${MCP_OWN_SECRETS[@]}"
+      echo "  own secrets:  $t (the code of the module makes them)"
+    fi
+    mcp_git_shown_list 200 ${MCP_IMAGES[@]+"${MCP_IMAGES[@]}"}
+    echo "  images:       $t"
+    printf -v t '%q' "$dir"
+    if [[ -n "$MCP_HAS_CODE" ]]; then
+      echo "  code:         runs code on the host (mcp.sh), with your rights. Read it first: cat -v $t/mcp.sh"
+    else
+      echo "  code:         none (no mcp.sh)"
+    fi
+    echo "  files:        $t"
+    if [[ -L "$USER_MCP_GIT_DIR/$name" ]]; then
+      echo "agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module '$name' until you start that session again."
+    fi
+  } >&2
+}
+
+# Removes what the terminal has in its input now, so that a line that you
+# typed before a question cannot answer it.
+mcp_git_flush_input() {
+  local _x
+  while IFS= read -r -s -t 0.05 -n 4096 _x; do :; done
+  return 0
+}
+
+# The consent screen of the pending version of module <name>
+# (mcp_git_consent_screen), and the prompt "allow module '<name>'? [y/N]".
+# A yes installs the version that the screen showed (mcp_git_install). A
+# no, Enter, the end of the input or a signal (MCP_GIT_SIGNAL) leave the
+# pending version. The traps of mcp_git_sync only set MCP_GIT_SIGNAL, and
+# bash then goes on with the read. Thus the read waits at most one second
+# at a time, and then it looks at MCP_GIT_SIGNAL. The caller holds the
+# write lock and has a terminal. Status 0: the module is installed. Status 1: no install.
+mcp_git_consent() {  # <name>
+  local name="$1" reply="" part rc tree commit
+  local -a prompt=()
+  local -A r=()
+  mcp_git_record "$USER_MCP_GIT_DATA/records/$name.pending" r || return 1
+  tree="${r[TREE]-}"
+  commit="${r[COMMIT]-}"
+  mcp_git_tree_ok "$tree" && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
+  mcp_git_pending_load "$name" || return 1
+  mcp_git_consent_screen "$name" r
+  mcp_git_flush_input
+  prompt=(-p "agentbox: allow module '$name'? [y/N] ")
+  while [[ -z "${MCP_GIT_SIGNAL:-}" ]]; do
+    part=""
+    rc=0
+    IFS= read -r -t 1 ${prompt[@]+"${prompt[@]}"} part || rc=$?
+    prompt=()
+    reply+="$part"
+    # Status above 128: the time ran out, read again. Else a line, or the
+    # end of the input.
+    (( rc > 128 )) || break
+  done
+  if [[ -n "${MCP_GIT_SIGNAL:-}" ]]; then
+    echo >&2
+    return 1
+  fi
+  if [[ "$reply" != [yY]* ]]; then
+    echo "agentbox: MCP module '$name' waits for your consent: run agentbox setup to allow it" >&2
+    return 1
+  fi
+  mcp_git_install "$name" "$tree" "$commit"
+}
+
+# Prints the git tree id of the directory <dir>, as git would make it from
+# the files: each file with its id (git hash-object -w --no-filters), mode
+# 100755 if the owner can run it (the rule of git), else 100644, and each
+# directory as a tree. The objects go into the bare repository <repo>.
+# Status 2: <dir> has an entry that is not a file or a directory (a
+# symbolic link). Status 129, 130 or 143: a signal stopped git
+# (mcp_git_signal_status). Status 1: each other failure (find, git, a
+# timeout).
+mcp_git_dir_tree() {  # <repo> <dir>
+  local e f id mode type rc
+  local -a found=() entries=()
+  mapfile -d '' found < <(find "$2" -mindepth 1 -maxdepth 1 -printf '%m %y %p\0' 2>/dev/null)
+  wait "$!" || return 1
+  for e in ${found[@]+"${found[@]}"}; do
+    mode="${e%% *}"
+    e="${e#* }"
+    type="${e%% *}"
+    f="${e#* }"
+    case "$type" in
+      d)
+        rc=0; id="$(mcp_git_dir_tree "$1" "$f")" || rc=$?
+        (( ! rc )) || return "$rc"
+        mode=040000 type=tree ;;
+      f)
+        rc=0; id="$(mcp_git_cmd "$1" hash-object -w --no-filters -- "$f" 2>/dev/null)" || rc=$?
+        if (( rc )); then
+          mcp_git_signal_status "$rc" || rc=1
+          return "$rc"
+        fi
+        if (( 8#$mode & 8#100 )); then mode=100755; else mode=100644; fi
+        type=blob ;;
+      *) return 2 ;;
+    esac
+    entries+=("$mode $type $id"$'\t'"${f##*/}")
+  done
+  rc=0
+  { (( ! ${#entries[@]} )) || printf '%s\0' "${entries[@]}"; } | mcp_git_cmd -i "$1" mktree -z 2>/dev/null || rc=$?
+  (( rc )) || return 0
+  mcp_git_signal_status "$rc" || rc=1
+  return "$rc"
+}
+
+# Installs the pending version of module <name> after the yes (spec "The
+# install"). <tree> and <commit> are the values that the screen showed. The
+# caller holds the write lock. The steps:
+#   1. The pending record still has <tree> and <commit>.
+#   2. The files of the pending directory, with their executable bits, give
+#      <tree> (mcp_git_dir_tree). Else the pending version goes.
+#   3. module_remove with the owner key: what the old version runs stops.
+#   4. The pending directory becomes versions/<name>.<tree>/.
+#   5. The install record and the consent record of <tree>.
+#   6. A new link in tmp/, renamed over mcp.git/<name>: the one commit
+#      point. Before it, the old version is valid; after it, the new one.
+#   7. The pending record goes. The cache index of the new version.
+# After a signal (MCP_GIT_SIGNAL), the install starts no new step up to
+# step 4, and the pending version stays. From step 4 on, it does not look
+# at the signal. But Ctrl-C goes to the whole foreground process group, so
+# it can stop a command of a step (mv, ln, the Python of mcp_load). Then
+# the step fails. A failure before step 6 keeps the old version, and the
+# pending record stays. A failure after step 6 keeps the new version.
+# Status 1: no install, with a warning. After a signal, no warning.
+mcp_git_install() {  # <name> <tree> <commit>
+  local name="$1" tree="$2" commit="$3" d="$USER_MCP_GIT_DATA" pend rec vdir tmp got rc=0
+  local -A r=()
+  pend="$d/pending/$name"
+  rec="$d/records/$name.pending"
+  vdir="$d/versions/$name.$tree"
+  [[ -z "${MCP_GIT_SIGNAL:-}" ]] || return 1
+  if ! mcp_git_record "$rec" r || [[ "${r[TREE]-}" != "$tree" || "${r[COMMIT]-}" != "$commit" || ! -d "$pend" || -L "$pend" ]]; then
+    ab_warn "the pending version of module '$name' changed; look at it again"
+    return 1
+  fi
+  if ! { mkdir -p -- "$d/tmp" "$d/versions" "$USER_MCP_GIT_DIR" \
+         && tmp="$(mktemp -d "$d/tmp/install.XXXXXX")" && tmp="$(realpath -- "$tmp")"; } 2>/dev/null; then
+    ab_warn "cannot write in $d: module '$name' stays as it is"
+    return 1
+  fi
+  # The object format of the consent: SHA-1, also when the git config of
+  # the user gives another default.
+  if ! mcp_git_cmd "" init --quiet --bare --template= --object-format=sha1 "$tmp/repo" >/dev/null 2>&1; then
+    rm -rf -- "$tmp"
+    [[ -n "${MCP_GIT_SIGNAL:-}" ]] || ab_warn "cannot make a git repository in $tmp: module '$name' stays as it is"
+    return 1
+  fi
+  got="$(mcp_git_dir_tree "$tmp/repo" "$(realpath -- "$pend")")" || rc=$?
+  # The same temporary directory holds the records and the link of steps
+  # 5 and 6: after module_remove, no step makes a new one.
+  rm -rf -- "$tmp/repo"
+  if [[ -n "${MCP_GIT_SIGNAL:-}" ]] || mcp_git_signal_status "$rc"; then
+    rm -rf -- "$tmp"
+    return 1
+  elif (( rc == 1 )); then
+    rm -rf -- "$tmp"
+    ab_warn "git cannot read the files of module '$name' in $pend: the pending version waits"
+    return 1
+  elif (( rc == 2 )) || [[ "$got" != "$tree" ]]; then
+    rm -rf -- "$tmp"
+    ab_warn "the files of module '$name' changed after you saw them; agentbox does not install them"
+    rm -f -- "$rec"
+    rm -rf -- "$pend"
+    return 1
+  fi
+  module_remove "$(mcp_owner_key "$name" git)"
+  if [[ -n "${MCP_GIT_SIGNAL:-}" ]]; then
+    rm -rf -- "$tmp"
+    return 1
+  fi
+  # A directory of this tree that the link does not use is left from an
+  # earlier install: the pending version replaces it. If the link uses it,
+  # it has the same tree, and the pending directory is not needed.
+  mcp_git_link_read "$name" || true
+  if [[ "$MCP_GIT_LINK_DIR" == "$vdir" ]]; then
+    rm -rf -- "$pend"
+  elif [[ -e "$vdir" || -L "$vdir" ]]; then
+    rm -rf -- "$vdir"
+  fi
+  if ! { [[ ! -d "$pend" ]] || mv -T -- "$pend" "$vdir"; } \
+     || ! printf '%s=%s\n' URL "${r[URL]-}" REF "${r[REF]-}" SUBDIR "${r[SUBDIR]-}" COMMIT "$commit" TREE "$tree" > "$tmp/install" \
+     || ! printf '%s=%s\n' MODULE "$name" URL "${r[URL]-}" SUBDIR "${r[SUBDIR]-}" TREE "$tree" COMMIT "$commit" > "$tmp/consent" \
+     || ! mv -f -- "$tmp/install" "$d/records/$name.$tree.install" \
+     || ! mv -f -- "$tmp/consent" "$d/records/$name.$tree.consent" \
+     || ! ln -s -- "../mcp.git.d/versions/$name.$tree" "$tmp/link" \
+     || ! mv -T -f -- "$tmp/link" "$USER_MCP_GIT_DIR/$name"; then
+    [[ -n "${MCP_GIT_SIGNAL:-}" ]] || ab_warn "cannot install module '$name' in $AB_HOME_DIR: the version before stays"
+    rm -rf -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$rec"
+  rm -rf -- "$tmp"
+  local -a MCP_DIRS=("$USER_MCP_GIT_DIR")
+  if { ! mcp_load "$name" --declared || ! mcp_index_save "$name"; } && [[ -z "${MCP_GIT_SIGNAL:-}" ]]; then
+    ab_warn "cannot write the index of MCP module '$name': agentbox uninstall can leave its secrets"
+  fi
+  mcp_git_link_read "$name" || true
+  mcp_git_origin "$name"
+  if [[ " ${AB_MCP:-} " == *[\ ,]"$name"[\ ,]* ]]; then
+    echo "agentbox: MCP module '$name' (from git, $MCP_GIT_ORIGIN) is installed" >&2
+  else
+    echo "agentbox: MCP module '$name' (from git, $MCP_GIT_ORIGIN) is installed; add it to AB_MCP to use it" >&2
+  fi
+}
+
 # The sync of the modules from git at a start (spec "The start"). run.sh
 # calls it after config_first_pass, before mcp_git_links_fix and mcp_init.
 # Under the write lock mcp.git.d/lock, for each source file: a module in
 # the state "not installed" goes into its pending directory
-# (mcp_git_fetch). It does nothing at agentbox login (AB_LOGIN=1). A
-# failure gives a warning, and the start goes on: the status is 0.
+# (mcp_git_fetch). At a terminal, the consent screen of that pending
+# version follows (mcp_git_consent), and a yes installs it. The write lock
+# stays held over the prompt. With no terminal, the pending version waits
+# for agentbox setup. A manifest that fails a check removes the pending
+# version (mcp_git_pending_load). It does nothing at agentbox login
+# (AB_LOGIN=1). A failure gives a warning, and the start goes on: the
+# status is 0.
 #
 # A signal during a fetch stops the start: SIGINT (Ctrl-C) with status
 # 130, SIGTERM with 143, SIGHUP with 129. Each fetch runs in the background
@@ -647,7 +975,7 @@ mcp_git_fetch() {  # <name>
 # own traps make it wait for the subshell of mcp_git_fetch, which removes
 # the temporary directory.
 mcp_git_sync() {
-  local f name rc job="" signal=""
+  local f name rc job=""
   local -a names=()
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
   for f in "$USER_MCP_SOURCES_DIR"/*.toml; do
@@ -656,6 +984,7 @@ mcp_git_sync() {
     names+=("${name%.toml}")
   done
   (( ${#names[@]} )) || return 0
+  MCP_GIT_SIGNAL=""
   if ! { mkdir -p -- "$USER_MCP_GIT_DATA" && exec {MCP_GIT_LOCK_FD}>> "$USER_MCP_GIT_DATA/lock"; } 2>/dev/null; then
     MCP_GIT_LOCK_FD=""
     ab_warn "cannot open $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
@@ -677,11 +1006,11 @@ mcp_git_sync() {
   # Each user of tmp/ holds the write lock. Thus what is in tmp/ now is
   # left from a stop.
   find "$USER_MCP_GIT_DATA/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
-  trap 'signal=130; [[ -z "$job" ]] || kill -INT -- "-$job" 2>/dev/null' INT
-  trap 'signal=143; [[ -z "$job" ]] || kill -TERM -- "-$job" 2>/dev/null' TERM
-  trap 'signal=129; [[ -z "$job" ]] || kill -HUP -- "-$job" 2>/dev/null' HUP
+  trap 'MCP_GIT_SIGNAL=130; [[ -z "$job" ]] || kill -INT -- "-$job" 2>/dev/null' INT
+  trap 'MCP_GIT_SIGNAL=143; [[ -z "$job" ]] || kill -TERM -- "-$job" 2>/dev/null' TERM
+  trap 'MCP_GIT_SIGNAL=129; [[ -z "$job" ]] || kill -HUP -- "-$job" 2>/dev/null' HUP
   for name in "${names[@]}"; do
-    [[ -z "$signal" ]] || break
+    [[ -z "$MCP_GIT_SIGNAL" ]] || break
     mcp_git_state "$name" || continue
     [[ "$MCP_GIT_STATE" == "not installed" ]] || continue
     set -m
@@ -689,7 +1018,7 @@ mcp_git_sync() {
     job=$!
     set +m
     # A signal before job=$! did not reach the fetch.
-    [[ -z "$signal" ]] || kill -TERM -- "-$job" 2>/dev/null
+    [[ -z "$MCP_GIT_SIGNAL" ]] || kill -TERM -- "-$job" 2>/dev/null
     rc=0
     wait "$job" || rc=$?
     # A trap ends the wait at once: wait again, until the fetch ends.
@@ -698,14 +1027,22 @@ mcp_git_sync() {
       wait "$job" || rc=$?
     done
     job=""
-    ! mcp_git_signal_status "$rc" || signal="${signal:-$rc}"
+    ! mcp_git_signal_status "$rc" || MCP_GIT_SIGNAL="${MCP_GIT_SIGNAL:-$rc}"
+    (( rc == 0 )) && [[ -z "$MCP_GIT_SIGNAL" ]] || continue
+    # A pending version that this sync made. In the main process, not in
+    # a job: only the foreground process group can read the terminal.
+    if [[ -t 0 && -t 2 ]]; then
+      mcp_git_consent "$name" || true
+    else
+      mcp_git_pending_load "$name" || true
+    fi
   done
   trap - INT TERM HUP
   exec {MCP_GIT_LOCK_FD}>&-
   MCP_GIT_LOCK_FD=""
-  if [[ -n "$signal" ]]; then
+  if [[ -n "$MCP_GIT_SIGNAL" ]]; then
     echo "agentbox: stopped" >&2
-    exit "$signal"
+    exit "$MCP_GIT_SIGNAL"
   fi
   return 0
 }

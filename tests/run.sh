@@ -1414,6 +1414,357 @@ test_mcp_git_fetch_lock() {
   [[ -f "$CFG/mcp.git.d/records/jira.pending" ]] || fail "no fetch after the wait"$'\n'"$(sed 's/^/      | /' "$T/out")"
 }
 
+# --- The consent screen and the install (ticket 10) ---
+
+# remote_manifest <dir> <TOML lines...>: module.toml in <dir> of the fake
+# remote, and a commit.
+remote_manifest() {
+  printf '%s\n' "${@:2}" > "$1/module.toml"
+  remote_commit "$GIT_REMOTE"
+}
+
+# At a terminal, the start shows the consent screen of the pending version
+# that it fetched. A yes installs the version that the screen showed: the
+# remote changes after the screen, and the old content installs, with no
+# new clone. The server of the module reaches the agent in the same start,
+# and its code runs. A second start uses the installed version, with no
+# screen and no clone.
+test_mcp_git_consent_yes() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" commit tree v
+  git_remote jira mcp/jira
+  echo old > "$GIT_REMOTE/mcp/jira/notes.txt"
+  remote_commit "$GIT_REMOTE"
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:mcp/jira)"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "mcp/jira"'
+  config "AB_MCP=jira"
+  consent_feed() {
+    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    echo new > "$GIT_REMOTE/mcp/jira/notes.txt"
+    remote_commit "$GIT_REMOTE"
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira' from git asks for your consent:"
+  assert_out "  origin: +https://git\\.test/jira, commit ${commit:0:7}, directory mcp/jira"
+  assert_out "    jira: https://jira\\.example/mcp"
+  assert_out "  egress hosts: none"
+  assert_out "  secrets: +none"
+  assert_out "  images: +none"
+  assert_out "  code: +runs code on the host \\(mcp\\.sh\\), with your rights\\. Read it first: cat -v $d/pending/jira/mcp\\.sh"
+  # A first install: no session uses the module.
+  assert_no_out "loses the servers"
+  # Not tested: the index write of the install step 7. mcp_init writes the
+  # same index later in the same start, so this test cannot see the step.
+  assert_out "agentbox: MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${commit:0:7}\\) is installed"
+  assert_eq "$(grep -c 'git clone' "$T/out")" 1 "the clones"
+  v="$d/versions/jira.$tree"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$tree" "the link"
+  assert_eq "$(cat "$v/notes.txt" 2>/dev/null)" old "the installed file"
+  [[ -x "$v/mcp.sh" && ! -x "$v/module.toml" ]] || fail "the executable bits"
+  assert_eq "$(cat "$d/records/jira.$tree.install" 2>/dev/null)" "URL=https://git.test/jira
+REF=
+SUBDIR=mcp/jira
+COMMIT=$commit
+TREE=$tree" "the install record"
+  assert_eq "$(cat "$d/records/jira.$tree.consent" 2>/dev/null)" "MODULE=jira
+URL=https://git.test/jira
+SUBDIR=mcp/jira
+TREE=$tree
+COMMIT=$commit" "the consent record"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the pending version stays"
+  [[ -f "$(cache modules/git/jira)" ]] || fail "no cache index in modules/git/"
+  assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories"
+  assert_no_out "left out of this session"
+  grep -q '"jira": ' "$(cache mcp-claude.json)" || fail "the server of jira is not in the MCP config"
+  [[ -e "$T/ran-jira" ]] || fail "the code of the module did not run"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "the session did not start"
+  # The next start: the installed version, with no screen and no clone.
+  rm -f -- "$T/ran-jira"
+  ab_run --
+  assert_rc 0
+  assert_no_out "git clone|asks for your consent|left out of this session"
+  grep -q '"jira": ' "$(cache mcp-claude.json)" || fail "the server of jira is not in the MCP config at the next start"
+}
+
+# The consent screen of a first install of a module with a required
+# setting that has no value: the servers, the egress hosts with their
+# warnings and "from setting", the secrets, the images and the code. The
+# manifest reader refuses control characters, so the rule of terminal text
+# has no test here. A line typed before the question does not answer it.
+# A no keeps the pending version, and a later start shows no screen for
+# it.
+test_mcp_git_consent_screen() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_remote jira
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'description = "Jira – a tool"' \
+    'egress = ["plain.example", ".atlassian.example", "10.1.2.3", "api.example:8443", "{URL.hostport}", ".{HOST}"]' \
+    '[settings.URL]' 'required = true' 'check = "url"' \
+    '[settings.HOST]' 'check = "name"' \
+    '[settings.SITES]' 'list = true' 'check = "name"' \
+    '[secrets.tok]' 'help = "The token"' \
+    '[secrets."pat_{item}"]' 'for_each = "SITES"' \
+    '[images]' 'app = "docker.io/acme/jira:1"' \
+    '[[servers]]' 'url = "{URL.base}/mcp"' 'caller = true' \
+    '[[servers]]' 'name = "{item}"' 'url = "https://{item}.example/mcp"' 'for_each = "SITES"'
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  consent_feed() {
+    printf 'y\n'
+    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    printf 'n\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "  description: +Jira – a tool"
+  assert_out "    jira: \\{URL\\.base\\}/mcp \\(with a caller token\\)"
+  assert_out "    jira-\\{item\\}: https://\\{item\\}\\.example/mcp \\(one server for each item of GITMOD_JIRA__SITES\\)"
+  assert_out "    plain\\.example"
+  assert_out "    \\.atlassian\\.example: allows each host under atlassian\\.example"
+  assert_out "    10\\.1\\.2\\.3: an IP address"
+  assert_out "    api\\.example:8443: port 8443, not 443"
+  assert_out "    \\{URL\\.hostport\\}: from setting GITMOD_JIRA__URL: the value of the setting gives the host and the port"
+  assert_out "    \\.\\{HOST\\}: from setting GITMOD_JIRA__HOST: the value of the setting gives the host and the port; allows each host under \\{HOST\\}"
+  assert_out "  secrets: +git_jira_tok git_jira_pat_\\{item\\}"
+  assert_out "  images: +docker\\.io/acme/jira:1"
+  assert_out "  code: +runs code on the host"
+  assert_out "MCP module 'jira' waits for your consent: run agentbox setup to allow it"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira\\) left out of this session: it is not allowed yet"
+  assert_eq "$(grep -c "allow module 'jira'" "$T/out")" 1 "the questions"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after a no"
+  [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after a no"
+  [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
+  # A pending version from an earlier start: no screen at the start.
+  TTY_FEED="" tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_no_out "asks for your consent|git clone"
+  assert_out "it is not allowed yet; run agentbox setup"
+  # A module with no code.
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+  git -C "$GIT_REMOTE" rm -q mcp.sh
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  TTY_FEED="" tty_run 'n\n' AB_WARNINGS_ASK=0 --
+  assert_out "  code: +none \\(no mcp\\.sh\\)"
+  assert_no_out "runs code on the host"
+}
+
+# A change in the pending directory between the screen and the yes stops
+# the install: a changed file, an executable bit, a new file. The pending
+# version goes, and the next start fetches it again.
+test_mcp_git_consent_changed_files() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" change
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for change in "echo x >> '$d/pending/jira/module.toml'" "chmod -x '$d/pending/jira/mcp.sh'" \
+                "chmod +x '$d/pending/jira/module.toml'" "touch '$d/pending/jira/new'" \
+                "ln -s mcp.sh '$d/pending/jira/link'"; do
+    CHANGE="$change"
+    consent_feed() {
+      tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+      eval "$CHANGE"
+      printf 'y\n'
+    }
+    TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+    assert_rc 0
+    assert_out "agentbox: warning: the files of module 'jira' changed after you saw them; agentbox does not install them"
+    assert_out "MCP module 'jira' left out of this session: it is not installed; run agentbox setup"
+    [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after the change: $change"
+    [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the pending version stays after: $change"
+    [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
+    assert_eq "$(ls -A "$d/versions" 2>/dev/null)" "" "the version directories after: $change"
+  done
+  # No change: the install goes on.
+  TTY_FEED="" tty_run '\p\p\py\n' AB_WARNINGS_ASK=0 --
+  [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed with no change"$'\n'"$(sed 's/^/      | /' "$T/out")"
+}
+
+# Not tested: mcp_git_pending_load keeps the pending version for a status
+# of mcp_load other than 2 (no Python, no module.toml). After a good fetch,
+# a test cannot make these.
+#
+# With git rules, a literal one-label .domain refuses the module, also with
+# a required setting that has no value, with and without a terminal. No
+# screen shows, and the pending version goes.
+test_mcp_git_consent_wide_domain() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_remote jira
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = [".com"]' '[settings.URL]' 'required = true' 'check = "url"' \
+    '[[servers]]' 'url = "{URL}/mcp"'
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  TTY_FEED="" tty_run 'y\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "agentbox: warning: https://git\\.test/jira: the manifest of module 'jira' fails a check \\(.*'\\.com' allows too many hosts.*\\(wide-egress-domain\\)\\); agentbox does not install module 'jira'"
+  assert_no_out "asks for your consent|allow module"
+  assert_out "it is not installed; run agentbox setup"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" && ! -e "$CFG/mcp.git/jira" ]] || fail "a pending version or a link"
+  ab_run --
+  assert_skipped jira
+  assert_out "\\(wide-egress-domain\\)\\); agentbox does not install module 'jira'$"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending version with no terminal"
+}
+
+# Two source files with one URL and two subdir values install two modules
+# (story 10), each with its own screen and yes.
+test_mcp_git_consent_two_subdirs() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  git_remote tools mcp/a
+  mkdir -p "$GIT_REMOTE/mcp/b"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://b.example/mcp"' > "$GIT_REMOTE/mcp/b/module.toml"
+  remote_commit "$GIT_REMOTE"
+  git_source a 'url = "https://git.test/tools"' 'subdir = "mcp/a"'
+  git_source b 'url = "https://git.test/tools"' 'subdir = "mcp/b"'
+  config "AB_MCP=a b"
+  consent_feed() {
+    tty_wait "allow module 'a'\\? \\[y/N\\]" || return 0
+    printf 'y\n'
+    tty_wait "allow module 'b'\\? \\[y/N\\]" || return 0
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(readlink "$CFG/mcp.git/a")" "../mcp.git.d/versions/a.$(git -C "$GIT_REMOTE" rev-parse HEAD:mcp/a)" "the link of a"
+  assert_eq "$(readlink "$CFG/mcp.git/b")" "../mcp.git.d/versions/b.$(git -C "$GIT_REMOTE" rev-parse HEAD:mcp/b)" "the link of b"
+  assert_file_has "$(cache mcp-claude.json)" '"a": \{ "type": "http", "url": "https://jira\.example/mcp" \}'
+  assert_file_has "$(cache mcp-claude.json)" '"b": \{ "type": "http", "url": "https://b\.example/mcp" \}'
+}
+
+# main_pid <script>: the pid of the first process "bash <script> ...", the
+# main process of a start (its subshells start later). No pgrep: /proc.
+main_pid() {
+  local p cmd start best="" best_start=""
+  for p in /proc/[0-9]*; do
+    cmd="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" || continue
+    [[ "$cmd" == "bash $1 "* ]] || continue
+    start="$(awk '{ print $22 }' "$p/stat" 2>/dev/null)" || continue
+    if [[ -z "$best" ]] || (( start < best_start )); then best="${p#/proc/}" best_start="$start"; fi
+  done
+  printf '%s\n' "$best"
+}
+
+# The answers to the prompt: Enter and the end of the input (Ctrl-D) mean
+# no. Ctrl-C at the prompt also means no, also when "y" comes after it,
+# and it stops the start with status 130. The pending version stays.
+test_mcp_git_consent_answers() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" answer last
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for answer in '\n' '\x04'; do
+    rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+    ANSWER="$answer"
+    consent_feed() {
+      tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+      printf '%b' "$ANSWER"
+    }
+    TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+    assert_rc 0
+    assert_out "MCP module 'jira' waits for your consent"
+    [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after the answer $answer"
+    [[ -f "$d/records/jira.pending" ]] || fail "no pending version after the answer $answer"
+  done
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+  consent_feed() {
+    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    printf '\x03'
+    sleep 0.3
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 130
+  last="$(tr -d '\r' < "$T/out" | grep -v '^ *$' | tail -n1)"
+  [[ "$last" == *"agentbox: stopped" ]] || fail "the last line: $last"
+  assert_no_out "is installed"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after Ctrl-C"
+  [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after Ctrl-C"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after Ctrl-C"
+  flock -n "$d/lock" true || fail "the write lock is held after the stop"
+  # SIGTERM to the main process at the prompt: the prompt ends with no
+  # input, and the start stops with status 143.
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+  consent_feed() {
+    local pid
+    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    pid="$(main_pid "$AB/run.sh")"
+    [[ -n "$pid" ]] && kill -TERM "$pid"
+    sleep 3
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 143
+  last="$(tr -d '\r' < "$T/out" | grep -v '^ *$' | tail -n1)"
+  [[ "$last" == *"agentbox: stopped" ]] || fail "the last line after SIGTERM: $last"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after SIGTERM"
+  [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after SIGTERM"
+  flock -n "$d/lock" true || fail "the write lock is held after SIGTERM"
+  return 0
+}
+
+# The steps of the install after the yes. module_remove stops what the
+# module runs before the link changes. A changed pending record (step 1),
+# a failure of git in the id check, and a directory that find cannot read
+# stop the install, and the pending version stays: only a real change of
+# the files removes it. Not tested: the executable bit comes from the mode,
+# not from "test -x". The two differ only on a noexec mount or for root.
+test_mcp_git_consent_install_steps() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" real change
+  git_remote jira
+  mkdir -p "$GIT_REMOTE/lib"
+  echo x > "$GIT_REMOTE/lib/x.sh"
+  remote_commit "$GIT_REMOTE"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  real="$(command -v git)"
+  printf '%s\n' '#!/bin/sh' "if [ -e '$T/fail-mktree' ]; then" '  case " $* " in' "    *' mktree '*) exit 128 ;;" '  esac' 'fi' \
+    "exec '$real' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  for change in "sed -i 's/^TREE=.*/TREE=$GIT_TREE/' '$d/records/jira.pending'" "touch '$T/fail-mktree'" \
+                "chmod 000 '$d/pending/jira/lib'"; do
+    rm -rf -- "$d/pending/jira" "$d/records/jira.pending" "$T/fail-mktree"
+    CHANGE="$change"
+    consent_feed() {
+      tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+      eval "$CHANGE"
+      printf 'y\n'
+    }
+    TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+    chmod 755 "$d/pending/jira/lib" 2>/dev/null
+    assert_rc 0
+    case "$change" in
+      sed*) assert_out "agentbox: warning: the pending version of module 'jira' changed; look at it again" ;;
+      *) assert_out "agentbox: warning: git cannot read the files of module 'jira' in $d/pending/jira: the pending version waits" ;;
+    esac
+    assert_no_out "changed after you saw them|is installed|find:|fatal:"
+    [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after: $change"
+    [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after: $change"
+  done
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending" "$T/fail-mktree"
+  # A sidecar of the module from git runs: module_remove stops it before
+  # the link changes.
+  printf 'ab-mcp-jira-old docker.io/library/nginx:alpine\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-jira-old agentbox.module=git:jira\n' >> "$STUB_DIR/labels"
+  sed -i "2i case \"\$*\" in 'rm -f -v ab-mcp-jira-old') if [ -e '$CFG/mcp.git/jira' ]; then echo after; else echo before; fi >> '$T/rm-at' ;; esac" "$T/bin/podman"
+  TTY_FEED="" tty_run '\p\p\py\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "is installed"
+  assert_eq "$(head -n1 "$T/rm-at" 2>/dev/null)" before "the removal of the old sidecar"
+}
+
 # Without Python, the start cannot read a source file: it stops. It does
 # not start a shared module of the same name in place of the module from
 # git (G23).
@@ -5430,21 +5781,37 @@ test_uninstall_asks() {
 # <input> waits a second before the rest, as a person would (agent_login
 # reads on what comes right after a token). TTY_PRE is shell code that
 # runs on the terminal before run.sh, for example "stty tostop; ".
+# TTY_FEED is the name of a function that types the input in place of
+# <input>: it can wait for a question with tty_wait, and change files
+# before it answers.
 tty_run() {
   local input="$1"; shift
   local envs=()
   while (( $# )) && [[ "$1" != -- ]]; do envs+=("$1"); shift; done
   [[ "${1:-}" == -- ]] && shift
   : > "$STUB_DIR/calls"
+  : > "$T/out"
   # timeout: a question the input does not answer fails the test, not the run.
   local part
-  { while [[ "$input" == *'\p'* ]]; do
+  { if [[ -n "${TTY_FEED:-}" ]]; then "$TTY_FEED"; fi
+    while [[ "$input" == *'\p'* ]]; do
       part="${input%%\\p*}"; printf '%b' "$part"; sleep 1; input="${input#*\\p}"
     done
     printf '%b' "$input"; } | timeout 60 script -qec "${TTY_PRE:-}$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
       PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 ${envs[@]+"${envs[@]}"} bash "$AB/run.sh" "$REPO" "$@")" /dev/null \
       > "$T/out" 2>&1
   RC=$?
+}
+
+# tty_wait <regex>: waits until the output of tty_run has <regex>, at most
+# 30 seconds. For a TTY_FEED function.
+tty_wait() {
+  local i
+  for i in $(seq 300); do
+    grep -qE -- "$1" "$T/out" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 test_login() {
