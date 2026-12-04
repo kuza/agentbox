@@ -110,7 +110,10 @@ WORK_DIR="/work/$(basename "$REPO")"
 user_paths_check_old
 convert_old_files
 config_first_pass
-# The version of each module from git for this start (lib/mcp-git.sh).
+# The modules from git (lib/mcp-git.sh): first the sync (not at agentbox
+# login), then the version of each module for this start. A failure of the
+# sync gives a warning and does not stop the start.
+mcp_git_sync || true
 mcp_git_links_fix
 mcp_init
 config_second_pass ${MCP_CONFIG_KEYS[@]+"${MCP_CONFIG_KEYS[@]}"} -- ${MCP_QUIET_KEYS[@]+"${MCP_QUIET_KEYS[@]}"}

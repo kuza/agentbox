@@ -86,6 +86,14 @@ setup() {
   ln -s ../sysbin/systemctl "$T/bin/systemd-run"
   printf '%s\n' claude_oauth > "$STUB_DIR/secrets"
   : > "$CFG/config.toml"
+  # No test reaches the network through git: the hosts of the modules from
+  # git in the tests go to a directory that does not exist. git_remote
+  # sends one URL to a fake remote.
+  local u
+  for u in https://git.example ssh://git.example ssh://git@git.example git@git.example: \
+           https://git.test ssh://git.test git@git.test:; do
+    git config --file "$T/home/.gitconfig" --add "url.file://$T/no-remote.insteadOf" "$u"
+  done
   export STUB_DIR
 }
 
@@ -811,6 +819,67 @@ git_pending() {
   printf '%s\n' "URL=https://git.test/$1" "REF=" "SUBDIR=" "COMMIT=$GIT_COMMIT" "TREE=$GIT_TREE" > "$d/records/$1.pending"
 }
 
+# git_remote <name> [subdir]: a fake remote for module <name>: the local
+# repository $T/remotes/<name> with a module in <subdir> (module.toml and
+# an executable mcp.sh that writes $T/ran-<name>). agentbox refuses a local
+# path and file://. Thus the .gitconfig of the scratch HOME sends
+# https://git.test/<name>, ssh://git.test/<name> and git@git.test:<name> to
+# file://<repository> (insteadOf). A file:// URL, not a plain path: with a
+# plain path, git ignores --filter. The repository allows a filter
+# (uploadpack.allowFilter) for the fetch with --filter of a later version.
+# GIT_REMOTE is the repository.
+git_remote() {
+  local u
+  GIT_REMOTE="$T/remotes/$1"
+  mkdir -p "$GIT_REMOTE${2:+/$2}"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"' > "$GIT_REMOTE${2:+/$2}/module.toml"
+  printf '%s\n' "touch '$T/ran-$1'" > "$GIT_REMOTE${2:+/$2}/mcp.sh"
+  chmod +x "$GIT_REMOTE${2:+/$2}/mcp.sh"
+  git -C "$GIT_REMOTE" init -q -b main
+  git -C "$GIT_REMOTE" config uploadpack.allowFilter true
+  remote_commit "$GIT_REMOTE"
+  for u in "https://git.test/$1" "ssh://git.test/$1" "git@git.test:$1"; do
+    git config --file "$T/home/.gitconfig" --add "url.file://$GIT_REMOTE.insteadOf" "$u"
+  done
+}
+
+# remote_commit <repository> [message]: commits each change.
+remote_commit() {
+  git -C "$1" add -A
+  git -C "$1" -c user.name=t -c user.email=t@t commit -q -m "${2:-change}"
+}
+
+# remote_tree <name> <entries...>: the fake remote of module <name>
+# (git_remote) gets a commit with a tree from git mktree, with no check.
+# An entry is "<mode> <type> <id>\t<path>", as git ls-tree prints it. A
+# path "<dir>/<name>" goes into the tree <dir>. %b in an entry is the id of
+# a blob with the text "x", %t the id of a tree with a good module.toml.
+remote_tree() {
+  local r="$T/remotes/$1" blob toml mod e t c dir
+  local -a root=()
+  local -A sub=()
+  blob="$(echo x | git -C "$r" hash-object -w --stdin)"
+  toml="$(printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"' | git -C "$r" hash-object -w --stdin)"
+  mod="$(printf '100644 blob %s\tmodule.toml\n' "$toml" | git -C "$r" mktree)"
+  for e in "${@:2}"; do
+    e="${e//%b/$blob}"
+    e="${e//%t/$mod}"
+    if [[ "${e#*$'\t'}" == */* ]]; then
+      dir="${e#*$'\t'}"; dir="${dir%%/*}"
+      sub[$dir]+="${e%%$'\t'*}"$'\t'"${e#*$'\t'*/}"$'\n'
+    else
+      root+=("$e")
+    fi
+  done
+  for dir in "${!sub[@]}"; do
+    t="$(printf '%s' "${sub[$dir]}" | git -C "$r" mktree --missing)" || { fail "mktree: ${sub[$dir]}"; return 1; }
+    root+=("040000 tree $t"$'\t'"$dir")
+  done
+  t="$(printf '%s\n' "${root[@]}" | git -C "$r" mktree --missing)" || { fail "mktree: ${root[*]}"; return 1; }
+  c="$(git -C "$r" -c user.name=t -c user.email=t@t commit-tree -m bad "$t")"
+  git -C "$r" update-ref refs/heads/main "$c"
+}
+
 # A module from git with a good source and nothing on disk is "not
 # installed": the start leaves it out and says so. The accepted forms of
 # the URL. A bad source: the start leaves the module out with the reason.
@@ -852,6 +921,22 @@ url = "ssh://-u@git.example/x"|'ssh://-u@git\.example/x'
 url = "git@-F:x"|'git@-F:x'
 url = "https://git.example/a b"|'https://git\.example/a b'
 CASES
+  # A password or a token in the URL: the message says why, and does not
+  # show it. An https:// or http:// URL gets no user part: a token can be
+  # the user name.
+  for url in https://me:ghp_secret@git.example/jira.git http://me:ghp_secret@git.example/jira.git \
+             https://ghp_secret@git.example/jira.git HTTP://ghp_secret@git.example/jira.git; do
+    git_source jira "url = \"$url\""
+    ab_run --
+    assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:1: url: the URL has a user name, a password or a token before '@': agentbox does not keep secrets in a source file; remove the part before '@', and use a git credential helper$"
+    assert_no_out "ghp_secret"
+  done
+  for url in me:ghp_secret@git.example:jira.git ssh://me:ghp_secret@git.example/jira.git; do
+    git_source jira "url = \"$url\""
+    ab_run --
+    assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:1: url: the URL has a password or a token \\(user:password@\\): agentbox does not keep secrets in a source file; use a git credential helper or an ssh key$"
+    assert_no_out "ghp_secret"
+  done
   git_source jira 'url = "https://git.example/jira.git"' 'ref = "--upload-pack=x"'
   ab_run --
   assert_out "MCP module 'jira' left out of this session: $src/jira\\.toml:2: ref: '--upload-pack=x' must not start with '-'$"
@@ -894,6 +979,439 @@ CASES
   printf '%s\n' 'url = "https://git.example/jira.git"' 'subdir = "a/../b"' > "$home/mcp-modules.local.d/jira.toml"
   ab_run "AB_HOME=$home" --
   assert_out "MCP module 'jira' left out of this session: $home/mcp-modules\.local\.d/jira\.toml:2: subdir 'a/\.\./b' must not have a '\.\.' part$"
+}
+
+# The start fetches a module that is "not installed" into its pending
+# directory and writes the pending record. Nothing runs from it: the
+# start leaves it out as "not allowed yet". The files come from the git
+# objects, with their executable bit, and with no .git. A second start
+# fetches nothing. The ref as a tag, and the subdir in each form. The
+# user has safe.bareRepository=explicit. The sync removes what a stop
+# left in tmp/, and the session starts with the write lock free.
+test_mcp_git_fetch_pending() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" commit tree
+  git_remote jira mcp/jira
+  echo old > "$GIT_REMOTE/mcp/jira/notes.txt"
+  printf '%s\n' '* filter=evil' > "$GIT_REMOTE/mcp/jira/.gitattributes"
+  remote_commit "$GIT_REMOTE"
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:mcp/jira)"
+  # A filter of the git config would change each file that it reads.
+  git config --file "$T/home/.gitconfig" filter.evil.smudge "sh -c 'touch $T/filter-ran; cat'"
+  git config --file "$T/home/.gitconfig" safe.bareRepository explicit
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "/mcp//jira/"'
+  config "AB_MCP=jira"
+  mkdir -p "$d/tmp/fetch.old/repo"
+  # The session starts: the write lock must be free.
+  sed -i "2i case \"\$*\" in 'run --rm -i'*) flock -n -E 9 '$d/lock' true; echo \"lock \$?\" >> '$T/lock-state' ;; esac" "$T/bin/podman"
+  ab_run --
+  assert_skipped jira
+  assert_eq "$(cat "$T/lock-state")" "lock 0" "the write lock in the session"
+  assert_out "agentbox: MCP module 'jira': git clone https://git\\.test/jira$"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira\\) left out of this session: it is not allowed yet; run agentbox setup to read it and allow it$"
+  assert_eq "$(cd "$d/pending/jira" && find . | LC_ALL=C sort | paste -sd' ' -)" ". ./.gitattributes ./mcp.sh ./module.toml ./notes.txt" "the pending files"
+  [[ -x "$d/pending/jira/mcp.sh" && ! -x "$d/pending/jira/module.toml" ]] || fail "the executable bits"
+  assert_eq "$(cat "$d/pending/jira/notes.txt")" old "a file"
+  assert_eq "$(cat "$d/records/jira.pending")" "URL=https://git.test/jira
+REF=
+SUBDIR=mcp/jira
+COMMIT=$commit
+TREE=$tree" "the pending record"
+  [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
+  [[ ! -e "$T/filter-ran" ]] || fail "a filter of the git config ran"
+  assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "a link"
+  # A second start: the pending version waits, and no fetch runs.
+  echo new > "$GIT_REMOTE/mcp/jira/notes.txt"
+  remote_commit "$GIT_REMOTE"
+  ab_run --
+  assert_skipped jira
+  assert_no_out "git clone"
+  assert_eq "$(cat "$d/pending/jira/notes.txt")" old "the pending version"
+  # A tag, as the ref; the whole repository with "." as the subdir.
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+  git -C "$GIT_REMOTE" tag v1 "$commit"
+  git_source jira 'url = "git@git.test:jira"' 'ref = "v1"' 'subdir = "./mcp/./jira"'
+  ab_run --
+  assert_skipped jira
+  assert_eq "$(cat "$d/pending/jira/notes.txt")" old "the version of the tag"
+  assert_file_has "$d/records/jira.pending" "^COMMIT=$commit$"
+  assert_file_has "$d/records/jira.pending" "^REF=v1$"
+  # A full commit id, as the ref.
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+  git_source jira 'url = "ssh://git.test/jira"' "ref = \"$commit\"" 'subdir = "mcp/jira"'
+  ab_run --
+  assert_skipped jira
+  assert_file_has "$d/records/jira.pending" "^COMMIT=$commit$"
+  # A full commit id that no branch or tag has: a second fetch gets it.
+  local other
+  echo other > "$GIT_REMOTE/mcp/jira/notes.txt"
+  remote_commit "$GIT_REMOTE"
+  other="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git -C "$GIT_REMOTE" update-ref refs/other/x "$other"
+  git -C "$GIT_REMOTE" reset -q --hard HEAD~1
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$other\"" 'subdir = "mcp/jira"'
+  ab_run --
+  assert_skipped jira
+  assert_file_has "$d/records/jira.pending" "^COMMIT=$other$"
+  assert_eq "$(cat "$d/pending/jira/notes.txt")" other "the version of the commit"
+  # A ref that is not there, or that is not a name.
+  for ref in nothere 'main~1' 'a b'; do
+    rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
+    git_source jira 'url = "https://git.test/jira"' "ref = \"$ref\""
+    ab_run --
+    assert_out "agentbox: warning: https://git\\.test/jira has no branch, tag or commit '$ref': module 'jira' stays as it is$"
+    assert_out "it is not installed; run agentbox setup$"
+    [[ ! -e "$d/pending/jira" ]] || fail "a pending directory for the ref '$ref'"
+  done
+  # A module that is not in AB_MCP is fetched too, with no warning.
+  : > "$CFG/config.toml"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "mcp/jira"'
+  ab_run --
+  assert_rc 0
+  assert_no_out "jira.*(left out|stays)"
+  assert_file_has "$d/records/jira.pending" "^COMMIT=$(git -C "$GIT_REMOTE" rev-parse HEAD)$"
+}
+
+# Each refusal of the fetch: SHA-256, the subdir, and the check of the
+# tree. The message comes before agentbox writes a file; no pending
+# version and no temporary directory stay. fsck refuses "..", ".git" and
+# two entries with one name; agentbox refuses the rest itself.
+test_mcp_git_fetch_refused() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" lines want
+  local url="https://git\\.test/jira"
+  git_remote jira
+  config "AB_MCP=jira"
+  git_source jira 'url = "https://git.test/jira"'
+  while IFS='|' read -r lines want; do
+    printf -v lines '%b' "$lines"
+    remote_tree jira "$lines" || continue
+    ab_run --
+    assert_skipped jira
+    assert_out "agentbox: warning: $url: $want"
+    assert_out "it is not installed; run agentbox setup$"
+    [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending version for: $want"
+    assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories for: $want"
+  done <<'CASES'
+100644 blob %b	m/HEAD|the module has the name 'HEAD', which git uses at m/HEAD; agentbox does not install module 'jira'$
+100644 blob %b	m/GitDir|the module has the name 'GitDir', which git uses at m/GitDir; agentbox does not install module 'jira'$
+040000 tree %t	commondir|the module has the name 'commondir', which git uses at commondir; agentbox does not install module 'jira'$
+120000 blob %b	m/link|the module has a symbolic link at m/link; agentbox does not install module 'jira'$
+160000 commit 0123456789abcdef0123456789abcdef01234567	m/sub|the module has a submodule at m/sub; agentbox does not install module 'jira'$
+100664 blob %b	m/odd|the module has an entry with an odd file mode or order in the directory m; agentbox does not install module 'jira'$
+100644 blob %b	\x1b[31m/HEAD|the module has the name 'HEAD', which git uses at \\x1b\[31m/HEAD; agentbox does not install module 'jira'$
+100644 blob %b	m/..|the check of the git objects refused the repository \(error: object [0-9a-f]+: hasDotdot: .*\); agentbox does not install module 'jira'$
+100644 blob %b	m/.git|the check of the git objects refused the repository \(error: object [0-9a-f]+: hasDotgit: .*\); agentbox does not install module 'jira'$
+100644 blob %b	x|the module has no module\.toml at /; agentbox does not install module 'jira'$
+CASES
+  # The subdir: a symbolic link on the path, no directory, no module.toml.
+  remote_tree jira "120000 blob %b	mcp" "040000 tree %t	real"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "mcp/jira"'
+  ab_run --
+  assert_out "agentbox: warning: $url: the module has a symbolic link at mcp; agentbox does not install module 'jira'$"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "real/x"'
+  ab_run --
+  assert_out "agentbox: warning: $url: the repository has no directory real/x \\(commit [0-9a-f]{7}\\): module 'jira' stays as it is$"
+  remote_tree jira "100644 blob %b	real/y"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "real"'
+  ab_run --
+  assert_out "agentbox: warning: $url: the module has no module\\.toml at real; agentbox does not install module 'jira'$"
+  # A SHA-256 repository.
+  rm -rf -- "$GIT_REMOTE"
+  git init -q -b main --object-format=sha256 "$GIT_REMOTE"
+  printf '%s\n' 'format = 1' > "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  git_source jira 'url = "https://git.test/jira"'
+  ab_run --
+  assert_out "agentbox: warning: $url: the repository uses SHA-256 object ids; agentbox supports only SHA-1 repositories \\(module 'jira'\\)$"
+  [[ ! -e "$d/pending/jira" ]] || fail "a pending version of a SHA-256 repository"
+  assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories after SHA-256"
+}
+
+# No network: a warning, and the other modules start. A changed source
+# then fetches.
+test_mcp_git_fetch_no_network() {
+  setup "${FUNCNAME[0]}"
+  git_source jira 'url = "https://git.example/acme/jira.git"'
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "https://tool.example/mcp"'
+  config "AB_MCP=jira tool"
+  ab_run --
+  assert_skipped jira
+  assert_out "agentbox: warning: git cannot clone https://git\\.example/acme/jira\\.git \\(.+\\): module 'jira' stays as it is$"
+  assert_no_out "ssh agent"
+  assert_out "MCP module 'jira' left out of this session: it is not installed; run agentbox setup$"
+  grep -q '"tool"' "$(cache mcp-claude.json)" || fail "tool left out"
+  [[ ! -e "$CFG/mcp.git.d/pending/jira" ]] || fail "a pending directory"
+  assert_eq "$(ls -A "$CFG/mcp.git.d/tmp")" "" "the temporary directories"
+}
+
+# The repository of the user has core.sshCommand and url.*.insteadOf in
+# its .git/config, and the start runs in it. The git calls of agentbox do
+# not use them: the global ssh command of the user runs, and the redirect
+# does not apply. git runs in /: a relative path in the config of the user
+# does not find a directory of the repository.
+test_mcp_git_fetch_outside_repo() {
+  setup "${FUNCNAME[0]}"
+  git_remote evil
+  rm -rf -- "$REPO/.git"
+  git init -q "$REPO"
+  git config --file "$REPO/.git/config" core.sshCommand "touch $T/repo-ssh-ran; false"
+  git config --file "$REPO/.git/config" "url.file://$GIT_REMOTE.insteadOf" ssh://git.ssh.test/jira
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" >> '$T/user-ssh'" 'exit 1' > "$T/bin/user-ssh"
+  chmod +x "$T/bin/user-ssh"
+  git config --file "$T/home/.gitconfig" core.sshCommand "$T/bin/user-ssh"
+  # The attack works on plain git in the repository.
+  (cd "$REPO" && HOME="$T/home" git ls-remote ssh://git.ssh.test/jira >/dev/null 2>&1) || fail "the redirect of the repository does not work on plain git"
+  (cd "$REPO" && HOME="$T/home" git ls-remote ssh://git.ssh.test/other >/dev/null 2>&1)
+  [[ -e "$T/repo-ssh-ran" ]] || fail "the ssh command of the repository does not run on plain git"
+  rm -f -- "$T/repo-ssh-ran" "$T/user-ssh"
+  git_source jira 'url = "ssh://git.ssh.test/jira"'
+  # A good module next to it: GIT_DIR does not move the git calls of
+  # agentbox into the repository of the user.
+  git_remote ok
+  git_source ok 'url = "https://git.test/ok"'
+  # git clone reads a local path relative to the current directory.
+  git clone -q "$T/remotes/evil" "$REPO/evil-rel"
+  git config --file "$T/home/.gitconfig" url.evil-rel.insteadOf https://git.test/rel
+  git_source rel 'url = "https://git.test/rel"'
+  config "AB_MCP=jira"
+  cd "$REPO" || return
+  ab_run "GIT_DIR=$REPO/.git" --
+  assert_file_has "$CFG/mcp.git.d/records/ok.pending" "^COMMIT=$(git -C "$GIT_REMOTE" rev-parse HEAD)$"
+  assert_skipped jira
+  assert_out "agentbox: warning: git cannot clone ssh://git\\.ssh\\.test/jira \\(.+\\): module 'jira' stays as it is$"
+  assert_out "agentbox: warning: agentbox runs git with no terminal: an ssh key with a passphrase must be in an ssh agent \\(ssh-add\\), and a new host must be in ~/\\.ssh/known_hosts \\(ssh to it one time\\)$"
+  [[ ! -e "$T/repo-ssh-ran" ]] || fail "the ssh command of the repository ran"
+  assert_file_has "$T/user-ssh" "git\\.ssh\\.test"
+  [[ ! -e "$CFG/mcp.git.d/pending/jira" ]] || fail "the redirect of the repository applied"
+  assert_out "git cannot clone https://git\\.test/rel"
+  [[ ! -e "$CFG/mcp.git.d/pending/rel" ]] || fail "git ran in the repository of the user"
+}
+
+# A relative AB_HOME, and a start with no standard input: the fetch works.
+# git runs in /, so the paths that it gets are absolute.
+test_mcp_git_fetch_relative_home() {
+  setup "${FUNCNAME[0]}"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  cd "$T" || return
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+      AB_HOME=home/.config/agentbox bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 <&-
+  RC=$?
+  assert_rc 0
+  assert_file_has "$CFG/mcp.git.d/records/jira.pending" "^COMMIT=$(git -C "$GIT_REMOTE" rev-parse HEAD)$"
+  [[ -f "$CFG/mcp.git.d/pending/jira/module.toml" ]] || fail "no pending files"$'\n'"$(sed 's/^/      | /' "$T/out")"
+}
+
+# ssh asks for a passphrase or a new host key on the terminal. git runs
+# with no controlling terminal: ssh cannot open /dev/tty, fails at once,
+# and does not read what the user types.
+test_mcp_git_fetch_no_terminal() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' '#!/bin/sh' "touch '$T/ssh-ran'" \
+    "if IFS= read -r line < /dev/tty; then printf '%s\\n' \"\$line\" > '$T/ssh-read'; fi" 'exit 1' > "$T/bin/tty-ssh"
+  chmod +x "$T/bin/tty-ssh"
+  git config --file "$T/home/.gitconfig" core.sshCommand "$T/bin/tty-ssh"
+  git_source jira 'url = "ssh://git.ssh.test/jira"'
+  config "AB_MCP=jira"
+  local start=$SECONDS
+  tty_run 'hunter2\n' --
+  [[ -e "$T/ssh-ran" ]] || fail "ssh did not run"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  [[ ! -e "$T/ssh-read" ]] || fail "ssh read the terminal: $(cat "$T/ssh-read")"
+  (( SECONDS - start < 30 )) || fail "the start waited $(( SECONDS - start )) seconds"
+  assert_out "git cannot clone ssh://git\\.ssh\\.test/jira"
+  assert_out "an ssh key with a passphrase must be in an ssh agent"
+}
+
+# slow_ssh: the module jira in AB_MCP, from an ssh:// URL, and a fake ssh
+# (core.sshCommand) that waits 30 seconds. It writes its pid to
+# $T/ssh.pid.
+slow_ssh() {
+  printf '%s\n' '#!/bin/sh' "echo \$\$ > '$T/ssh.pid'" 'exec sleep 30' > "$T/bin/slow-ssh"
+  chmod +x "$T/bin/slow-ssh"
+  git config --file "$T/home/.gitconfig" core.sshCommand "$T/bin/slow-ssh"
+  git_source jira 'url = "ssh://git.ssh.test/jira"'
+  config "AB_MCP=jira"
+}
+
+# assert_fetch_stopped <status> <seconds since the start>: a signal
+# stopped the start during the fetch of slow_ssh, with <status>. The last
+# line is "agentbox: stopped", and the start asked nothing. The fake ssh
+# stopped, tmp/ is empty, and the write lock is free: no fetch goes on.
+assert_fetch_stopped() {
+  local pid last
+  pid="$(cat "$T/ssh.pid" 2>/dev/null)"
+  [[ -n "$pid" ]] || fail "ssh did not run"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  # A dead process can stay as a zombie when PID 1 does not reap it.
+  if [[ -n "$pid" && -e "/proc/$pid/stat" && "$(awk '{ print $3 }' "/proc/$pid/stat" 2>/dev/null)" != Z ]]; then
+    kill "$pid"
+    fail "ssh still runs after the signal"
+  fi
+  (( $2 < 20 )) || fail "the start waited $2 seconds"
+  assert_rc "$1"
+  last="$(tr -d '\r' < "$T/out" | grep -v '^ *$' | tail -n1)"
+  [[ "$last" == *"agentbox: stopped" ]] || fail "the last line: $last"
+  assert_no_out "start the session"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after the signal"
+  assert_eq "$(ls -A "$CFG/mcp.git.d/tmp")" "" "the temporary directories"
+  flock -n "$CFG/mcp.git.d/lock" true || fail "a fetch still holds the write lock"
+  [[ ! -e "$CFG/mcp.git.d/records/jira.pending" ]] || fail "a pending version"
+}
+
+# Ctrl-C during a slow clone stops the start at once, with status 130.
+test_mcp_git_fetch_interrupt() {
+  setup "${FUNCNAME[0]}"
+  slow_ssh
+  local start=$SECONDS
+  # Ctrl-C (\x03) on the terminal, 3 seconds after the start.
+  tty_run '\p\p\p\x03' --
+  assert_fetch_stopped 130 $(( SECONDS - start ))
+}
+
+# A slow stop of git: the fake git waits 2 seconds after SIGTERM. The
+# start waits for it and for the cleanup of tmp/, then it exits. Ctrl-C,
+# and SIGTERM to the main process only.
+test_mcp_git_fetch_slow_stop() {
+  setup "${FUNCNAME[0]}"
+  slow_ssh
+  local real start pid i
+  real="$(command -v git)"
+  printf '%s\n' '#!/bin/bash' \
+    'case " $* " in' \
+    "  *' clone '*) echo \$\$ > '$T/ssh.pid'" \
+    "    trap 'sleep 2; echo git-end >> \"$T/order\"; exit 143' TERM" \
+    '    sleep 30 & wait; exit 1 ;;' \
+    'esac' \
+    "exec '$real' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  start=$SECONDS
+  tty_run '\p\p\p\x03' --
+  assert_file_has "$T/order" '^git-end$'
+  assert_fetch_stopped 130 $(( SECONDS - start ))
+  rm -f -- "$T/order" "$T/ssh.pid"
+  start=$SECONDS
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
+  kill -TERM "$pid"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_file_has "$T/order" '^git-end$'
+  assert_fetch_stopped 143 $(( SECONDS - start ))
+}
+
+# With "stty tostop", a write of a background process group to the
+# terminal stops it (SIGTTOU). The fetch writes its messages, and the
+# start goes on.
+test_mcp_git_fetch_tostop() {
+  setup "${FUNCNAME[0]}"
+  git_source jira 'url = "https://git.example/jira.git"'
+  config "AB_MCP=jira"
+  local start=$SECONDS
+  TTY_PRE='stty tostop; ' tty_run '' --
+  (( SECONDS - start < 30 )) || fail "the start waited $(( SECONDS - start )) seconds"
+  assert_out "agentbox: MCP module 'jira': git clone https://git\\.example/jira\\.git"
+  assert_out "git cannot clone https://git\\.example/jira\\.git"
+  assert_out "it is not installed; run agentbox setup"
+  assert_no_out "agentbox: stopped"
+}
+
+# git exits with 129 for its own usage error. That is a failure of the
+# fetch, not a signal: a warning, and the start goes on.
+test_mcp_git_fetch_git_status_129() {
+  setup "${FUNCNAME[0]}"
+  local real
+  real="$(command -v git)"
+  printf '%s\n' '#!/bin/sh' 'case " $* " in' "  *' clone '*) echo 'usage: git clone' >&2; exit 129 ;;" 'esac' \
+    "exec '$real' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  git_source jira 'url = "https://git.example/jira.git"'
+  config "AB_MCP=jira"
+  ab_run --
+  assert_skipped jira
+  assert_out "agentbox: warning: git cannot clone https://git\\.example/jira\\.git \\(usage: git clone\\): module 'jira' stays as it is$"
+  assert_no_out "agentbox: stopped"
+}
+
+# SIGTERM or SIGHUP to the main process of the start only (not to its
+# process group) stops the fetch too, with status 143 or 129.
+test_mcp_git_fetch_term_hup() {
+  setup "${FUNCNAME[0]}"
+  slow_ssh
+  local sig want start pid i
+  for sig in TERM HUP; do
+    if [[ "$sig" == TERM ]]; then want=143; else want=129; fi
+    rm -f -- "$T/ssh.pid"
+    start=$SECONDS
+    : > "$STUB_DIR/calls"
+    env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+      bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+    pid=$!
+    for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
+    kill -"$sig" "$pid"
+    RC=0
+    wait "$pid" || RC=$?
+    assert_fetch_stopped "$want" $(( SECONDS - start ))
+  done
+}
+
+# A process that git leaves (an ssh master connection) does not keep the
+# write lock.
+test_mcp_git_fetch_lock_not_inherited() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' '#!/bin/sh' "sleep 30 < /dev/null > /dev/null 2>&1 &" "echo \$! > '$T/bg.pid'" 'exit 1' > "$T/bin/bg-ssh"
+  chmod +x "$T/bin/bg-ssh"
+  git config --file "$T/home/.gitconfig" core.sshCommand "$T/bin/bg-ssh"
+  git_source jira 'url = "ssh://git.ssh.test/jira"'
+  ab_run --
+  assert_rc 0
+  [[ -s "$T/bg.pid" ]] || fail "ssh did not run"
+  flock -n "$CFG/mcp.git.d/lock" true || fail "a process that git left keeps the write lock"
+  kill "$(cat "$T/bg.pid")" 2>/dev/null
+}
+
+# agentbox login fetches nothing.
+test_mcp_git_fetch_login() {
+  setup "${FUNCNAME[0]}"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  # The login stops without a terminal, after the steps of the start.
+  ab_run AB_LOGIN=1 --
+  assert_out "MCP module 'jira' left out of this session: it is not installed; run agentbox setup$"
+  assert_no_out "git clone"
+  [[ ! -e "$CFG/mcp.git.d" ]] || fail "agentbox login made $CFG/mcp.git.d"
+}
+
+# The write lock covers the sync: while a background shell holds it, a
+# start waits, and then fetches.
+test_mcp_git_fetch_lock() {
+  setup "${FUNCNAME[0]}"
+  local holder start i
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  mkdir -p "$CFG/mcp.git.d"
+  ( exec 9>> "$CFG/mcp.git.d/lock"; flock 9; touch "$T/held"
+    for i in $(seq 300); do [[ -e "$T/release" ]] && break; sleep 0.1; done ) &
+  holder=$!
+  for i in $(seq 50); do [[ -e "$T/held" ]] && break; sleep 0.1; done
+  ab_run -- &
+  start=$!
+  for i in $(seq 100); do grep -q 'agentbox waits for it' "$T/out" 2>/dev/null && break; sleep 0.1; done
+  assert_out "agentbox: another agentbox process holds the lock $CFG/mcp\\.git\\.d/lock: agentbox waits for it$"
+  sleep 0.5
+  kill -0 "$start" 2>/dev/null || fail "the start did not wait"
+  [[ ! -e "$CFG/mcp.git.d/pending/jira" ]] || fail "the start fetched under the lock of another"
+  touch "$T/release"
+  wait "$holder"
+  wait "$start"
+  [[ -f "$CFG/mcp.git.d/records/jira.pending" ]] || fail "no fetch after the wait"$'\n'"$(sed 's/^/      | /' "$T/out")"
 }
 
 # Without Python, the start cannot read a source file: it stops. It does
@@ -4910,7 +5428,8 @@ test_uninstall_asks() {
 # tty_run <input> <env...> -- <run.sh args...>: run.sh with $REPO on a
 # pseudo-terminal, as ab_run does, and <input> typed into it. A "\p" in
 # <input> waits a second before the rest, as a person would (agent_login
-# reads on what comes right after a token).
+# reads on what comes right after a token). TTY_PRE is shell code that
+# runs on the terminal before run.sh, for example "stty tostop; ".
 tty_run() {
   local input="$1"; shift
   local envs=()
@@ -4922,7 +5441,7 @@ tty_run() {
   { while [[ "$input" == *'\p'* ]]; do
       part="${input%%\\p*}"; printf '%b' "$part"; sleep 1; input="${input#*\\p}"
     done
-    printf '%b' "$input"; } | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+    printf '%b' "$input"; } | timeout 60 script -qec "${TTY_PRE:-}$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
       PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 ${envs[@]+"${envs[@]}"} bash "$AB/run.sh" "$REPO" "$@")" /dev/null \
       > "$T/out" 2>&1
   RC=$?

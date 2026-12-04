@@ -4,6 +4,10 @@
 # The clone is new, in a directory of the caller, with hooks off, and git
 # runs outside any repository, so no local git config or hooks apply. A URL
 # or a ref that starts with "-" is refused: git would read it as an option.
+#
+# The modules from git do not use git_source_clone: it changes a URL into a
+# local path when a file of that name exists. lib/mcp-git.sh has its own
+# git calls (mcp_git_cmd).
 
 # Clones <url> into <dir> and checks out <ref>: a branch, a tag or a commit.
 # Without <ref>, the default branch of the remote. Prints the commit.
@@ -30,12 +34,14 @@ git_source_clone() {  # <url> <dir> [ref]
 }
 
 # A SUBDIR of a skill source as one form, for sync-skills.sh and the record
-# comparison in lib/skills.sh: without a trailing "/", and empty for the
-# whole repository ("" or "."). 1 for a value that is not a plain path,
-# that names nothing ("/"), or that has a ".." part. The modules from git
-# (lib/mcp-git.sh) use it too.
+# comparison in lib/skills.sh: with no "/" at the start or at the end, no
+# empty part and no "." part, and empty for the whole repository ("" or
+# "."). Thus "/mcp//jira/" and "mcp/./jira" give "mcp/jira", and the
+# result is the same when it runs on it again. 1 for a value that is not a
+# plain path, that names nothing ("/"), or that has a ".." part. The
+# modules from git (lib/mcp-git.sh) use it too.
 git_source_subdir() {  # <value> [its name, for messages]: prints the normal form
-  local d="$1" label="${2:-SUBDIR}"
+  local d="$1" label="${2:-SUBDIR}" part out="" IFS=/
   [[ -z "$d" ]] && return 0
   if [[ ! "$d" =~ ^[A-Za-z0-9._/-]+$ || "$d" =~ ^/+$ ]]; then
     echo "error: $label '$d' must be a plain path in the repository" >&2
@@ -45,8 +51,9 @@ git_source_subdir() {  # <value> [its name, for messages]: prints the normal for
     echo "error: $label '$d' must not have a '..' part" >&2
     return 1
   fi
-  # All trailing slashes: the result is the same when it runs on it again.
-  while [[ "$d" == */ ]]; do d="${d%/}"; done
-  [[ "$d" == . ]] && return 0
-  printf '%s\n' "$d"
+  # The value has no "*", "?" or "[" (the check above): no glob.
+  for part in $d; do
+    [[ -z "$part" || "$part" == . ]] || out+="${out:+/}$part"
+  done
+  [[ -z "$out" ]] || printf '%s\n' "$out"
 }

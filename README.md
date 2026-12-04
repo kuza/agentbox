@@ -77,7 +77,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
   - Fedora: `python3` is new enough.
   - RHEL 9: `sudo dnf install python3.11`.
   - Ubuntu 22.04: `sudo apt install python3.11` (a release candidate build from `jammy-updates`), or `python3.11` from the deadsnakes PPA.
-- `flock` from util-linux
+- `flock` and `setsid` from util-linux, and `timeout` from coreutils. The modules from git use `setsid` and `timeout` for each git call.
 - For the optional Grafana and Graylog MCP servers: network access from the host to them, and **Graylog 7.0+** for its built-in MCP endpoint (Graylog marks this endpoint as experimental)
 - A Claude subscription or an Anthropic account for `claude setup-token`
 
