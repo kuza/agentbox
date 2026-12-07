@@ -2561,6 +2561,260 @@ LESSSECURE=1
   assert_no_out "git clone|waits for your consent|source file changed"
 }
 
+# git_log_wrap: a git in $T/bin that writes each call into $T/git-calls,
+# then runs the real git.
+git_log_wrap() {
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$*\" >> '$T/git-calls'" \
+    "exec '$(command -v git)' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+}
+
+# The update check of a module from git at the start (spec "Updates"):
+#   - it runs only for an https:// URL with no ref, with AB_CHECK_UPDATES
+#     on, and not at agentbox login;
+#   - it clones with --filter=blob:none, with the checks of the objects;
+#   - the stamp delays the next check (AB_UPDATE_EVERY); AB_UPGRADE=1
+#     ignores the stamp, but not AB_CHECK_UPDATES=0;
+#   - the same tree records the new commit, and asks nothing;
+#   - a new tree gives a pending version with a full clone of that commit,
+#     and with no terminal a warning only;
+#   - a newer version replaces the waiting one, and a failure keeps it.
+# check-updates.sh --if-due does not touch the modules from git.
+test_mcp_git_update_check() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" stamp c1 t1 c2 c3 t3 c4 t4
+  stamp="$(cache modules-git-checked/jira)"
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t1="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  remote_install jira "$c1"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" >> '$T/cu-args'" > "$AB/check-updates.sh"
+  git_log_wrap
+  # AB_CHECK_UPDATES=0 (ab_run): no check.
+  ab_run --
+  assert_rc 0
+  assert_no_out "looks for a new version|git clone"
+  [[ ! -e "$stamp" ]] || fail "a stamp with AB_CHECK_UPDATES=0"
+  # agentbox login: no check.
+  ab_run AB_LOGIN=1 AB_CHECK_UPDATES=1 --
+  assert_no_out "looks for a new version|git clone"
+  [[ ! -e "$stamp" ]] || fail "a stamp after agentbox login"
+  # The check: the same commit, no message, no pending version. The
+  # check-updates.sh of the start keeps its place.
+  : > "$T/git-calls"
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "^agentbox: MCP module 'jira': agentbox looks for a new version at https://git\\.test/jira$"
+  assert_no_out "git clone|has the files of the installed version|waits for your consent"
+  [[ -e "$stamp" ]] || fail "no stamp after the check"
+  [[ ! -e "$d/records/jira.pending" ]] || fail "a pending version after the check of the same commit"
+  assert_eq "$(cat "$T/cu-args" 2>/dev/null)" "--if-due" "the call of check-updates.sh"
+  grep -q -- '-c transfer.fsckObjects=true -c fetch.fsckObjects=true .*clone --bare --quiet --template= --depth=1 --filter=blob:none -- https://git.test/jira ' "$T/git-calls" \
+    || fail "the clone of the check: $(grep clone "$T/git-calls")"
+  # A new commit with the same tree: the stamp delays the check.
+  git -C "$GIT_REMOTE" -c user.name=t -c user.email=t@t commit -q --allow-empty -m same
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_no_out "looks for a new version"
+  # An older stamp, but within AB_UPDATE_EVERY: no check.
+  touch -d '-2 hours' "$stamp"
+  ab_run AB_CHECK_UPDATES=1 AB_UPDATE_EVERY=10800 --
+  assert_no_out "looks for a new version"
+  # AB_UPGRADE=1 ignores the stamp, but not AB_CHECK_UPDATES=0.
+  ab_run AB_UPGRADE=1 --
+  assert_rc 0
+  assert_no_out "looks for a new version"
+  # The stamp is older than the interval: the check. The same tree
+  # records the new commit and asks nothing.
+  ab_run AB_CHECK_UPDATES=1 AB_UPDATE_EVERY=3600 --
+  assert_rc 0
+  assert_out "looks for a new version"
+  assert_out "agentbox: MCP module 'jira': commit ${c2:0:7} has the files of the installed version; agentbox records it and asks nothing"
+  assert_no_out "git clone"
+  git_record_is "$d/records/jira.$t1.install" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t1"
+  git_record_is "$d/records/jira.$t1.consent" "MODULE=jira" "URL=https://git.test/jira" "SUBDIR=" "TREE=$t1" "COMMIT=$c2"
+  # A stamp in the future: the check runs.
+  touch -d '+2 days' "$stamp"
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "looks for a new version"
+  (( $(stat -c %Y "$stamp") <= $(date +%s) )) || fail "the stamp stays in the future"
+  # A new tree, with AB_UPGRADE=1 and a new stamp: a pending version from a
+  # full clone of that commit. With no terminal, a warning only.
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira3.example/mcp"'
+  c3="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t3="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  touch "$stamp"
+  : > "$T/git-calls"
+  ab_run AB_UPGRADE=1 AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': commit ${c3:0:7} is a new version"
+  assert_eq "$(grep -c 'git clone https://git\.test/jira' "$T/out")" 1 "the full clones"
+  assert_eq "$(grep -c -- ' clone --bare' "$T/git-calls")" 2 "the clones"
+  assert_eq "$(grep -c -- ' clone --bare .*--depth=1 --filter=blob:none' "$T/git-calls")" 1 "the clones with no file contents"
+  assert_out "warning: an update of MCP module 'jira' waits for your consent: run agentbox setup to read it and allow it; this session uses the installed version"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c3" "TREE=$t3"
+  assert_file_has "$d/pending/jira/module.toml" 'jira3\.example'
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link with a waiting update"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  # Within the interval: no check, and the update still waits.
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_no_out "looks for a new version|git clone"
+  assert_out "an update of MCP module 'jira' waits for your consent"
+  # A newer version replaces the waiting one.
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira4.example/mcp"'
+  c4="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t4="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  touch -d '-7 hours' "$stamp"
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "commit ${c4:0:7} is a new version"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c4" "TREE=$t4"
+  assert_file_has "$d/pending/jira/module.toml" 'jira4\.example'
+  # No network: a warning, the stamp, and the update still waits.
+  mv "$GIT_REMOTE" "$T/away"
+  touch -d '-7 hours' "$stamp"
+  ab_run AB_CHECK_UPDATES=1 --
+  mv "$T/away" "$GIT_REMOTE"
+  assert_rc 0
+  assert_out "git cannot clone https://git\\.test/jira.*: module 'jira' stays as it is"
+  assert_out "an update of MCP module 'jira' waits for your consent"
+  (( $(date +%s) - $(stat -c %Y "$stamp") < 600 )) || fail "no new stamp after a failed check"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c4" "TREE=$t4"
+  # The remote goes back to the installed tree: the pending version goes.
+  git -C "$GIT_REMOTE" -c user.name=t -c user.email=t@t revert --no-edit HEAD HEAD~1 >/dev/null 2>&1
+  touch -d '-7 hours' "$stamp"
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "has the files of the installed version"
+  assert_no_out "waits for your consent"
+  [[ ! -e "$d/records/jira.pending" && ! -e "$d/pending/jira" ]] || fail "the pending version stays"
+  # A ref, or another URL than https://: no check.
+  sed -i 's/^REF=$/REF=main/' "$d/records/jira.$t1.install"
+  git_source jira 'url = "https://git.test/jira"' 'ref = "main"'
+  touch -d '-7 hours' "$stamp"
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_no_out "looks for a new version|git clone|source file changed"
+  sed -i 's/^REF=main$/REF=/; s|^URL=.*|URL=ssh://git.test/jira|' "$d/records/jira.$t1.install"
+  sed -i 's|^URL=.*|URL=ssh://git.test/jira|' "$d/records/jira.$t1.consent"
+  git_source jira 'url = "ssh://git.test/jira"'
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_no_out "looks for a new version|git clone|source file changed"
+  # check-updates.sh --if-due does not touch the modules from git.
+  cp "$ROOT/check-updates.sh" "$AB/check-updates.sh"
+  git_source jira 'url = "https://git.test/jira"'
+  sed -i 's|^URL=.*|URL=https://git.test/jira|' "$d/records/jira.$t1.install" "$d/records/jira.$t1.consent"
+  rm -f -- "$stamp"
+  printf '%s\n' '#!/bin/sh' 'exit 7' > "$T/bin/curl"
+  chmod +x "$T/bin/curl"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/check-updates.sh" --if-due > "$T/out" 2>&1 < /dev/null
+  assert_no_out "jira"
+  [[ ! -e "$stamp" ]] || fail "check-updates.sh --if-due checked the module"
+}
+
+# The update check runs only for a module with an installed version: a
+# module that is not installed or not allowed yet gets no check and no
+# stamp. A signal during the check stops the start, and leaves no stamp.
+test_mcp_git_update_check_rules() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" stamp real pid i
+  stamp="$(cache modules-git-checked/jira)"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  printf '%s\n' '#!/bin/sh' > "$AB/check-updates.sh"
+  # Not installed: the first fetch, not the check.
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "git clone https://git\\.test/jira"
+  assert_no_out "looks for a new version"
+  # Not allowed yet: no check.
+  ab_run AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "it is not allowed yet"
+  assert_no_out "looks for a new version|git clone|an update of MCP module"
+  [[ ! -e "$stamp" ]] || fail "a stamp for a module that is not installed"
+  # Installed: a signal during the clone of the check.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  remote_install jira "$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  real="$(command -v git)"
+  printf '%s\n' '#!/bin/bash' \
+    'case " $* " in' \
+    "  *' --filter=blob:none '*) touch '$T/in-clone'; sleep 30 & wait; exit 1 ;;" \
+    'esac' \
+    "exec '$real' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=1 \
+    bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -e "$T/in-clone" ]] && break; sleep 0.1; done
+  [[ -e "$T/in-clone" ]] || fail "the check did not start its clone"
+  kill -TERM "$pid"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 143
+  assert_out "agentbox: stopped"
+  [[ ! -e "$stamp" ]] || fail "a stamp after a signal during the check"
+  [[ -z "$(ls -A "$d/tmp" 2>/dev/null)" ]] || fail "tmp/ after the signal: $(ls -A "$d/tmp")"
+}
+
+# An invalid AB_UPDATE_EVERY stops the start before the sync of the
+# modules from git.
+test_mcp_git_update_check_every() {
+  setup "${FUNCNAME[0]}"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  ab_run AB_UPDATE_EVERY='1+1' AB_CHECK_UPDATES=1 --
+  assert_rc 2
+  assert_out "AB_UPDATE_EVERY must be a number of seconds, got '1\\+1'"
+  assert_no_out "git clone|looks for a new version"
+}
+
+# At a terminal, the update check shows the update screen. A no sets the
+# stamp: the next start does not fetch, and shows the screen again.
+test_mcp_git_update_check_screen() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" stamp c1 c2 t2
+  stamp="$(cache modules-git-checked/jira)"
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  printf '%s\n' '#!/bin/sh' > "$AB/check-updates.sh"
+  consent_feed() {
+    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    printf 'n\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_out "commit ${c2:0:7} is a new version"
+  assert_out "agentbox: an update of MCP module 'jira' from git asks for your consent\\."
+  assert_out "^    \\+url = \"https://jira2\\.example/mcp\""
+  assert_out "the update of MCP module 'jira' waits for your consent: run agentbox setup to allow it; the installed version stays in use"
+  [[ -e "$stamp" ]] || fail "no stamp after a no"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t2"
+  # The next start: no fetch, the screen again. A yes installs the update.
+  consent_feed() {
+    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AB_CHECK_UPDATES=1 --
+  assert_rc 0
+  assert_no_out "looks for a new version|git clone"
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after the yes"
+}
+
 # Without Python, the start cannot read a source file: it stops. It does
 # not start a shared module of the same name in place of the module from
 # git (G23).
@@ -2733,7 +2987,7 @@ test_mcp_git_no_consent() {
   [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "agentbox login stopped the sidecar"
   # The start removes the sidecar at once, before the cleanup at its end:
   # also a start that stops after mcp_init removes it.
-  ab_run AB_UPDATE_EVERY=x --
+  ab_run AB_AGENT=x --
   assert_rc 2
   grep -qx 'podman rm -f -v ab-mcp-jira' "$STUB_DIR/calls" || fail "the sidecar of jira kept by a start that stops"
   printf 'ab-mcp-jira docker.io/library/nginx:alpine\n' >> "$STUB_DIR/running"
@@ -2986,7 +3240,7 @@ test_mcp_git_clash_installed() {
   # No valid consent: the container of the module from git goes at once,
   # also in a start that stops after mcp_init.
   rm -f -- "$CFG/mcp.git.d/records/tool.$GIT_TREE.consent"
-  ab_run AB_UPDATE_EVERY=x --
+  ab_run AB_AGENT=x --
   assert_rc 2
   grep -qx 'podman rm -f -v ab-mcp-tool-x' "$STUB_DIR/calls" || fail "the container of the module from git kept by a start that stops"
   printf 'ab-mcp-tool-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
@@ -8418,6 +8672,82 @@ test_updates_pi_extension_behind() {
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_PI_EXTENSIONS_ENABLED=" myext " \
       bash "$AB/check-updates.sh" > "$T/out" 2>&1 < /dev/null
   assert_out "update available: pi extension myext"
+}
+
+# A manual run of check-updates.sh runs the update check of the modules
+# from git, with no wait for their stamps, and with the update screen at a
+# terminal, with the settings of config.toml. Its results do not change
+# its own stamp, and it exits 0.
+# --if-due does not touch the modules from git.
+test_updates_mcp_git_manual() {
+  cu_setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" own="$T/home/.cache/agentbox.updates.checked" stamp c1 c2 t2
+  stamp="$(cache modules-git-checked/jira)"
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git_source jira 'url = "https://git.test/jira"'
+  cu_run --if-due
+  assert_rc 0
+  assert_no_out "jira"
+  [[ ! -e "$stamp" && ! -e "$d/records/jira.pending" ]] || fail "--if-due checked the module"
+  # By hand, with no terminal: the check, and a warning only. The update
+  # that waits does not stop the stamp of check-updates.sh.
+  rm -f -- "$own"
+  cu_run
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': agentbox looks for a new version at https://git\\.test/jira"
+  assert_out "commit ${c2:0:7} is a new version"
+  assert_out "an update of MCP module 'jira' waits for your consent: run agentbox setup"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t2"
+  [[ -e "$stamp" ]] || fail "no stamp of the module"
+  [[ -e "$own" ]] || fail "the update of the module stopped the stamp of check-updates.sh"
+  # A fresh stamp of the module and AB_CHECK_UPDATES=0: a manual run
+  # checks. A failed check: status 0, and the own stamp.
+  rm -f -- "$own"
+  mv "$GIT_REMOTE" "$T/away"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+      bash "$AB/check-updates.sh" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  mv "$T/away" "$GIT_REMOTE"
+  assert_rc 0
+  assert_out "looks for a new version"
+  assert_out "git cannot clone https://git\\.test/jira"
+  [[ -e "$own" ]] || fail "the failed check of the module stopped the stamp of check-updates.sh"
+  # At a terminal: the update screen. A no keeps the update waiting.
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  : > "$T/out"
+  { tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" && printf 'n\n'; sleep 1; } \
+    | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_out "agentbox: an update of MCP module 'jira' from git asks for your consent\\."
+  assert_out "the update of MCP module 'jira' waits for your consent"
+  [[ -f "$d/records/jira.pending" ]] || fail "no pending version after a no"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$(git -C "$GIT_REMOTE" rev-parse "$c1^{tree}")" "the link after a no"
+  # A config.toml that agentbox cannot read: no sync, and status 0.
+  printf '%s\n' 'AB_MCP = [' > "$CFG/config.toml"
+  cu_run
+  assert_rc 0
+  assert_out "cannot read the settings in $CFG/config\\.toml: no check of the MCP modules from git"
+  assert_no_out "looks for a new version"
+  # The settings of config.toml count: a yes installs, and the module is
+  # in AB_MCP already.
+  : > "$CFG/config.toml"
+  config "AB_MCP=jira"
+  : > "$T/out"
+  { tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" && printf 'y\n'; sleep 1; } \
+    | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed"
+  assert_no_out "add it to AB_MCP"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after a yes"
 }
 
 # --- run.sh: skill sources (AB_SKILLS) --------------------------------------

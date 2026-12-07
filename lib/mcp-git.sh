@@ -16,8 +16,9 @@
 # name (mcp_git_link), and if a version has a valid consent
 # (mcp_git_consent_ok). The start calls mcp_git_sync. The sync removes
 # what a stop left (mcp_git_cleanup). It installs again a version whose
-# files are gone. It fetches a module that is not installed, or whose
-# source changed, into its pending directory. At a terminal it shows the
+# files are gone. It fetches a module that is not installed, whose source
+# changed, or that has a new version (the update check, mcp_git_check_due),
+# into its pending directory. At a terminal it shows the
 # consent screen or the update screen (mcp_git_consent). A yes installs
 # the version that the screen showed (mcp_git_install). Then the start
 # holds the use lock (mcp_git_use_hold) until mcp_write_configs ends.
@@ -503,13 +504,23 @@ mcp_git_tree_check() {  # <repo> <tree> <list>
 # the caller removes. With <commit>, it fetches that commit in place of
 # MCP_GIT_REF, and the record keeps MCP_GIT_REF. With "update", the module
 # has an installed version with a valid consent (mcp_git_same_tree).
-mcp_git_fetch_in() {  # <name> <tmp> [commit] [update]
+# "check" is the update check: "update", and first a clone of the head
+# only, with no file contents (--depth=1 --filter=blob:none). It reads
+# only the commit and the tree of the subdir. The same tree changes only
+# the records. Another tree comes with a full clone of that commit,
+# through the tree check.
+mcp_git_fetch_in() {  # <name> <tmp> [commit] [update|check]
   local name="$1" tmp="$2" repo="$2/repo" ref="${3:-$MCP_GIT_REF}" sub="$MCP_GIT_SUBDIR" url err rc=0
   local commit="" tree path="" part entry at why line meta mode id pend rec format
-  local -a parts=()
+  local -a parts=() filter=()
   mcp_shown_into url "$MCP_GIT_URL"
-  echo "agentbox: MCP module '$name': git clone $url" >&2
-  mcp_git_cmd "" clone --bare --quiet --template= -- "$MCP_GIT_URL" "$repo" 2> "$tmp/err" || rc=$?
+  if [[ "${4:-}" == check ]]; then
+    filter=(--depth=1 --filter=blob:none)
+    echo "agentbox: MCP module '$name': agentbox looks for a new version at $url" >&2
+  else
+    echo "agentbox: MCP module '$name': git clone $url" >&2
+  fi
+  mcp_git_cmd "" clone --bare --quiet --template= ${filter[@]+"${filter[@]}"} -- "$MCP_GIT_URL" "$repo" 2> "$tmp/err" || rc=$?
   # A signal stops the fetch, and the caller stops the start.
   ! mcp_git_signal_status "$rc" || exit "$rc"
   if (( rc )); then
@@ -582,6 +593,18 @@ mcp_git_fetch_in() {  # <name> <tmp> [commit] [update]
         return 1 ;;
     esac
   done
+  if [[ "${4:-}" == check ]] && mcp_git_tree_ok "$tree"; then
+    # The tree of a version on disk had the tree check already.
+    if ! mcp_git_same_tree "$name" "$tmp" "$commit" "$tree" update; then
+      ab_warn "cannot write the records of module '$name' in $USER_MCP_GIT_DATA: it stays as it is"
+      return 1
+    fi
+    [[ -z "$MCP_GIT_SAME" ]] || return 0
+    echo "agentbox: MCP module '$name': commit ${commit:0:7} is a new version" >&2
+    rm -rf -- "$repo" "$tmp/err"
+    mcp_git_fetch_in "$name" "$tmp" "$commit" update
+    return
+  fi
   if ! mcp_git_tree_ok "$tree" || ! mcp_git_cmd "$repo" ls-tree -r -t -z "$tree" > "$tmp/list" 2>/dev/null; then
     ab_warn "$url: cannot read the tree of commit ${commit:0:7}: module '$name' stays as it is"
     return 1
@@ -656,7 +679,7 @@ mcp_git_signal_status() {  # <status>
 # Else MCP_GIT_SAME is empty, and nothing changes. The records are written
 # in <tmp> first. Status 1: a record cannot be written.
 mcp_git_same_tree() {  # <name> <tmp> <commit> <tree> [update]
-  local name="$1" tmp="$2" commit="$3" tree="$4" d="$USER_MCP_GIT_DATA" inst
+  local name="$1" tmp="$2" commit="$3" tree="$4" d="$USER_MCP_GIT_DATA" inst quiet=1
   local -A o=()
   MCP_GIT_SAME=""
   inst="$d/records/$name.$tree.install"
@@ -664,13 +687,18 @@ mcp_git_same_tree() {  # <name> <tmp> <commit> <tree> [update]
      && mcp_git_pair_ok "$name" "$tree" && mcp_git_record "$inst" o \
      && [[ "${o[URL]-}" == "$MCP_GIT_URL" && "${o[SUBDIR]-}" == "$MCP_GIT_SUBDIR" ]]; then
     MCP_GIT_SAME=1
+    # No message when nothing changes: the update check finds the
+    # installed commit again, and no pending version waits.
+    [[ "${o[COMMIT]-}" == "$commit" && "${o[REF]-}" == "$MCP_GIT_REF" ]] \
+      && [[ ! -e "$d/records/$name.pending" && ! -e "$d/pending/$name" ]] || quiet=""
     printf '%s=%s\n' URL "$MCP_GIT_URL" REF "$MCP_GIT_REF" SUBDIR "$MCP_GIT_SUBDIR" COMMIT "$commit" TREE "$tree" \
       > "$tmp/install" || return 1
     printf '%s=%s\n' MODULE "$name" URL "$MCP_GIT_URL" SUBDIR "$MCP_GIT_SUBDIR" TREE "$tree" COMMIT "$commit" \
       > "$tmp/consent" || return 1
     mv -f -- "$tmp/install" "$inst" && mv -f -- "$tmp/consent" "$d/records/$name.$tree.consent" \
       && rm -f -- "$d/records/$name.pending" && rm -rf -- "${d:?}/pending/$name" || return 1
-    echo "agentbox: MCP module '$name': commit ${commit:0:7} has the files of the installed version; agentbox records it and asks nothing" >&2
+    [[ -n "$quiet" ]] \
+      || echo "agentbox: MCP module '$name': commit ${commit:0:7} has the files of the installed version; agentbox records it and asks nothing" >&2
   elif mcp_git_has_pending "$name" && [[ ! -L "$d/pending/$name" ]] && mcp_git_record "$d/records/$name.pending" o \
        && [[ "${o[TREE]-}" == "$tree" && "${o[URL]-}" == "$MCP_GIT_URL" && "${o[SUBDIR]-}" == "$MCP_GIT_SUBDIR" ]]; then
     MCP_GIT_SAME=1
@@ -688,10 +716,11 @@ mcp_git_same_tree() {  # <name> <tmp> <commit> <tree> [update]
 # temporary directory in mcp.git.d/tmp/, which a trap removes at the end,
 # also after a failure or a signal. Its path is absolute: git runs in /.
 # With "update", the same tree as the installed version changes only the
-# records (mcp_git_same_tree). Status 1: a failure, with a warning (no
-# network, a refused tree, SHA-256). Status 129, 130 or 143: a signal
-# stopped the fetch (mcp_git_signal_status).
-mcp_git_fetch() {  # <name> [commit] [update]
+# records (mcp_git_same_tree). "check" is the update check
+# (mcp_git_fetch_in). Status 1: a failure, with a warning (no network, a
+# refused tree, SHA-256). Status 129, 130 or 143: a signal stopped the
+# fetch (mcp_git_signal_status).
+mcp_git_fetch() {  # <name> [commit] [update|check]
   local tmp
   if ! { mkdir -p -- "$USER_MCP_GIT_DATA/tmp" "$USER_MCP_GIT_DATA/pending" "$USER_MCP_GIT_DATA/records" \
          && tmp="$(mktemp -d "$USER_MCP_GIT_DATA/tmp/fetch.XXXXXX")" && tmp="$(realpath -- "$tmp")"; } 2>/dev/null; then
@@ -1524,6 +1553,37 @@ mcp_git_update_waits() {  # <name>
   ab_warn "an update of MCP module '$1' waits for your consent: run agentbox setup to read it and allow it; this session uses the installed version"
 }
 
+# The stamp of the update check of module <name>: its time is the time of
+# the last check.
+mcp_git_stamp() {  # <name>
+  printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules-git-checked/$1"
+}
+
+# 0 if the update check of module <name> runs now (spec "Updates"), after
+# mcp_git_state and mcp_git_source_check. The check is only for a module
+# with an installed version (the states "installed" and "update waits"),
+# with an https:// URL and no ref. With <now> (a manual run of
+# check-updates.sh), it runs each time. Else AB_CHECK_UPDATES=0 stops it.
+# AB_UPGRADE=1 runs it with no test of the stamp. Else it runs when the
+# stamp is older than AB_UPDATE_EVERY seconds (default 6 hours), when its
+# time is in the future, or when there is no stamp.
+mcp_git_check_due() {  # <name> [now]
+  local stamp every="${AB_UPDATE_EVERY:-21600}" t now
+  [[ "$MCP_GIT_STATE" == installed || "$MCP_GIT_STATE" == "update waits" ]] \
+    && [[ "$MCP_GIT_URL" == https://* && -z "$MCP_GIT_REF" ]] || return 1
+  [[ -z "${2:-}" ]] || return 0
+  [[ "${AB_CHECK_UPDATES:-1}" != 0 ]] || return 1
+  [[ "${AB_UPGRADE:-}" != 1 ]] || return 0
+  # A number only: bash would run a command in another value.
+  [[ "$every" =~ ^[0-9]+$ ]] || every=21600
+  stamp="$(mcp_git_stamp "$1")"
+  t="$(stat -c %Y -- "$stamp" 2>/dev/null)" || return 0
+  [[ "$t" =~ ^[0-9]+$ ]] || return 0
+  now="$(date +%s)"
+  # A stamp in the future (a clock that was wrong, a backup) is due too.
+  (( t > now || now - t >= 10#$every ))
+}
+
 # --- The sync ----------------------------------------------------------------
 
 # The sync of the modules from git at a start (spec "The start"). run.sh
@@ -1541,6 +1601,11 @@ mcp_git_update_waits() {  # <name>
 #   - a changed source (url, ref, subdir) gives a pending version, and the
 #     installed version stays in use (mcp_git_source_check). The same tree
 #     as the installed version changes only the records (mcp_git_same_tree).
+#   - the update check, when it is due (mcp_git_check_due): a new version
+#     of the default branch gives a pending version, and the update
+#     screen. Its stamp gets the time of the check.
+#     With "now" (a manual run of check-updates.sh), the check runs for
+#     each module with an https:// URL and no ref.
 # At a terminal, the consent screen follows for a pending version that this
 # sync fetched, and for one that waits from an earlier start
 # (mcp_git_consent). For a module with an installed version, it is the
@@ -1563,8 +1628,8 @@ mcp_git_update_waits() {  # <name>
 # standard input is /dev/null (a read would stop it with SIGTTIN). Its
 # own traps make it wait for the subshell of mcp_git_fetch, which removes
 # the temporary directory.
-mcp_git_sync() {
-  local f name rc job="" again commit mode
+mcp_git_sync() {  # [now]
+  local f name rc job="" again commit mode now="${1:-}"
   local -a names=()
   local -A r=()
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
@@ -1610,6 +1675,9 @@ mcp_git_sync() {
       # stricter rules).
       ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$MCP_GIT_PEND_TREE" "$MCP_GIT_PEND_COMMIT" || true
       continue
+    elif mcp_git_check_due "$name" "$now"; then
+      # The update check: a new version of the default branch.
+      mode=check
     elif [[ "$MCP_GIT_STATE" == "not allowed yet" ]]; then
       # A pending version from an earlier start (a no, no terminal, or a
       # busy use lock after a yes): the screen again, at a terminal.
@@ -1651,7 +1719,21 @@ mcp_git_sync() {
     done
     job=""
     ! mcp_git_signal_status "$rc" || MCP_GIT_SIGNAL="${MCP_GIT_SIGNAL:-$rc}"
-    (( rc == 0 )) && [[ -z "$MCP_GIT_SIGNAL" ]] || continue
+    [[ -z "$MCP_GIT_SIGNAL" ]] || continue
+    if [[ "$mode" == check ]]; then
+      # The stamp, also after a failure: with no network, the next starts
+      # do not wait for git again. This is also true when the check found
+      # a new tree and the full clone of it failed. Then the new version
+      # comes with the next check, after AB_UPDATE_EVERY.
+      f="$(mcp_git_stamp "$name")"
+      { mkdir -p -- "${f%/*}" && touch -- "$f"; } 2>/dev/null || true
+      # After a failure, an update of an earlier start still waits.
+      if (( rc )) && [[ "$MCP_GIT_STATE" == "update waits" ]]; then
+        mcp_git_update_waits "$name"
+        continue
+      fi
+    fi
+    (( rc == 0 )) || continue
     if [[ -n "$again" ]]; then
       # The consent of the records covers the tree, not the commit.
       mcp_git_record "$USER_MCP_GIT_DATA/records/$name.pending" r || true
@@ -1663,7 +1745,7 @@ mcp_git_sync() {
     fi
     # The same tree as the installed version: no pending version.
     mcp_git_has_pending "$name" || continue
-    if [[ "$mode" == update ]]; then
+    if [[ "$mode" == update || "$mode" == check ]]; then
       mcp_git_update_waits "$name"
       continue
     fi

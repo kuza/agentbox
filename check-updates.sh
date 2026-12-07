@@ -27,6 +27,14 @@
 #   pi extensions  the same, for the records sync-pi-extension.sh keeps in
 #            <AB_HOME>/pi-extensions.sources/<name>; an update is installed
 #            only on a yes at a terminal.
+#   MCP modules from git  only when run by hand. The script runs the
+#            whole sync of the start (lib/mcp-git.sh, mcp_git_sync), with
+#            the settings of config.toml. Thus it can also fetch a module
+#            that is not installed, and show its consent screen. The
+#            update check runs for each module with an https:// URL and
+#            no ref, with no wait for the stamps. At a terminal, the
+#            update screen shows. --if-due does not touch the modules
+#            from git: the start checks them itself.
 #
 # The skills directory is writable from a session that has the agentbox
 # directory mounted, so the records are parsed as data, never sourced, and
@@ -53,6 +61,13 @@ source "$SCRIPT_DIR/lib/release.sh"
 source "$SCRIPT_DIR/lib/config.sh"   # IMAGE, IMG_SQUID, ab_warn
 # shellcheck source=lib/toml.sh
 source "$SCRIPT_DIR/lib/toml.sh"
+# The modules from git (lib/mcp-git.sh) and what it needs: the consent
+# screen reads manifests, and an install stops the old sidecars.
+# config_first_pass needs lib/convert.sh.
+for lib in convert sidecars egress mcp mcp-git git-source; do
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/lib/$lib.sh"
+done
 # Run by run.sh: the warnings go to its list too, for warnings_review.
 # Not "could not check": offline it would come, and ask, at every start.
 AB_WARNINGS_FILE="${AB_WARNINGS_TO:-}"
@@ -302,6 +317,25 @@ for f in ${pi_records[@]+"${pi_records[@]}"}; do
     env AB_PI_EXTENSIONS_PIN="" AB_PI_EXTENSIONS_SOURCE="$(source_value "$f" SOURCE)" \
         "$SCRIPT_DIR/sync-pi-extension.sh" "$name"
 done
+
+# --- modules from git ---------------------------------------------------------
+
+# A manual run does the sync of the start (lib/mcp-git.sh, mcp_git_sync).
+# The update check runs with no wait for the stamps of the modules. With
+# --if-due, the script does not do the sync: the start does it itself.
+# The result does not change the stamp of this script.
+if [[ "${1:-}" != --if-due ]]; then
+  # The settings of agentbox from config.toml, as run.sh reads them (for
+  # example AB_MCP). config_first_pass stops the script on a bad file.
+  # Thus it runs in a subshell first, so that the script still exits 0.
+  # Without the settings, the sync does not run.
+  if ( config_first_pass ) > /dev/null 2>&1; then
+    config_first_pass
+    mcp_git_sync now || true
+  else
+    ab_warn "cannot read the settings in $CONFIG_FILE: no check of the MCP modules from git"
+  fi
+fi
 
 (( pending )) && say "to update, run $SCRIPT_DIR/check-updates.sh in a terminal"
 if (( ! outstanding )); then

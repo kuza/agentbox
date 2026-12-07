@@ -38,7 +38,8 @@
 #   AB_UPGRADE=1      upgrade everything: pull sidecar images, rebuild the base
 #                     image from scratch, update Claude Code, recreate sidecars
 #   AB_CHECK_UPDATES=0  skip the check for newer sidecar images and vendored
-#                     skills before the session (check-updates.sh)
+#                     skills before the session (check-updates.sh), and for
+#                     new versions of the MCP modules from git
 #   AB_SERVICES       your dev containers the session may reach by name,
 #                     e.g. "redis rabbitmq" (README, Local services)
 #   AB_FORWARD        services outside the box the session may reach by name,
@@ -111,6 +112,14 @@ WORK_DIR="/work/$(basename "$REPO")"
 user_paths_check_old
 convert_old_files
 config_first_pass
+UPDATE_EVERY="${AB_UPDATE_EVERY:-$((6 * 3600))}"
+# A number of seconds; anything else would be evaluated as an arithmetic
+# expression, which can run commands. Before the sync of the modules from
+# git: its update check uses AB_UPDATE_EVERY too.
+if [[ ! "$UPDATE_EVERY" =~ ^[0-9]+$ ]]; then
+  echo "error: AB_UPDATE_EVERY must be a number of seconds, got '$UPDATE_EVERY'" >&2
+  exit 2
+fi
 # The modules from git (lib/mcp-git.sh): first the sync (not at agentbox
 # login), then the version of each module for this start. A failure of the
 # sync gives a warning and does not stop the start. The use lock keeps the
@@ -121,13 +130,6 @@ mcp_git_use_hold
 mcp_git_links_fix
 mcp_init
 config_second_pass ${MCP_CONFIG_KEYS[@]+"${MCP_CONFIG_KEYS[@]}"} -- ${MCP_QUIET_KEYS[@]+"${MCP_QUIET_KEYS[@]}"}
-UPDATE_EVERY="${AB_UPDATE_EVERY:-$((6 * 3600))}"
-# A number of seconds; anything else would be evaluated as an arithmetic
-# expression, which can run commands.
-if [[ ! "$UPDATE_EVERY" =~ ^[0-9]+$ ]]; then
-  echo "error: AB_UPDATE_EVERY must be a number of seconds, got '$UPDATE_EVERY'" >&2
-  exit 2
-fi
 # Image build settings from config.toml; unset ones keep the Containerfile's
 # defaults (an empty AB_GO_VERSION or AB_GOLANGCI_LINT_VERSION means latest).
 BUILD_ARGS=(--build-arg "GRAPHIFY_EXTRAS=${AB_GRAPHIFY_EXTRAS:-}")
