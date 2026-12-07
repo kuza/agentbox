@@ -2213,6 +2213,354 @@ test_mcp_git_use_lock_until_configs() {
   [[ ! -e "$d/versions/jira.$GIT_TREE" ]] || fail "version X stays after the starts"
 }
 
+# --- A changed source and the update screen (ticket 12) ---
+
+# git_record_is <file> <lines...>: the record <file> has exactly <lines>.
+git_record_is() {
+  local want
+  printf -v want '%s\n' "${@:2}"
+  assert_eq "$(cat "$1" 2>/dev/null)" "${want%$'\n'}" "the record ${1##*/}"
+}
+
+# A change of url, ref or subdir in the source file gives a pending
+# version, also with AB_CHECK_UPDATES=0. The installed version stays in
+# use, and a start with no terminal warns that the update waits. A pending
+# version that matches the source stays, with no new clone. The same tree:
+#   - a ref with the tree of the installed version changes COMMIT and REF
+#     in both records, and asks nothing; the pending version goes;
+#   - a new commit with the tree of the waiting pending version changes
+#     only the pending record, and the pending directory stays.
+# A newer version replaces a waiting pending version. A changed URL with
+# the same tree needs a consent. A source that names the installed version
+# again removes the pending version.
+test_mcp_git_source_change() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c1 t1 c2 t2 c3 c4 t4 c5 c6 t6 ino
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t1="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git -C "$GIT_REMOTE" -c user.name=t -c user.email=t@t commit -q --allow-empty -m same
+  c3="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira4.example/mcp"'
+  c4="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t4="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git -C "$GIT_REMOTE" branch -q same "$c1"
+  git -C "$GIT_REMOTE" checkout -q same
+  git -C "$GIT_REMOTE" -c user.name=t -c user.email=t@t commit -q --allow-empty -m same
+  c5="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git -C "$GIT_REMOTE" checkout -q main
+  config "AB_MCP=jira"
+  remote_install jira "$c1"
+  git_source jira 'url = "https://git.test/jira"'
+  # No change of the source, and no update check: nothing to fetch.
+  ab_run --
+  assert_rc 0
+  assert_no_out "git clone|source file changed|update"
+  # A new ref: a pending version of that commit. The installed version
+  # stays in use.
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  ab_run --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': its source file changed; agentbox fetches the version that it names"
+  assert_eq "$(grep -c 'git clone' "$T/out")" 1 "the clones"
+  assert_out "warning: an update of MCP module 'jira' waits for your consent: run agentbox setup to read it and allow it; this session uses the installed version"
+  assert_no_out "left out of this session|asks for your consent"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=$c2" "SUBDIR=" "COMMIT=$c2" "TREE=$t2"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link with a waiting update"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  [[ -e "$T/ran-jira" ]] || fail "the code of the installed version did not run"
+  # The pending version matches the source: no new clone.
+  ab_run --
+  assert_rc 0
+  assert_no_out "git clone|source file changed"
+  assert_out "an update of MCP module 'jira' waits for your consent"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  # A new commit with the tree of the waiting pending version: only the
+  # pending record changes.
+  ino="$(stat -c %i "$d/pending/jira")"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c3\""
+  ab_run --
+  assert_rc 0
+  assert_out "git clone"
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=$c3" "SUBDIR=" "COMMIT=$c3" "TREE=$t2"
+  assert_eq "$(stat -c %i "$d/pending/jira")" "$ino" "the pending directory after the same tree"
+  # Another URL with the tree of the waiting pending version: a new
+  # pending version, not only a new record.
+  git_source jira 'url = "ssh://git.test/jira"' "ref = \"$c3\""
+  ab_run --
+  assert_rc 0
+  assert_out "git clone"
+  git_record_is "$d/records/jira.pending" "URL=ssh://git.test/jira" "REF=$c3" "SUBDIR=" "COMMIT=$c3" "TREE=$t2"
+  [[ "$(stat -c %i "$d/pending/jira")" != "$ino" ]] || fail "the pending directory stays after a URL change"
+  # A newer version replaces the waiting pending version.
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c4\""
+  ab_run --
+  assert_rc 0
+  git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=$c4" "SUBDIR=" "COMMIT=$c4" "TREE=$t4"
+  assert_file_has "$d/pending/jira/module.toml" 'jira4\.example'
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link after a newer version"
+  # A ref with the tree of the installed version: COMMIT and REF in both
+  # records, no question, and the pending version goes.
+  git_source jira 'url = "https://git.test/jira"' 'ref = "same"'
+  ab_run --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': commit ${c5:0:7} has the files of the installed version; agentbox records it and asks nothing"
+  assert_no_out "waits for your consent|asks for your consent"
+  git_record_is "$d/records/jira.$t1.install" "URL=https://git.test/jira" "REF=same" "SUBDIR=" "COMMIT=$c5" "TREE=$t1"
+  git_record_is "$d/records/jira.$t1.consent" "MODULE=jira" "URL=https://git.test/jira" "SUBDIR=" "TREE=$t1" "COMMIT=$c5"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the pending version stays after the same tree"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link after the same tree"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  ab_run --
+  assert_rc 0
+  assert_no_out "git clone|waits for your consent"
+  # The source names the installed version again: the pending version of
+  # the older source goes, with no clone.
+  git_source jira 'url = "https://git.test/jira"'
+  ab_run --
+  assert_out "its source file changed"
+  [[ -f "$d/records/jira.pending" ]] || fail "no pending version of the default branch"
+  git_source jira 'url = "https://git.test/jira"' 'ref = "same"'
+  ab_run --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': its source file names the installed version again; its pending version goes"
+  assert_no_out "git clone|waits for your consent"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the pending version of the older source stays"
+  # Another URL with the same tree: a pending version that needs a
+  # consent.
+  git_source jira 'url = "ssh://git.test/jira"' 'ref = "same"'
+  ab_run --
+  assert_rc 0
+  assert_out "its source file changed"
+  assert_no_out "has the files of the installed version"
+  assert_out "an update of MCP module 'jira' waits for your consent"
+  git_record_is "$d/records/jira.pending" "URL=ssh://git.test/jira" "REF=same" "SUBDIR=" "COMMIT=$c5" "TREE=$t1"
+  # A pending version of the state "not allowed yet" from an older source:
+  # the start fetches the version of the source.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  ab_run --
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c4\""
+  ab_run --
+  assert_rc 0
+  assert_out "its source file changed"
+  assert_out "it is not allowed yet"
+  assert_eq "$(source_value "$d/records/jira.pending" TREE)" "$t4" "the tree of the new pending version"
+  # A waiting update with a tree that you allowed before (an install that
+  # a busy use lock stopped): no question.
+  rm -rf -- "$CFG/mcp.git" "$d"
+  remote_install jira "$c1"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  ab_run --
+  remote_records jira "$c2" "$t2"
+  sed -i "s/^REF=.*/REF=$c2/" "$d/records/jira.$t2.install"
+  use_hold
+  ab_run --
+  use_free
+  assert_rc 0
+  assert_out "MCP module 'jira': you allowed the tree of its pending version before; agentbox installs it"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after the allowed tree"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira2\.example/mcp'
+  # An update with a manifest that fails a check, with no terminal: the
+  # pending version goes, and no update waits. This is true for an update
+  # that this start fetched and for one from an earlier start.
+  git -C "$GIT_REMOTE" checkout -q -b wide "$c4"
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = [".com"]' '[[servers]]' 'url = "https://jira.example/mcp"'
+  c6="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t6="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git -C "$GIT_REMOTE" checkout -q main
+  git_source jira 'url = "https://git.test/jira"' 'ref = "wide"'
+  ab_run --
+  assert_rc 0
+  assert_out "git clone"
+  assert_out "the manifest of module 'jira' fails a check .*\\(wide-egress-domain\\)"
+  assert_no_out "an update of MCP module 'jira' waits"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the refused update stays"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after a refused update"
+  mkdir -p "$d/pending/jira"
+  git -C "$GIT_REMOTE" archive "$c6" | tar -x -C "$d/pending/jira"
+  printf '%s\n' "URL=https://git.test/jira" "REF=wide" "SUBDIR=" "COMMIT=$c6" "TREE=$t6" > "$d/records/jira.pending"
+  ab_run --
+  assert_rc 0
+  assert_no_out "git clone|an update of MCP module 'jira' waits"
+  assert_out "the manifest of module 'jira' fails a check"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the refused update of an earlier start stays"
+}
+
+# A signal while the start reads the manifest of the installed version for
+# the update screen stops the start before the screen. The update waits.
+test_mcp_git_update_signal() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c1 c2 real
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  real="$(command -v "$TEST_PYTHON")"
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *versions/jira*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
+    "exec '$real' \"\$@\"" > "$T/bin/python3"
+  chmod +x "$T/bin/python3"
+  touch "$T/pause"
+  consent_feed() {
+    local pid i
+    for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+    pid="$(main_pid "$AB/run.sh")"
+    [[ -n "$pid" ]] && kill -TERM "$pid"
+    sleep 0.5
+    touch "$T/go"
+    sleep 3
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 143
+  [[ -e "$T/paused" ]] || fail "the start did not read the installed manifest"
+  assert_out "agentbox: stopped"
+  assert_no_out "asks for your consent|allow the update"
+  [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after the signal"
+}
+
+# The update screen at a terminal shows these:
+#   - the full change of module.toml, with each control character in its
+#     visible form (a tab and a carriage return pass the TOML reader);
+#   - the two origins;
+#   - the servers, egress hosts, secrets and images that the update adds
+#     or removes;
+#   - the pending directory and the command to read the change.
+# A no keeps the installed version in use, and the update waits. A long
+# change goes through the pager, with no -R and no LESS of the user. A
+# signal while the pager runs stops the start. A yes installs the update.
+test_mcp_git_update_screen() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c1 t1 c2 t2 v p i long
+  printf -v long '%0450d' 0
+  git_remote jira
+  # The installed version has no code; the update adds mcp.sh.
+  mv "$GIT_REMOTE/mcp.sh" "$T/mcp.sh"
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = ["old.example"]' '[secrets.old]' \
+    '[[servers]]' 'url = "https://jira.example/mcp"'
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t1="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  mv "$T/mcp.sh" "$GIT_REMOTE/mcp.sh"
+  printf '%s\r\n' 'format = 1' > "$GIT_REMOTE/module.toml"
+  printf '%s\n' $'# a note\twith a tab' "# long ${long}END" 'egress = [".atlassian.example"]' '[secrets.tok]' \
+    '[images]' 'app = "docker.io/acme/jira:1"' '[[servers]]' 'url = "https://jira2.example/mcp"' \
+    '[[servers]]' 'name = "long"' "url = \"https://long.example/${long}\"" >> "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  remote_install jira "$c1"
+  v="$GIT_VDIR"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  secrets git_jira_old git_jira_tok
+  consent_feed() {
+    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    printf 'n\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "agentbox: an update of MCP module 'jira' from git asks for your consent\\."
+  assert_out "  the full change of module\\.toml:"
+  assert_out "^    --- installed/module\\.toml"
+  assert_out "^    \\+\\+\\+ update/module\\.toml"
+  assert_out "^    \\+format = 1\\\\x0d"
+  assert_out "^    \\+# a note\\\\x09with a tab"
+  # Each line of the change is whole; a summary item is cut at 300.
+  assert_out "^    \\+# long ${long}END"
+  assert_out "^    \\+ server jira-long: https://long\\.example/0+\\.\\.\\.[[:cntrl:]]?$"
+  assert_out "^    -egress = \\[\"old\\.example\"\\]"
+  grep -q $'\t' "$T/out" && fail "a raw tab on the terminal"
+  assert_out "  installed: +https://git\\.test/jira, commit ${c1:0:7}"
+  assert_out "  update: +https://git\\.test/jira, commit ${c2:0:7}"
+  assert_out "  what the update adds \\(\\+\\) and removes \\(-\\):"
+  assert_out "^    \\+ server jira: https://jira2\\.example/mcp"
+  assert_out "^    - server jira: https://jira\\.example/mcp"
+  assert_out "^    \\+ egress host \\.atlassian\\.example: allows each host under atlassian\\.example"
+  assert_out "^    - egress host old\\.example"
+  assert_out "^    \\+ secret git_jira_tok"
+  assert_out "^    - secret git_jira_old"
+  assert_out "^    \\+ image docker\\.io/acme/jira:1"
+  assert_out "  code: +runs code on the host \\(mcp\\.sh\\), with your rights \\(new\\)[[:cntrl:]]?$"
+  assert_out "  files: +$d/pending/jira"
+  assert_out "  read the change of the files first: diff -ru $v $d/pending/jira \\| cat -v"
+  assert_out "loses the servers of module 'jira'"
+  assert_out "agentbox: the update of MCP module 'jira' waits for your consent: run agentbox setup to allow it; the installed version stays in use"
+  assert_no_out "allow module 'jira'|left out of this session"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t1" "the link after a no"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  [[ -f "$d/records/jira.pending" ]] || fail "no pending version after a no"
+  # The same change at the next start: the screen again, with no clone.
+  # A long change goes through the pager (a stub of less here).
+  printf '%s\n' '#!/bin/sh' "{ env | grep '^LESS' | LC_ALL=C sort; echo \"\$*\"; } > '$T/less-args'" \
+    "while [ -e '$T/less-wait' ]; do sleep 0.1; done" 'exec cat' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  # The screen fits on 60 rows of 300 columns: no pager.
+  TTY_PRE="stty rows 60 cols 300; " TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "asks for your consent"
+  [[ ! -e "$T/less-args" ]] || fail "the pager ran for a screen that fits"
+  # On 60 rows of 40 columns, the long lines wrap: the pager. Each LESS*
+  # variable of the user goes.
+  TTY_PRE="stty rows 60 cols 40; " TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 LESS=-R LESSOPEN='|cat %s' \
+    LESSCLOSE=x LESSSECURE=0 LESSSECURE_ALLOW=lesskey LESSKEY_CONTENT='#env' LESSANSIENDCHARS=m --
+  assert_rc 0
+  assert_no_out "git clone"
+  assert_out "^    \\+# a note\\\\x09with a tab"
+  assert_out "^  read the change of the files first: diff -ru"
+  assert_eq "$(cat "$T/less-args" 2>/dev/null)" "LESSHISTFILE=-
+LESSKEY=/dev/null
+LESSKEYIN=/dev/null
+LESSKEYIN_SYSTEM=/dev/null
+LESSKEY_SYSTEM=/dev/null
+LESSSECURE=1
+-K -X -Psagentbox -- press q to end this screen, then answer the question" "the pager"
+  # A signal while the pager runs stops the start. The update waits.
+  touch "$T/less-wait"
+  consent_feed() {
+    local pid
+    for i in $(seq 100); do [[ -e "$T/less-args" ]] && break; sleep 0.1; done
+    pid="$(main_pid "$AB/run.sh")"
+    [[ -n "$pid" ]] && kill -TERM "$pid"
+    sleep 3
+  }
+  rm -f -- "$T/less-args"
+  TTY_PRE="stty rows 20 cols 80; " TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  rm -f -- "$T/less-wait"
+  assert_rc 143
+  assert_out "agentbox: stopped"
+  assert_no_out "is installed"
+  [[ -f "$d/records/jira.pending" ]] || fail "no pending version after SIGTERM"
+  for p in /proc/[0-9]*; do
+    [[ "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" == *"$T/bin/less"* ]] && fail "the pager runs after the stop"
+  done
+  # A yes installs the update.
+  rm -f -- "$T/bin/less"
+  consent_feed() {
+    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    printf 'y\n'
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after the yes"
+  git_record_is "$d/records/jira.$t2.install" "URL=https://git.test/jira" "REF=$c2" "SUBDIR=" "COMMIT=$c2" "TREE=$t2"
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the pending version stays after the yes"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira2\.example/mcp'
+  # The next start: the update is the installed version.
+  ab_run --
+  assert_rc 0
+  assert_no_out "git clone|waits for your consent|source file changed"
+}
+
 # Without Python, the start cannot read a source file: it stops. It does
 # not start a shared module of the same name in place of the module from
 # git (G23).

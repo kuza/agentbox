@@ -16,11 +16,11 @@
 # name (mcp_git_link), and if a version has a valid consent
 # (mcp_git_consent_ok). The start calls mcp_git_sync. The sync removes
 # what a stop left (mcp_git_cleanup). It installs again a version whose
-# files are gone. It fetches a module that is not installed into its
-# pending directory. At a terminal it shows the consent screen
-# (mcp_git_consent). A yes installs the version that the screen showed
-# (mcp_git_install). Then the start holds the use lock (mcp_git_use_hold)
-# until mcp_write_configs ends.
+# files are gone. It fetches a module that is not installed, or whose
+# source changed, into its pending directory. At a terminal it shows the
+# consent screen or the update screen (mcp_git_consent). A yes installs
+# the version that the screen showed (mcp_git_install). Then the start
+# holds the use lock (mcp_git_use_hold) until mcp_write_configs ends.
 #
 # The data on disk, in AB_HOME (USER_MCP_GIT_DIR, USER_MCP_GIT_DATA):
 #
@@ -501,8 +501,9 @@ mcp_git_tree_check() {  # <repo> <tree> <list>
 # Fetches module <name> into its pending directory, and writes the
 # pending record (mcp_git_fetch). It works in the directory <tmp>, which
 # the caller removes. With <commit>, it fetches that commit in place of
-# MCP_GIT_REF, and the record keeps MCP_GIT_REF.
-mcp_git_fetch_in() {  # <name> <tmp> [commit]
+# MCP_GIT_REF, and the record keeps MCP_GIT_REF. With "update", the module
+# has an installed version with a valid consent (mcp_git_same_tree).
+mcp_git_fetch_in() {  # <name> <tmp> [commit] [update]
   local name="$1" tmp="$2" repo="$2/repo" ref="${3:-$MCP_GIT_REF}" sub="$MCP_GIT_SUBDIR" url err rc=0
   local commit="" tree path="" part entry at why line meta mode id pend rec format
   local -a parts=()
@@ -601,6 +602,11 @@ mcp_git_fetch_in() {  # <name> <tmp> [commit]
     ab_warn "$url: the module has no module.toml at ${sub:-/}; agentbox does not install module '$name'"
     return 1
   fi
+  if ! mcp_git_same_tree "$name" "$tmp" "$commit" "$tree" "${4:-}"; then
+    ab_warn "cannot write the records of module '$name' in $USER_MCP_GIT_DATA: it stays as it is"
+    return 1
+  fi
+  [[ -z "$MCP_GIT_SAME" ]] || return 0
   # The files from the git objects, with no filter. No .git.
   if ! mkdir -- "$tmp/files"; then
     ab_warn "cannot write in $tmp: module '$name' stays as it is"
@@ -635,6 +641,45 @@ mcp_git_signal_status() {  # <status>
   (( $1 == 129 || $1 == 130 || $1 == 143 ))
 }
 
+# The same tree (spec "The same tree"): the fetch of module <name> gave
+# <commit> with the tree <tree>. The source is in MCP_GIT_URL, MCP_GIT_REF
+# and MCP_GIT_SUBDIR. A version can have that tree and the same URL and
+# SUBDIR, with a consent or as a pending version. Then the files are on
+# disk already, and
+# MCP_GIT_SAME is 1, and only the records change:
+#   - With "update": the tree of the installed version. The new COMMIT and
+#     REF go into its install record, and the new COMMIT into its consent
+#     record. agentbox asks nothing. A pending version goes: the source
+#     names the installed version.
+#   - The tree of the waiting pending version: the new COMMIT and REF go
+#     into the pending record. The pending directory stays.
+# Else MCP_GIT_SAME is empty, and nothing changes. The records are written
+# in <tmp> first. Status 1: a record cannot be written.
+mcp_git_same_tree() {  # <name> <tmp> <commit> <tree> [update]
+  local name="$1" tmp="$2" commit="$3" tree="$4" d="$USER_MCP_GIT_DATA" inst
+  local -A o=()
+  MCP_GIT_SAME=""
+  inst="$d/records/$name.$tree.install"
+  if [[ -n "${5:-}" ]] && mcp_git_link_tree "$name" && [[ "$MCP_GIT_LINK_TREE" == "$tree" ]] \
+     && mcp_git_pair_ok "$name" "$tree" && mcp_git_record "$inst" o \
+     && [[ "${o[URL]-}" == "$MCP_GIT_URL" && "${o[SUBDIR]-}" == "$MCP_GIT_SUBDIR" ]]; then
+    MCP_GIT_SAME=1
+    printf '%s=%s\n' URL "$MCP_GIT_URL" REF "$MCP_GIT_REF" SUBDIR "$MCP_GIT_SUBDIR" COMMIT "$commit" TREE "$tree" \
+      > "$tmp/install" || return 1
+    printf '%s=%s\n' MODULE "$name" URL "$MCP_GIT_URL" SUBDIR "$MCP_GIT_SUBDIR" TREE "$tree" COMMIT "$commit" \
+      > "$tmp/consent" || return 1
+    mv -f -- "$tmp/install" "$inst" && mv -f -- "$tmp/consent" "$d/records/$name.$tree.consent" \
+      && rm -f -- "$d/records/$name.pending" && rm -rf -- "${d:?}/pending/$name" || return 1
+    echo "agentbox: MCP module '$name': commit ${commit:0:7} has the files of the installed version; agentbox records it and asks nothing" >&2
+  elif mcp_git_has_pending "$name" && [[ ! -L "$d/pending/$name" ]] && mcp_git_record "$d/records/$name.pending" o \
+       && [[ "${o[TREE]-}" == "$tree" && "${o[URL]-}" == "$MCP_GIT_URL" && "${o[SUBDIR]-}" == "$MCP_GIT_SUBDIR" ]]; then
+    MCP_GIT_SAME=1
+    printf '%s=%s\n' URL "$MCP_GIT_URL" REF "$MCP_GIT_REF" SUBDIR "$MCP_GIT_SUBDIR" COMMIT "$commit" TREE "$tree" \
+      > "$tmp/record" && mv -f -- "$tmp/record" "$d/records/$name.pending" || return 1
+  fi
+  return 0
+}
+
 # Fetches module <name> from its source into its pending directory
 # mcp.git.d/pending/<name>/, and writes the pending record. The source is
 # in MCP_GIT_URL, MCP_GIT_REF and MCP_GIT_SUBDIR (mcp_git_state). With
@@ -642,10 +687,11 @@ mcp_git_signal_status() {  # <status>
 # runs from the files. The caller holds the write lock. The work is in a
 # temporary directory in mcp.git.d/tmp/, which a trap removes at the end,
 # also after a failure or a signal. Its path is absolute: git runs in /.
-# Status 1: a failure, with a warning (no network, a refused tree,
-# SHA-256). Status 129, 130 or 143: a signal stopped the fetch
-# (mcp_git_signal_status).
-mcp_git_fetch() {  # <name> [commit]
+# With "update", the same tree as the installed version changes only the
+# records (mcp_git_same_tree). Status 1: a failure, with a warning (no
+# network, a refused tree, SHA-256). Status 129, 130 or 143: a signal
+# stopped the fetch (mcp_git_signal_status).
+mcp_git_fetch() {  # <name> [commit] [update]
   local tmp
   if ! { mkdir -p -- "$USER_MCP_GIT_DATA/tmp" "$USER_MCP_GIT_DATA/pending" "$USER_MCP_GIT_DATA/records" \
          && tmp="$(mktemp -d "$USER_MCP_GIT_DATA/tmp/fetch.XXXXXX")" && tmp="$(realpath -- "$tmp")"; } 2>/dev/null; then
@@ -657,7 +703,7 @@ mcp_git_fetch() {  # <name> [commit]
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    mcp_git_fetch_in "$1" "$tmp" "${2:-}"
+    mcp_git_fetch_in "$1" "$tmp" "${2:-}" "${3:-}"
   )
 }
 
@@ -707,6 +753,191 @@ mcp_git_shown_list() {  # <max> <text>...
   t="${list[*]:-none}"
 }
 
+# The egress host <i> of the declared view, with its warnings, as the
+# screens show it, into the variable t of the caller. The variable n of the
+# caller gets the warnings only, or nothing.
+mcp_git_egress_line() {  # <i>
+  local h w u
+  local -a marks=()
+  mcp_shown_into h "${MCP_DECL_EGRESS[$1]}" 200 || h+="..."
+  if [[ -n "${MCP_DECL_EGRESS_FROM[$1]}" ]]; then
+    marks+=("from setting ${MCP_DECL_EGRESS_FROM[$1]// /, }: the value of the setting gives the host and the port")
+  fi
+  for w in ${MCP_DECL_EGRESS_WARN[$1]}; do
+    case "$w" in
+      domain) u="${h#.}"; marks+=("allows each host under ${u%%:*}") ;;
+      ip) marks+=("an IP address") ;;
+      port) marks+=("port ${h##*:}, not 443") ;;
+    esac
+  done
+  t="$h"
+  n=""
+  if (( ${#marks[@]} )); then
+    printf -v u '%s; ' "${marks[@]}"
+    n="${u%; }"
+    t+=": $n"
+  fi
+}
+
+# The declared view (mcp_load --declared) as items for the summary of the
+# update screen, into the array <items>. The items are "server <name>:
+# <url>", "egress host <host>", "secret <name>" and "image <name>". The
+# text is raw: the screen makes it visible. <notes> gets the warnings of
+# each egress host (mcp_git_egress_line), by the item.
+mcp_git_view_items() {  # <items> <notes>
+  local -n _mvi_out="$1" _mvi_notes="$2"
+  local i x t n
+  _mvi_out=()
+  _mvi_notes=()
+  for i in "${!MCP_DECL_SERVER_NAME[@]}"; do
+    x="server ${MCP_DECL_SERVER_NAME[i]}: ${MCP_DECL_SERVER_URL[i]}"
+    [[ -z "${MCP_DECL_SERVER_FOR_EACH[i]}" ]] || x+=" (one server for each item of ${MCP_DECL_SERVER_FOR_EACH[i]})"
+    [[ -z "${MCP_DECL_SERVER_CALLER[i]}" ]] || x+=" (with a caller token)"
+    _mvi_out+=("$x")
+  done
+  for i in "${!MCP_DECL_EGRESS[@]}"; do
+    x="egress host ${MCP_DECL_EGRESS[i]}"
+    _mvi_out+=("$x")
+    mcp_git_egress_line "$i"
+    _mvi_notes[$x]="$n"
+  done
+  for x in ${MCP_DECL_SECRETS[@]+"${MCP_DECL_SECRETS[@]}"} ${MCP_OWN_SECRETS[@]+"${MCP_OWN_SECRETS[@]}"}; do
+    _mvi_out+=("secret $x")
+  done
+  for x in ${MCP_IMAGES[@]+"${MCP_IMAGES[@]}"}; do
+    _mvi_out+=("image $x")
+  done
+}
+
+# The origin of a record (the associative array <record>) as the screens
+# show it, into the variable t of the caller. The origin has the URL, the
+# short commit and the directory.
+mcp_git_record_origin() {  # <record>
+  local -n _mro_r="$1"
+  local sub commit="${_mro_r[COMMIT]-}"
+  mcp_shown_into t "${_mro_r[URL]-}" 200 || t+="..."
+  mcp_shown_into sub "${_mro_r[SUBDIR]-}" 200 || sub+="..."
+  [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] || t+=", commit ${commit:0:7}"
+  t+="${sub:+, directory $sub}"
+}
+
+# Prints <line>... to stderr. The lines are in their visible form
+# already. If they need more rows of the terminal than it has, a pager
+# shows them. A long line needs more than one row: the terminal wraps it.
+# The pager is less with these options:
+#   - -X: the text stays on the terminal after the pager ends.
+#   - -K: Ctrl-C ends the pager. The trap of the sync also gets Ctrl-C, so
+#     the start stops (status 130).
+#   - -P: the prompt of less says how to end it (q).
+# The pager gets no -R. Each LESS* variable of the environment goes, and
+# the code sets only LESSSECURE, the lesskey files (/dev/null) and
+# LESSHISTFILE. LESSSECURE stops the commands of less that run a program.
+# The pager runs in the background, and the start waits for it. Thus a
+# signal (MCP_GIT_SIGNAL) ends it at once.
+mcp_git_pager() {  # <line>...
+  local rows="" cols="" pid x need=2
+  read -r rows cols < <(stty size 2>/dev/null) || rows=""
+  if [[ "$rows" =~ ^[1-9][0-9]*$ && "$cols" =~ ^[1-9][0-9]*$ ]]; then
+    for x in "$@"; do
+      (( need += ${#x} > cols ? (${#x} + cols - 1) / cols : 1 ))
+    done
+  fi
+  if [[ ! "$rows" =~ ^[1-9][0-9]*$ ]] || (( need <= rows )) || ! command -v less >/dev/null; then
+    (( ! $# )) || printf '%s\n' "$@" >&2
+    return 0
+  fi
+  (
+    for x in $(compgen -A export -X '!LESS*'); do unset "$x"; done
+    export LESSSECURE=1 LESSKEY=/dev/null LESSKEY_SYSTEM=/dev/null LESSKEYIN=/dev/null \
+           LESSKEYIN_SYSTEM=/dev/null LESSHISTFILE=-
+    exec less -K -X '-Psagentbox -- press q to end this screen, then answer the question'
+  ) < <(printf '%s\n' "$@") >&2 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    wait "$pid" 2>/dev/null || true
+    [[ -z "${MCP_GIT_SIGNAL:-}" ]] || kill -TERM "$pid" 2>/dev/null || true
+  done
+}
+
+# Prints the update screen of module <name> to stderr (design 7). These
+# are the arguments:
+#   - <old>: the directory of the installed version;
+#   - <installed>: its install record;
+#   - <record>: the record of the pending version;
+#   - <old items>: the declared view of the installed version
+#     (mcp_git_view_items).
+# The view of the pending version comes from mcp_git_pending_load. The
+# screen shows:
+#   - the full change of module.toml (diff -u), with no colors, each line
+#     whole and in its visible form;
+#   - the two origins;
+#   - the summary: the servers, egress hosts, secrets and images that the
+#     update adds (+) or removes (-);
+#   - the code, the pending directory and a command to read the change of
+#     the files;
+#   - the warning that a session that runs loses the servers of the module.
+# If the screen needs more rows than the terminal has, a pager shows it
+# (mcp_git_pager).
+mcp_git_update_screen() {  # <name> <old> <installed> <record> <old items>
+  local name="$1" old="$2" t x rc=0 out pend a b code
+  local -n _mus_i="$3" _mus_r="$4" _mus_old="$5"
+  local -a new=() scr=() changes=()
+  local -A notes=() seen=()
+  pend="$USER_MCP_GIT_DATA/pending/$name"
+  mcp_git_view_items new notes
+  scr+=("agentbox: an update of MCP module '$name' from git asks for your consent.")
+  out="$(LC_ALL=C diff -u --label installed/module.toml --label update/module.toml \
+           -- "$old/module.toml" "$pend/module.toml" 2>/dev/null)" || rc=$?
+  if (( rc == 0 )); then
+    scr+=("  module.toml:  no change")
+  elif (( rc == 1 )); then
+    scr+=("  the full change of module.toml:")
+    while IFS= read -r x; do
+      mcp_shown_into t "$x"
+      scr+=("    $t")
+    done <<<"$out"
+  else
+    scr+=("  module.toml:  diff cannot compare the two files")
+  fi
+  mcp_git_record_origin _mus_i
+  scr+=("  installed:    $t")
+  mcp_git_record_origin _mus_r
+  scr+=("  update:       $t")
+  for x in ${_mus_old[@]+"${_mus_old[@]}"}; do seen[$x]=old; done
+  for x in ${new[@]+"${new[@]}"}; do
+    if [[ -n "${seen[$x]+x}" ]]; then
+      seen[$x]=both
+    else
+      mcp_shown_into t "$x" 300 || t+="..."
+      changes+=("    + $t${notes[$x]:+: ${notes[$x]}}")
+    fi
+  done
+  for x in ${_mus_old[@]+"${_mus_old[@]}"}; do
+    [[ "${seen[$x]}" == old ]] || continue
+    mcp_shown_into t "$x" 300 || t+="..."
+    changes+=("    - $t")
+  done
+  if (( ${#changes[@]} )); then
+    scr+=("  what the update adds (+) and removes (-):" "${changes[@]}")
+  else
+    scr+=("  what the update adds and removes: no server, egress host, secret or image")
+  fi
+  if [[ -n "$MCP_HAS_CODE" ]]; then
+    code="runs code on the host (mcp.sh), with your rights"
+    [[ -f "$old/mcp.sh" ]] || code+=" (new)"
+    scr+=("  code:         $code")
+  else
+    scr+=("  code:         none (no mcp.sh)")
+  fi
+  printf -v a '%q' "$old"
+  printf -v b '%q' "$pend"
+  scr+=("  files:        $b"
+        "  read the change of the files first: diff -ru $a $b | cat -v"
+        "agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module '$name' until you start that session again.")
+  echo >&2
+  mcp_git_pager "${scr[@]}"
+}
+
 # Prints the consent screen of module <name> to stderr: the origin text, the
 # servers, the egress hosts with their warnings, the secrets, the images,
 # and for a module with code, "runs code on the host" and a command to read
@@ -718,8 +949,7 @@ mcp_git_shown_list() {  # <max> <text>...
 # settings come from the manifest unit, which checked them.
 mcp_git_consent_screen() {  # <name> <record>
   local -n _mcs_r="$2"
-  local name="$1" dir t u h w i line sub commit
-  local -a notes=()
+  local name="$1" dir t u n i line sub commit
   dir="$USER_MCP_GIT_DATA/pending/$name"
   mcp_shown_into t "${_mcs_r[URL]-}" 200 || t+="..."
   commit="${_mcs_r[COMMIT]-}"
@@ -747,24 +977,8 @@ mcp_git_consent_screen() {  # <name> <record>
       echo "  egress hosts: none"
     fi
     for i in "${!MCP_DECL_EGRESS[@]}"; do
-      mcp_shown_into h "${MCP_DECL_EGRESS[i]}" 200 || h+="..."
-      notes=()
-      if [[ -n "${MCP_DECL_EGRESS_FROM[i]}" ]]; then
-        notes+=("from setting ${MCP_DECL_EGRESS_FROM[i]// /, }: the value of the setting gives the host and the port")
-      fi
-      for w in ${MCP_DECL_EGRESS_WARN[i]}; do
-        case "$w" in
-          domain) t="${h#.}"; notes+=("allows each host under ${t%%:*}") ;;
-          ip) notes+=("an IP address") ;;
-          port) notes+=("port ${h##*:}, not 443") ;;
-        esac
-      done
-      line="    $h"
-      if (( ${#notes[@]} )); then
-        printf -v t '%s; ' "${notes[@]}"
-        line+=": ${t%; }"
-      fi
-      echo "$line"
+      mcp_git_egress_line "$i"
+      echo "    $t"
     done
     mcp_git_shown_list 100 ${MCP_DECL_SECRETS[@]+"${MCP_DECL_SECRETS[@]}"}
     echo "  secrets:      $t"
@@ -830,20 +1044,49 @@ mcp_git_consent() {  # <name>
   return "$rc"
 }
 
-# The work of mcp_git_consent, under the screen lock.
+# The declared view of the installed version of module <name> (the link
+# in mcp.git/) as items (mcp_git_view_items). Status 1: mcp_load fails.
+mcp_git_installed_items() {  # <name> <items> <notes>
+  local -a MCP_DIRS=("$USER_MCP_GIT_DIR")
+  mcp_load "$1" --declared >/dev/null 2>&1 || return 1
+  mcp_git_view_items "$2" "$3"
+}
+
+# The work of mcp_git_consent, under the screen lock. A module with an
+# installed version with a valid consent is in the state "update waits".
+# It gets the update screen (mcp_git_update_screen) and the prompt "allow
+# the update of module '<name>'? [y/N]". Else the consent screen.
 mcp_git_consent_ask() {  # <name>
-  local name="$1" reply="" part rc tree commit
-  local -a prompt=()
-  local -A r=()
+  local name="$1" reply="" part rc tree commit old="" why
+  local -a prompt=() items=()
+  local -A r=() inst=() notes=()
   mcp_git_record "$USER_MCP_GIT_DATA/records/$name.pending" r || return 1
   tree="${r[TREE]-}"
   commit="${r[COMMIT]-}"
   mcp_git_tree_ok "$tree" && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # The link on disk, not the links of this start (mcp_git_links_fix).
+  if mcp_git_link_tree "$name" && [[ -n "$MCP_GIT_LINK_TREE" ]] \
+     && [[ -d "$USER_MCP_GIT_DATA/versions/$name.$MCP_GIT_LINK_TREE" && ! -L "$USER_MCP_GIT_DATA/versions/$name.$MCP_GIT_LINK_TREE" ]] \
+     && mcp_git_pair_ok "$name" "$MCP_GIT_LINK_TREE" \
+     && mcp_git_record "$USER_MCP_GIT_DATA/records/$name.$MCP_GIT_LINK_TREE.install" inst; then
+    old="$USER_MCP_GIT_DATA/versions/$name.$MCP_GIT_LINK_TREE"
+    # The declared view of the installed version, for the summary. If it
+    # fails (a later agentbox can have stricter rules), the summary
+    # shows each item of the update as added.
+    mcp_git_installed_items "$name" items notes || why="agentbox cannot read the manifest of the installed version"
+    [[ -z "${MCP_GIT_SIGNAL:-}" ]] || return 1
+  fi
   mcp_git_pending_load "$name" || return 1
   mcp_git_unlock
-  mcp_git_consent_screen "$name" r
+  if [[ -n "$old" ]]; then
+    mcp_git_update_screen "$name" "$old" inst r items
+    [[ -z "${why:-}" ]] || echo "agentbox: $why: the summary shows each item of the update as added" >&2
+    prompt=(-p "agentbox: allow the update of module '$name'? [y/N] ")
+  else
+    mcp_git_consent_screen "$name" r
+    prompt=(-p "agentbox: allow module '$name'? [y/N] ")
+  fi
   mcp_git_flush_input
-  prompt=(-p "agentbox: allow module '$name'? [y/N] ")
   while [[ -z "${MCP_GIT_SIGNAL:-}" ]]; do
     part=""
     rc=0
@@ -858,7 +1101,10 @@ mcp_git_consent_ask() {  # <name>
     echo >&2
     return 1
   fi
-  if [[ "$reply" != [yY]* ]]; then
+  if [[ "$reply" != [yY]* && -n "$old" ]]; then
+    echo "agentbox: the update of MCP module '$name' waits for your consent: run agentbox setup to allow it; the installed version stays in use" >&2
+    return 1
+  elif [[ "$reply" != [yY]* ]]; then
     echo "agentbox: MCP module '$name' waits for your consent: run agentbox setup to allow it" >&2
     return 1
   fi
@@ -1219,6 +1465,65 @@ mcp_git_pending_allowed() {  # <name>
   MCP_GIT_PEND_COMMIT="${p[COMMIT]}"
 }
 
+# 0 if the record <file> names the source of the module: its URL, REF and
+# SUBDIR are MCP_GIT_URL, MCP_GIT_REF and MCP_GIT_SUBDIR (mcp_git_state).
+mcp_git_record_is_source() {  # <file>
+  local -A r=()
+  mcp_git_record "$1" r || return 1
+  [[ "${r[URL]-}" == "$MCP_GIT_URL" && "${r[REF]-}" == "$MCP_GIT_REF" && "${r[SUBDIR]-}" == "$MCP_GIT_SUBDIR" ]]
+}
+
+# The check of the source of module <name> in the sync (spec "The start"),
+# after mcp_git_state. MCP_GIT_FETCH gets:
+#   update  the installed version (a valid consent) differs from the source,
+#           and no pending version of the source waits: fetch one. The
+#           installed version stays in use until the yes.
+#   new     the pending version of the state "not allowed yet" comes from
+#           an older source: fetch again. The new version replaces it.
+#   (empty) no fetch for the source.
+# A pending version that matches the source stays, with no new clone. A
+# pending version of an older source goes, when the source names the
+# installed version again. Then the status is 1, and the module is
+# "installed".
+mcp_git_source_check() {  # <name>
+  local name="$1" rec="$USER_MCP_GIT_DATA/records/$1.pending"
+  MCP_GIT_FETCH=""
+  case "$MCP_GIT_STATE" in
+    installed|"update waits")
+      if ! mcp_git_record_is_source "$USER_MCP_GIT_DATA/records/$name.${MCP_GIT_LINK_DIR##*/"$name".}.install"; then
+        if [[ "$MCP_GIT_STATE" == installed ]] || ! mcp_git_record_is_source "$rec"; then
+          MCP_GIT_FETCH=update
+          echo "agentbox: MCP module '$name': its source file changed; agentbox fetches the version that it names" >&2
+        fi
+      elif [[ "$MCP_GIT_STATE" == "update waits" ]] && ! mcp_git_record_is_source "$rec"; then
+        echo "agentbox: MCP module '$name': its source file names the installed version again; its pending version goes" >&2
+        rm -f -- "$rec"
+        rm -rf -- "${USER_MCP_GIT_DATA:?}/pending/$name"
+        return 1
+      fi ;;
+    "not allowed yet")
+      if ! mcp_git_record_is_source "$rec"; then
+        MCP_GIT_FETCH=new
+        echo "agentbox: MCP module '$name': its source file changed; agentbox fetches the version that it names" >&2
+      fi ;;
+  esac
+  return 0
+}
+
+# The state "update waits" of module <name> in the sync. At a terminal: the
+# update screen (mcp_git_consent). Else the manifest check runs first
+# (mcp_git_pending_load): a refused manifest removes the pending version.
+# Then a warning: the installed version stays in use, and the update waits
+# for agentbox setup.
+mcp_git_update_waits() {  # <name>
+  if [[ -t 0 && -t 2 ]]; then
+    mcp_git_consent "$1" || true
+    return 0
+  fi
+  mcp_git_pending_load "$1" || return 0
+  ab_warn "an update of MCP module '$1' waits for your consent: run agentbox setup to read it and allow it; this session uses the installed version"
+}
+
 # --- The sync ----------------------------------------------------------------
 
 # The sync of the modules from git at a start (spec "The start"). run.sh
@@ -1232,10 +1537,14 @@ mcp_git_pending_allowed() {  # <name>
 #   - the install again from the recorded commit (mcp_git_again_tree), with
 #     no question when the tree and the ids of the files agree;
 #   - a module in the state "not installed" goes into its pending directory
-#     (mcp_git_fetch).
+#     (mcp_git_fetch);
+#   - a changed source (url, ref, subdir) gives a pending version, and the
+#     installed version stays in use (mcp_git_source_check). The same tree
+#     as the installed version changes only the records (mcp_git_same_tree).
 # At a terminal, the consent screen follows for a pending version that this
 # sync fetched, and for one that waits from an earlier start
-# (mcp_git_consent). A yes installs it. The write lock
+# (mcp_git_consent). For a module with an installed version, it is the
+# update screen. A yes installs it. The write lock
 # is free during the screen and the prompt. With no terminal, the pending
 # version waits for agentbox setup. A manifest that fails a check removes
 # the pending version (mcp_git_pending_load). The sync does nothing at
@@ -1255,7 +1564,7 @@ mcp_git_pending_allowed() {  # <name>
 # own traps make it wait for the subshell of mcp_git_fetch, which removes
 # the temporary directory.
 mcp_git_sync() {
-  local f name rc job="" again commit
+  local f name rc job="" again commit mode
   local -a names=()
   local -A r=()
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
@@ -1286,7 +1595,14 @@ mcp_git_sync() {
     mcp_git_state "$name" || continue
     again=""
     commit=""
-    if [[ "$MCP_GIT_STATE" == "not allowed yet" || "$MCP_GIT_STATE" == "no consent" ]] \
+    mode=""
+    # A changed source (url, ref, subdir) gives a pending version, also
+    # with AB_CHECK_UPDATES=0. A pending version of an older source goes.
+    if ! mcp_git_source_check "$name"; then
+      continue
+    elif [[ -n "$MCP_GIT_FETCH" ]]; then
+      mode="$MCP_GIT_FETCH"
+    elif [[ "$MCP_GIT_STATE" =~ ^(not\ allowed\ yet|no\ consent|update\ waits)$ ]] \
        && mcp_git_pending_allowed "$name"; then
       # An install that a busy use lock stopped: no question again.
       echo "agentbox: MCP module '$name': you allowed the tree of its pending version before; agentbox installs it" >&2
@@ -1300,6 +1616,11 @@ mcp_git_sync() {
       if [[ -t 0 && -t 2 ]]; then
         mcp_git_consent "$name" || true
       fi
+      continue
+    elif [[ "$MCP_GIT_STATE" == "update waits" ]]; then
+      # The update screen again, at a terminal. Else the installed version
+      # stays in use, and the update waits.
+      mcp_git_update_waits "$name"
       continue
     elif [[ "$MCP_GIT_STATE" == "not installed" || "$MCP_GIT_STATE" == "no consent" ]] \
        && mcp_git_again_tree "$name"; then
@@ -1316,7 +1637,7 @@ mcp_git_sync() {
       if [[ -n "$again" ]]; then
         MCP_GIT_URL="$MCP_GIT_AGAIN_URL" MCP_GIT_REF="$MCP_GIT_AGAIN_REF" MCP_GIT_SUBDIR="$MCP_GIT_AGAIN_SUBDIR"
       fi
-      mcp_git_fetch "$name" "$commit"; } < /dev/null &
+      mcp_git_fetch "$name" "$commit" "${mode#new}"; } < /dev/null &
     job=$!
     set +m
     # A signal before job=$! did not reach the fetch.
@@ -1339,6 +1660,12 @@ mcp_git_sync() {
         continue
       fi
       ab_warn "the recorded commit ${commit:0:7} of module '$name' gives another tree than the one that you allowed: it needs your consent again"
+    fi
+    # The same tree as the installed version: no pending version.
+    mcp_git_has_pending "$name" || continue
+    if [[ "$mode" == update ]]; then
+      mcp_git_update_waits "$name"
+      continue
     fi
     # A pending version that this sync made. In the main process, not in
     # a job: only the foreground process group can read the terminal.
