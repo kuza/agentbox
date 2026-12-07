@@ -1688,11 +1688,16 @@ write_file() {  # <path> <content>: replace atomically (new inode)
 # module of yours with rules = "git" in its manifest. It reads only the
 # manifest (toml_load, with its cache), so it does not change the MCP_*
 # variables of mcp_load. It keeps TOML_SHA too. mcp_load_manifest makes the
-# same decision from its own read (bad-rules, rules-in-shared).
+# same decision from its own read (bad-rules, rules-in-shared). A module
+# from git with only a pending version has the git rules too: agentbox
+# setup reads it (lib/setup.sh).
 mcp_has_git_rules() {  # <name>
   local d sha="$TOML_SHA" rc=0
   local -A manifest=()
-  d="$(mcp_find "$1")" || return 1
+  if ! d="$(mcp_find "$1")"; then
+    mcp_find_in "$USER_MCP_GIT_DATA/pending" "$1" >/dev/null
+    return
+  fi
   [[ "$(mcp_kind "$d")" != git ]] || return 0
   [[ -f "$d/module.toml" && "$(mcp_kind "$d")" == local ]] || return 1
   toml_load manifest "$d/module.toml" manifest 2>/dev/null || rc=1

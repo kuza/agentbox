@@ -4697,14 +4697,21 @@ test_old_files_failed_rm_keeps_the_line() {
 }
 
 # fifo_setup_start: agentbox setup with its input from the FIFO $T/in, in
-# the background; its output in $T/out. A time limit stops a hang.
+# the background; its output in $T/out. A time limit stops a hang. With
+# FIFO_TTY=1, the standard output and the standard error are a terminal
+# (script(1)), and $T/out has no carriage returns.
 # fifo_send <text>: fails the test when the menu stopped before it read
 # the text. fifo_wait <ERE>: waits at most 10 seconds for the ERE in the
 # output. fifo_setup_end: ends the input, waits for the menu, RC.
 fifo_setup_start() {
   mkfifo "$T/in"
-  timeout -k 5 30 env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
-    bash "$AB/agentbox" setup < "$T/in" > "$T/out" 2>&1 &
+  if [[ -n "${FIFO_TTY:-}" ]]; then
+    timeout -k 5 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/agentbox" setup) < $(printf '%q' "$T/in")" /dev/null < /dev/null > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+  else
+    timeout -k 5 30 env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/agentbox" setup < "$T/in" > "$T/out" 2>&1 &
+  fi
   FIFO_PID=$!
   exec {FIFO_FD}> "$T/in"
   # A write after the menu stopped then fails, and does not stop the test
@@ -7174,6 +7181,15 @@ setup_run() {
     bash "$AB/agentbox" setup > "$T/out" 2>&1
   RC=$?
 }
+# setup_run_tty <input>: as setup_run, with the standard output and the
+# standard error on a terminal (script(1)). The input comes from a file.
+# $T/out has no carriage returns.
+setup_run_tty() {
+  printf '%b' "$1" > "$T/input"
+  timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" setup) < $(printf '%q' "$T/input")" /dev/null < /dev/null | sed 's/\r$//' > "$T/out"
+  RC=${PIPESTATUS[0]}
+}
 setup_entry() {  # <name>: its number in the menu
   printf 'q\n' | env HOME="$T/home" PATH="$T/bin:$PATH" bash "$AB/agentbox" setup 2>/dev/null \
     | awk -v n="$1" '$1 ~ /^[0-9]+$/ { for (i = 2; i <= NF; i++) if ($i == n || index($i, n ":") == 1 || index($i, n "=") == 1) { print $1; exit } }'
@@ -7715,6 +7731,470 @@ test_setup_git_rules_module() {
   setup_run "q\n"
   assert_out "GITMOD_JC__TEAMS=red,Bad! · NOT USABLE"
   assert_no_out "jc_team_red"
+}
+
+# setup_lines <name>: the line of entry <name> in the menu output, and the
+# lines under it, up to the next entry.
+setup_lines() {
+  awk -v n="$1" '$1 ~ /^[0-9]+$/ { on = 0; for (i = 2; i <= 4; i++) if ($i == n) on = 1 } on' "$T/out"
+}
+
+# fifo_wait_n <count> <ERE>: as fifo_wait, until <count> lines of the
+# output have the ERE.
+fifo_wait_n() {
+  local i
+  for i in $(seq 100); do (( $(grep -cE -- "$2" "$T/out") >= $1 )) && return 0; sleep 0.1; done
+  fail "not $1 lines with /$2/ in the output"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  return 1
+}
+
+# The states of the modules from git in the menu (the state table of the
+# spec). Each state shows its text, its origin text and its item. Each name
+# shows once: from its source file, from mcp.git/ or from its records. The
+# menu reads a pending version, and a version with no consent, from its
+# module.toml only. It runs no code of it, also no mcp_check. In "update
+# waits", the menu reads the installed version, with its code. A bad
+# source with the name of a shared module shows both reasons. A removed
+# module with the name of a shared module shows the shared module and the
+# clash.
+test_setup_git_states() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" src="$CFG/mcp-modules.local.d" n out
+  local code=("touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; echo bad; }")
+  git_source bad 'url = "file:///tmp/x"'
+  git_source grafana 'url = "file:///tmp/x"'
+  git_source github 'url = "https://git.test/github"'
+  manifest_module mine 'format = 1' '[[servers]]' 'name = "mine"' 'url = "https://mine.example/mcp"'
+  git_source mine 'url = "https://git.test/mine"'
+  git_source context7 'url = "https://git.test/context7"'
+  git_source newmod 'url = "https://git.test/newmod"'
+  git_source waits 'url = "https://git.test/waits"'
+  git_pending waits
+  printf '%s\n' 'format = 1' 'description = "Pending one"' '[settings.KEY]' 'required = true' 'check = "name"' \
+    '[[servers]]' 'url = "https://p.example/{KEY}"' > "$d/pending/waits/module.toml"
+  printf '%s\n' "${code[@]}" > "$d/pending/waits/mcp.sh"
+  git_module nocon 'format = 1' 'description = "No consent"' '[[servers]]' 'url = "https://nc.example/mcp"'
+  printf '%s\n' "${code[@]}" > "$GIT_VDIR/mcp.sh"
+  rm -f -- "$d/records/nocon.$GIT_TREE.consent"
+  git_module inst 'format = 1' 'description = "Installed"' '[[servers]]' 'url = "https://i.example/mcp"'
+  printf '%s\n' "${code[@]//ran./inst.}" > "$GIT_VDIR/mcp.sh"
+  git_module upd 'format = 1' 'description = "Old one"' '[settings.OLDKEY]' 'required = true' 'check = "name"' \
+    '[[servers]]' 'url = "https://u.example/{OLDKEY}"'
+  printf '%s\n' "${code[@]//ran./upd.}" > "$GIT_VDIR/mcp.sh"
+  git_pending upd
+  printf '%s\n' 'format = 1' 'description = "New one"' '[settings.NEWKEY]' 'required = true' 'check = "name"' \
+    '[[servers]]' 'url = "https://u.example/{NEWKEY}"' > "$d/pending/upd/module.toml"
+  printf '%s\n' "${code[@]}" > "$d/pending/upd/mcp.sh"
+  printf '%s\n' "COMMIT=fedcba9876543210fedcba9876543210fedcba98" >> "$d/records/upd.pending"
+  # A removed module from git with the name of a shared module.
+  git_version "$CFG" graylog https://git.test/graylog
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://gl.example/mcp"' > "$GIT_VDIR/module.toml"
+  git_version "$CFG" gone https://git.test/gone
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://g.example/mcp"' > "$GIT_VDIR/module.toml"
+  # Only records: the name shows too.
+  mkdir -p "$d/records"
+  printf '%s\n' "URL=https://git.test/rec" > "$d/records/rec.$GIT_TREE.install"
+  config "AB_MCP=inst"
+  setup_run "q\n"
+  assert_rc 0
+  for n in bad grafana github mine context7 newmod waits nocon inst upd gone rec; do
+    assert_eq "$(setup_lines "$n" | grep -c '^ *[0-9]')" 1 "the entries of $n"
+  done
+  setup_lines bad > "$T/lines"
+  assert_file_has "$T/lines" "bad +$src/bad\\.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts"
+  assert_file_has "$T/lines" "^ +from git, file:///tmp/x$"
+  setup_lines grafana > "$T/lines"
+  assert_file_has "$T/lines" "grafana +$src/grafana\\.toml:1: url: 'file:///tmp/x' is not a URL"
+  assert_file_has "$T/lines" "^ +from git, file:///tmp/x · NOT USABLE: name clash with the shared module 'grafana'; rename $src/grafana\\.toml$"
+  setup_lines github > "$T/lines"
+  assert_file_has "$T/lines" "github +NOT USABLE: name clash with the shared module 'github'; rename $src/github\\.toml$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/github$"
+  setup_lines mine > "$T/lines"
+  assert_file_has "$T/lines" "mine +NOT USABLE: name clash with your module 'mine' in $CFG/mcp\\.local; rename $src/mine\\.toml$"
+  setup_lines context7 > "$T/lines"
+  assert_file_has "$T/lines" "context7 +NOT USABLE: name clash with the shared module 'context7'"
+  n="$(setup_entry newmod)"
+  setup_lines newmod > "$T/lines"
+  assert_file_has "$T/lines" "newmod +not installed$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/newmod · a $n: Install and allow$"
+  n="$(setup_entry waits)"
+  setup_lines waits > "$T/lines"
+  assert_file_has "$T/lines" "waits +\\(not allowed yet\\) Pending one$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/waits, commit 89abcde · a $n: Allow this module$"
+  assert_file_has "$T/lines" "^ +GITMOD_WAITS__KEY NEEDED · e $n$"
+  n="$(setup_entry nocon)"
+  setup_lines nocon > "$T/lines"
+  assert_file_has "$T/lines" "nocon +\\(not allowed yet\\) No consent$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/nocon, commit 89abcde · a $n: Allow this module$"
+  setup_lines inst > "$T/lines"
+  assert_file_has "$T/lines" "\\[x\\] inst +Installed$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/inst, commit 89abcde$"
+  # The installed version runs its mcp_check: the code has a consent.
+  assert_file_has "$T/lines" "NOT USABLE: bad"
+  [[ -e "$T/inst.check" ]] || fail "the mcp_check of the installed version did not run"
+  # The update that waits: the installed version, the one that the start
+  # uses. The pending version shows only in the line under the entry.
+  n="$(setup_entry upd)"
+  setup_lines upd > "$T/lines"
+  assert_file_has "$T/lines" "upd +\\(update waits\\) Old one$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/upd, commit 89abcde · the update: commit fedcba9 · a $n: Allow the update$"
+  assert_file_has "$T/lines" "^ +GITMOD_UPD__OLDKEY NEEDED · e $n$"
+  assert_file_lacks "$T/lines" "NEWKEY"
+  # The removed module does not hide the shared module graylog.
+  n="$(setup_entry graylog)"
+  setup_lines graylog > "$T/lines"
+  assert_file_has "$T/lines" "graylog +Search and analyse logs in Graylog"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/graylog, commit 89abcde · removed: the next start removes it · NOT USABLE until then: the start leaves out both modules 'graylog'$"
+  assert_file_has "$T/lines" "^ +GRAYLOG_URL NEEDED · secret graylog_basic: MISSING · e $n$"
+  setup_lines gone > "$T/lines"
+  assert_file_has "$T/lines" "gone +removed: the next start removes it$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/gone, commit 89abcde$"
+  setup_lines rec > "$T/lines"
+  assert_file_has "$T/lines" "rec +removed: the next start removes it$"
+  assert_file_has "$T/lines" "^ +from git$"
+  assert_out "a <number>: install or allow a module from git"
+  # No code of a version with no consent ran, and no mcp_check.
+  setup_run "e $(setup_entry waits)\nv\nq\ny\n"
+  setup_run "e $(setup_entry nocon)\nq\ny\n"
+  setup_run "e $(setup_entry upd)\nv\nq\ny\n"
+  assert_out "GITMOD_UPD__OLDKEY \\(setting of upd"
+  compgen -G "$T/ran.*" >/dev/null && fail "code of the module ran: $(ls "$T"/ran.*)"
+  # A wrong command names the item a.
+  setup_run "x\nq\n"
+  assert_out "a number, e <number>, a <number>, s or q$"
+  # "a" for a module with no item, for a module that is not from git, and
+  # for a skill source. The entry of context7 does not toggle it.
+  setup_run "a $(setup_entry inst)\na $(setup_entry grafana)\na $(setup_entry dbhub)\na $(setup_entry mattpocock)\n$(setup_entry context7)\nq\n"
+  assert_out "module inst: nothing to install or allow now"
+  assert_out "module grafana: nothing to install or allow now"
+  assert_out "a is for the modules from git; dbhub is not one"
+  assert_out "a is for the modules from git; $(setup_entry mattpocock) is not one"
+  assert_out "context7 is always on; rename the source file of the name clash"
+  assert_no_out "changed, not saved"
+  # The installed version of the update runs its mcp_check, with a value.
+  rm -f -- "$T"/upd.*
+  config "GITMOD_UPD__OLDKEY=x"
+  setup_run "q\n"
+  setup_lines upd > "$T/lines"
+  assert_file_has "$T/lines" "GITMOD_UPD__OLDKEY=x · NOT USABLE: bad · e "
+  [[ -e "$T/upd.check" ]] || fail "the mcp_check of the installed version of upd did not run"
+  return 0
+}
+
+# Turning on a module from git with no consent: the note says that the
+# start leaves it out until you allow it, with its item. A module that is
+# not installed comes on too, with no questions. So does a module whose
+# link has no version directory ("no consent"). A module with a bad source
+# does not come on.
+test_setup_git_turn_on() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local n w g
+  git_source newmod 'url = "https://git.test/newmod"'
+  git_source waits 'url = "https://git.test/waits"'
+  git_pending waits
+  git_source bad 'url = "file:///tmp/x"'
+  git_module gone 'format = 1' '[[servers]]' 'url = "https://g.example/mcp"'
+  rm -rf -- "$GIT_VDIR"
+  n="$(setup_entry newmod)"
+  w="$(setup_entry waits)"
+  g="$(setup_entry gone)"
+  setup_run "q\n"
+  setup_lines gone > "$T/lines"
+  assert_file_has "$T/lines" "gone +\\(not allowed yet\\) the files of its version are gone$"
+  assert_file_has "$T/lines" "^ +from git, https://git\\.test/gone · a $g: Allow this module$"
+  assert_file_lacks "$T/lines" "no such module"
+  setup_run "$n\n$w\n$g\n$(setup_entry bad)\ns\n"
+  assert_rc 0
+  assert_out "note: agentbox leaves newmod out of the start until you allow it: a $n \\(Install and allow\\)"
+  assert_out "note: agentbox leaves waits out of the start until you allow it: a $w \\(Allow this module\\)"
+  assert_out "note: agentbox leaves gone out of the start until you allow it: a $g \\(Allow this module\\)"
+  assert_out "module bad: .*is not a URL that agentbox accepts.*; not turned on"
+  grep -qx 'AB_MCP = \["newmod", "waits", "gone"\]' "$CFG/config.toml" || fail "AB_MCP: $(grep AB_MCP "$CFG/config.toml")"
+}
+
+# The secret prompt of a module from git adds the fixed sentence when the
+# module gives a help text. A module from git with no consent: with no
+# mcp.sh, the menu stores the secret as you type it. With an mcp.sh, the
+# menu does not ask: the code can make the secret, and it does not run. A
+# for_each secret of a pending version goes into the cache index of the
+# module from git (modules/git/).
+test_setup_git_secret_prompt() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d"
+  git_module inst 'format = 1' '[secrets.tok]' 'help = "Paste the token"' '[secrets.other]' \
+    '[[servers]]' 'url = "https://i.example/mcp"'
+  git_source waits 'url = "https://git.test/waits"'
+  git_pending waits
+  printf '%s\n' 'format = 1' '[settings.TEAMS]' 'list = true' 'check = "name"' \
+    '[secrets.tok]' 'help = "The token of waits"' '[secrets."team_{item}"]' 'for_each = "TEAMS"' \
+    '[[servers]]' 'url = "https://w.example/mcp"' > "$d/pending/waits/module.toml"
+  git_source coded 'url = "https://git.test/coded"'
+  git_pending coded
+  printf '%s\n' 'format = 1' '[secrets.tok]' '[[servers]]' 'url = "https://c.example/mcp"' > "$d/pending/coded/module.toml"
+  printf '%s\n' "touch '$T/ran'" > "$d/pending/coded/mcp.sh"
+  setup_run "e $(setup_entry inst)\nt1\n\ne $(setup_entry waits)\nred\nt2\nt3\ne $(setup_entry coded)\ns\n"
+  assert_rc 0
+  assert_out "  The author of module inst \\(https://git\\.test/inst\\) wrote this help, not agentbox\\.$"
+  assert_out "secret git_inst_tok for inst \\(Paste the token; hidden"
+  assert_eq "$(grep -c 'wrote this help' "$T/out")" 2 "the sentences (not for a secret with no help)"
+  assert_out "  The author of module waits \\(https://git\\.test/waits\\) wrote this help, not agentbox\\.$"
+  assert_out "the secrets of coded: allow it first \\(a $(setup_entry coded)\\), then use e $(setup_entry coded)\\."
+  assert_no_out "secret git_coded_tok for"
+  assert_eq "$(cat "$STUB_DIR/secret-git_inst_tok" 2>/dev/null)" t1 "the secret of inst"
+  assert_eq "$(cat "$STUB_DIR/secret-git_waits_tok" 2>/dev/null)" t2 "the secret of waits"
+  assert_eq "$(cat "$STUB_DIR/secret-git_waits_team_red" 2>/dev/null)" t3 "the for_each secret of waits"
+  grep -aq git_waits_team_red "$(cache modules/git/waits)" 2>/dev/null || fail "no for_each name in modules/git/waits"
+  [[ ! -e "$(cache modules/waits)" ]] || fail "an index of waits outside modules/git/"
+  [[ ! -e "$T/ran" ]] || fail "the code of a module with no consent ran"
+}
+
+# setup_git_remote_install <name>: the fake remote of module <name>
+# (git_remote) and its source file. The item of the menu installs it,
+# with a yes on piped input and the screen on a terminal.
+setup_git_remote_install() {
+  git_remote "$1"
+  git_source "$1" "url = \"https://git.test/$1\""
+  setup_run_tty "a $(setup_entry "$1")\ny\nq\n"
+}
+
+# "Install and allow" (FIFO): the item clones the module and shows the
+# consent screen. A no keeps the pending version: the module is "not
+# allowed yet", and the message does not send you to agentbox setup.
+# "Allow this module" shows the screen again with no clone, and a yes
+# installs at once. Then the entry shows the origin text, and no item.
+test_setup_git_install_and_allow() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" n commit tree
+  git_remote jira
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  git_source jira 'url = "https://git.test/jira"'
+  n="$(setup_entry jira)"
+  FIFO_TTY=1 fifo_setup_start
+  fifo_send "a $n\n"
+  fifo_wait "allow module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran before the yes"
+  assert_out "agentbox: MCP module 'jira': git clone https://git\\.test/jira"
+  assert_out "agentbox: MCP module 'jira' from git asks for your consent:"
+  assert_out "  origin: +https://git\\.test/jira, commit ${commit:0:7}"
+  fifo_send "n\n"
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7} · a $n: Allow this module$" || { fifo_setup_end; return 0; }
+  assert_out "agentbox: MCP module 'jira' waits for your consent$"
+  assert_no_out "nothing to install"
+  [[ -f "$d/records/jira.pending" ]] || fail "no pending version after a no"
+  fifo_send "a $n\n"
+  fifo_wait_n 2 "allow module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  assert_eq "$(grep -c 'git clone' "$T/out")" 1 "the clones"
+  fifo_send "y\n"
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7}$" || { fifo_setup_end; return 0; }
+  assert_out "agentbox: MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${commit:0:7}\\) is installed; add it to AB_MCP to use it"
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_rc 0
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$tree" "the link"
+  [[ -f "$d/records/jira.$tree.consent" && ! -e "$d/records/jira.pending" ]] || fail "the records"
+  rm -rf -- "$CFG/mcp.git" "$d"
+  git_source jira 'url = "https://git.test/jira"'
+  # With no terminal on the standard error, the item asks nothing, and
+  # says why on the standard output.
+  setup_run "a $n\ny\nq\n"
+  assert_out "agentbox: MCP module 'jira' waits: the consent screen needs a terminal on the standard error of agentbox setup"
+  assert_no_out "git clone|asks for your consent|is installed"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed with no terminal on the standard error"
+  # With the module in AB_MCP, the message says only that it is installed.
+  config "AB_MCP=jira"
+  setup_run_tty "a $n\ny\nq\n"
+  assert_out "\\(from git, https://git\\.test/jira, commit ${commit:0:7}\\) is installed$"
+}
+
+# "Allow this module" in the state "no consent" (FIFO). The item clones
+# the recorded commit into the pending directory, not the head of the
+# branch. Then it shows the consent screen. A yes installs the checked
+# files of the pending version. They replace the version directory that
+# had no consent.
+test_setup_git_allow_no_consent() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" n commit tree
+  setup_git_remote_install jira
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  [[ -f "$d/records/jira.$tree.consent" ]] || { fail "no install"$'\n'"$(sed 's/^/      | /' "$T/out")"; return 0; }
+  echo new > "$GIT_REMOTE/new.txt"
+  remote_commit "$GIT_REMOTE"
+  rm -f -- "$d/records/jira.$tree.consent"
+  echo extra > "$d/versions/jira.$tree/extra.txt"
+  n="$(setup_entry jira)"
+  FIFO_TTY=1 fifo_setup_start
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7} · a $n: Allow this module$" || { fifo_setup_end; return 0; }
+  fifo_send "a $n\n"
+  fifo_wait "allow module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  assert_out "agentbox fetches its recorded commit ${commit:0:7} for your consent"
+  assert_out "  origin: +https://git\\.test/jira, commit ${commit:0:7}$"
+  assert_out "a yes replaces the installed version now"
+  fifo_send "y\n"
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7}$" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_rc 0
+  [[ -f "$d/records/jira.$tree.consent" ]] || fail "no consent record"
+  [[ ! -e "$d/versions/jira.$tree/extra.txt" ]] || fail "the version directory with no consent stays"
+  [[ ! -e "$d/versions/jira.$tree/new.txt" && -f "$d/versions/jira.$tree/mcp.sh" ]] || fail "the files of the version"
+}
+
+# "Allow the update" (FIFO): a changed source gives an update that waits
+# (a start with no terminal). The item shows the update screen, and a yes
+# installs the new version.
+test_setup_git_allow_update() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" n old commit tree
+  setup_git_remote_install jira
+  old="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  [[ -L "$CFG/mcp.git/jira" ]] || { fail "no install"$'\n'"$(sed 's/^/      | /' "$T/out")"; return 0; }
+  printf '%s\n' 'format = 1' 'egress = ["api.jira.example"]' '[[servers]]' 'url = "https://jira.example/mcp"' \
+    > "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  git_source jira 'url = "https://git.test/jira"' 'ref = "main"'
+  config "AB_MCP=jira"
+  ab_run --
+  assert_out "an update of MCP module 'jira' waits for your consent"
+  n="$(setup_entry jira)"
+  FIFO_TTY=1 fifo_setup_start
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${old:0:7} · the update: commit ${commit:0:7} · a $n: Allow the update$" \
+    || { fifo_setup_end; return 0; }
+  fifo_send "a $n\n"
+  fifo_wait "allow the update of module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  assert_out "an update of MCP module 'jira' from git asks for your consent"
+  assert_out "^    \\+ egress host api\\.jira\\.example"
+  fifo_send "y\n"
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7}$" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_rc 0
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$tree" "the link"
+  [[ ! -e "$d/records/jira.pending" ]] || fail "the pending version stays"
+}
+
+# A signal during the clone of the item stops agentbox setup with the
+# status of the signal, as at a start. No fetch goes on, tmp/ is empty,
+# and the write lock is free.
+test_setup_git_allow_signal() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local n start i
+  slow_ssh
+  n="$(setup_entry jira)"
+  start=$SECONDS
+  FIFO_TTY=1 fifo_setup_start
+  fifo_send "a $n\n"
+  for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
+  # The bash of agentbox setup: script(1) does not pass SIGTERM on.
+  kill -TERM "$(setup_main_pid)"
+  fifo_setup_end
+  assert_fetch_stopped 143 $(( SECONDS - start ))
+}
+
+# setup_main_pid: the pid of the main bash of agentbox setup, not of one of
+# its subshells. No ps or pgrep is needed: it reads /proc.
+setup_main_pid() {
+  local f p pp want="bash $AB/agentbox setup "
+  for f in /proc/[0-9]*/cmdline; do
+    [[ "$(tr '\0' ' ' < "$f" 2>/dev/null)" == "$want" ]] || continue
+    p="${f#/proc/}"
+    p="${p%/cmdline}"
+    pp="$(awk '{ print $4 }' "/proc/$p/stat" 2>/dev/null)"
+    [[ "$(tr '\0' ' ' < "/proc/$pp/cmdline" 2>/dev/null)" == "$want" ]] && continue
+    echo "$p"
+    return 0
+  done
+  return 1
+}
+
+# An item runs no update check, also when the check is due (an https://
+# URL, no ref, no stamp). The cleanup of the module runs first: a version
+# directory of another tree goes. A no keeps the update.
+test_setup_git_item_no_check() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" other=fedcba9876543210fedcba9876543210fedcba98
+  git_module upd 'format = 1' '[[servers]]' 'url = "https://u.example/mcp"'
+  git_pending upd
+  sed -i "s/^TREE=.*/TREE=$other/" "$d/records/upd.pending"
+  mkdir -p "$d/versions/upd.$other"
+  setup_run_tty "a $(setup_entry upd)\nn\nq\n"
+  assert_rc 0
+  assert_out "an update of MCP module 'upd' from git asks for your consent"
+  assert_out "the update of MCP module 'upd' waits for your consent; the installed version stays in use"
+  assert_no_out "looks for a new version|git clone"
+  [[ ! -e "$d/versions/upd.$other" ]] || fail "the cleanup did not run before the item"
+  [[ -f "$d/records/upd.pending" ]] || fail "the update is gone after a no"
+}
+
+# The item ends with a message also when it has nothing to do. Here the
+# update that the menu showed is gone (a start in another terminal).
+test_setup_git_item_state_changed() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" n
+  git_module upd 'format = 1' '[[servers]]' 'url = "https://u.example/mcp"'
+  git_pending upd
+  sed -i "s/^TREE=.*/TREE=fedcba9876543210fedcba9876543210fedcba98/" "$d/records/upd.pending"
+  n="$(setup_entry upd)"
+  FIFO_TTY=1 fifo_setup_start
+  fifo_wait "a $n: Allow the update$" || { fifo_setup_end; return 0; }
+  rm -rf -- "$d/pending/upd" "$d/records/upd.pending"
+  fifo_send "a $n\n"
+  fifo_wait "agentbox: MCP module 'upd': nothing to install or allow now \\(state: installed\\)" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_rc 0
+}
+
+# A clone that fails in an item gives its warning. The item then does not
+# also say "nothing to install or allow now".
+test_setup_git_item_clone_fails() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  git_source jira 'url = "https://git.test/jira"'
+  setup_run_tty "a $(setup_entry jira)\nq\n"
+  assert_rc 0
+  assert_out "git cannot clone https://git\\.test/jira"
+  assert_no_out "nothing to install"
+  assert_out "a [0-9]+: Install and allow$"
+}
+
+# MCP_GIT_MENU in the environment does not put a start in the mode of
+# the menu. With no terminal, the start shows no consent screen and
+# installs nothing, also with a "y" on its input.
+test_mcp_git_menu_mode_not_from_env() {
+  setup "${FUNCNAME[0]}"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  : > "$STUB_DIR/calls"
+  printf 'y\n' | env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    MCP_GIT_MENU=1 bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_out "git clone https://git\\.test/jira"
+  assert_no_out "asks for your consent|is installed"
+  assert_out "left out of this session: it is not allowed yet"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "the start installed the module"
+  [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
 }
 
 # A module with a reserved setting name in the menu (stories 51, 53, 54):
