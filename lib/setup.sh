@@ -21,9 +21,10 @@
 #
 # A module from git (lib/mcp-git.sh) shows its state (mcp_git_state) and
 # its origin text. The item "a <number>" installs it, allows it, or allows
-# its update: the consent screen, and a yes installs at once. The menu
-# reads a module from git with no valid consent from its module.toml only,
-# and runs no code of it.
+# its update: the consent screen, and a yes installs at once. The item "g"
+# adds a module from git: it writes the source file, clones the module and
+# shows the consent screen. The menu reads a module from git with no valid
+# consent from its module.toml only, and runs no code of it.
 #
 # Reads its input from stdin: piped input works too, for scripts and tests.
 # Needs SCRIPT_DIR and lib/paths.sh, config.sh, sidecars.sh (secret_store),
@@ -60,7 +61,9 @@ SETUP_OLD_FILES=""
 # visible form. SETUP_GIT_REASON has the reason of a bad source, and
 # SETUP_GIT_CLASH "shared" or "yours" for a name clash. SETUP_GIT_GONE is
 # 1 for "no consent" when the version directory of the link is gone.
-declare -A SETUP_GIT=() SETUP_GIT_ORIGIN=() SETUP_GIT_URL=() SETUP_GIT_REASON=() SETUP_GIT_CLASH=() SETUP_GIT_GONE=()
+# SETUP_GIT_SKIP is 1 when you skipped the pending version
+# (mcp_git_skipped).
+declare -A SETUP_GIT=() SETUP_GIT_ORIGIN=() SETUP_GIT_URL=() SETUP_GIT_REASON=() SETUP_GIT_CLASH=() SETUP_GIT_GONE=() SETUP_GIT_SKIP=()
 # 1 when setup_show shows an item "a <number>", else empty.
 SETUP_GIT_ITEMS=""
 
@@ -89,12 +92,14 @@ setup_mcp_names() {
 setup_git_prime() {
   local n url origin reason
   local -A r=()
-  SETUP_GIT=(); SETUP_GIT_ORIGIN=(); SETUP_GIT_URL=(); SETUP_GIT_REASON=(); SETUP_GIT_CLASH=(); SETUP_GIT_GONE=()
+  SETUP_GIT=(); SETUP_GIT_ORIGIN=(); SETUP_GIT_URL=(); SETUP_GIT_REASON=(); SETUP_GIT_CLASH=(); SETUP_GIT_GONE=(); SETUP_GIT_SKIP=()
   while IFS= read -r n; do
     [[ "$n" =~ $AB_NAME_RE ]] && mcp_git_state "$n" || continue
     SETUP_GIT[$n]="$MCP_GIT_STATE"
     SETUP_GIT_CLASH[$n]="$MCP_GIT_CLASH"
     [[ "$MCP_GIT_STATE" != "no consent" || -n "$MCP_GIT_LINK_DIR" ]] || SETUP_GIT_GONE[$n]=1
+    [[ "$MCP_GIT_STATE" != "not allowed yet" && "$MCP_GIT_STATE" != "update waits" ]] \
+      || ! mcp_git_skipped "$n" || SETUP_GIT_SKIP[$n]=1
     mcp_shown_into reason "$MCP_GIT_REASON"
     SETUP_GIT_REASON[$n]="$reason"
     origin="$MCP_GIT_ORIGIN"
@@ -199,7 +204,8 @@ setup_git_item() {  # <name>
 
 # The line under module from git <name>, number <n>: "from git", the
 # origin text, and the item "a <n>" if it has one. A bad source with the
-# name of another module shows the name clash too.
+# name of another module shows the name clash too. A version that you
+# skipped shows "skipped", and its item still allows it.
 setup_git_line() {  # <name> <n>
   local line="from git${SETUP_GIT_ORIGIN[$1]:+, ${SETUP_GIT_ORIGIN[$1]}}" item
   if [[ "${SETUP_GIT[$1]}" == "bad source" && -n "${SETUP_GIT_CLASH[$1]}" ]]; then
@@ -207,6 +213,7 @@ setup_git_line() {  # <name> <n>
   elif [[ "${SETUP_GIT[$1]}" == removed && -n "${SETUP_GIT_CLASH[$1]}" ]]; then
     line+=" · removed: the next start removes it · NOT USABLE until then: the start leaves out both modules '$1'"
   fi
+  [[ -z "${SETUP_GIT_SKIP[$1]-}" ]] || line+=" · skipped: no start asks for this version"
   item="$(setup_git_item "$1")" && line+=" · a $2: $item"
   echo "$line"
 }
@@ -221,6 +228,48 @@ setup_git_allow() {  # <name>
   AB_MCP="${AB_MCP-$mcp}" mcp_git_allow "$1"
   SETUP_INFO=(); SETUP_REASON=(); SETUP_PROBLEM=()
   setup_prime
+}
+
+# The item "g": adds a module from git. It asks for the URL, the name and
+# an optional subdir, with no ref. A value that a rule refuses ends the
+# item with the reason, before the write (mcp_git_add). Then the item
+# clones the module and shows the consent screen (setup_git_allow). After
+# a no, or with no network, the source file stays, and the menu shows the
+# module in its state.
+setup_git_add() {
+  local url name sub t
+  setup_git_ask url "URL of the git repository (https://, ssh:// or user@host:path; empty: cancel): " || return 0
+  if [[ -z "$url" ]]; then
+    echo "  nothing added"
+    return 0
+  fi
+  if ! mcp_git_values_check "$url" "" "" url ref subdir; then
+    mcp_shown_into t "$MCP_GIT_REASON" 400 || t+="..."
+    echo "  not added: $t"
+    return 0
+  fi
+  setup_git_ask name "name of the module (a-z, 0-9 and single '-'): " || return 0
+  if ! mcp_git_add_name_ok "$name"; then
+    mcp_shown_into t "$MCP_GIT_REASON" 400 || t+="..."
+    echo "  not added: $t"
+    return 0
+  fi
+  setup_git_ask sub "directory of the module in the repository (empty: the root): " || return 0
+  if ! mcp_git_add "$name" "$url" "$sub"; then
+    mcp_shown_into t "$MCP_GIT_REASON" 400 || t+="..."
+    echo "  not added: $t"
+    return 0
+  fi
+  echo "agentbox: wrote $USER_MCP_SOURCES_DIR/$name.toml"
+  setup_git_allow "$name"
+}
+
+# setup_read into <variable>, with no space at the start and at the end.
+setup_git_ask() {  # <variable> <prompt>
+  local -n _sga_out="$1"
+  setup_read _sga_out "$2" || return 1
+  _sga_out="${_sga_out#"${_sga_out%%[![:space:]]*}"}"
+  _sga_out="${_sga_out%"${_sga_out##*[![:space:]]}"}"
 }
 
 # The value of <key> in config.toml, as run.sh reads it: "set <value>" or
@@ -796,6 +845,7 @@ setup_show() {
     [[ -n "$status" ]] && printf '        %s\n' "$status"
   done < <(setup_entries)
   for key in "${CONFIG_KEYS[@]}" ${keys[@]+"${keys[@]}"}; do [[ -n "${!key+x}" ]] && env+=" $key"; done
+  echo "  g  Add a module from git"
   SETUP_OLD_FILES=""
   if old_files_list; then
     SETUP_OLD_FILES=0
@@ -806,6 +856,7 @@ setup_show() {
   [[ -n "$env" ]] && echo "Note: set in your environment, which wins over config.toml:$env"
   cmds="number: toggle or edit; e <number>: settings and secrets of a module"
   [[ -z "$SETUP_GIT_ITEMS" ]] || cmds+="; a <number>: install or allow a module from git"
+  cmds+="; g: add a module from git"
   [[ -z "$SETUP_OLD_FILES" ]] || cmds+="; o: remove the old files"
   echo "$cmds; s: save; q: quit"
 }
@@ -1012,6 +1063,7 @@ setup_save() {
 setup_hint() {
   local h="a number, e <number>"
   [[ -z "$SETUP_GIT_ITEMS" ]] || h+=", a <number>"
+  h+=", g"
   [[ -z "$SETUP_OLD_FILES" ]] || h+=", o"
   echo "$h, s or q"
 }
@@ -1037,6 +1089,7 @@ agentbox_setup() {
         fi
         return 0 ;;
       o) if [[ -n "$SETUP_OLD_FILES" ]]; then setup_old_files; else setup_hint; fi ;;
+      g) setup_git_add ;;
       "") ;;
       *) setup_hint ;;
     esac

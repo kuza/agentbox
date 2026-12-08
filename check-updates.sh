@@ -33,8 +33,10 @@
 #            that is not installed, and show its consent screen. The
 #            update check runs for each module with an https:// URL and
 #            no ref, with no wait for the stamps. At a terminal, the
-#            update screen shows. --if-due does not touch the modules
-#            from git: the start checks them itself.
+#            update screen shows. A version that you skipped (the answer
+#            "s") shows no screen: one line names it, and agentbox setup
+#            can allow it. --if-due does not touch the modules from git:
+#            the start checks them itself.
 #
 # The skills directory is writable from a session that has the agentbox
 # directory mounted, so the records are parsed as data, never sourced, and

@@ -32,6 +32,8 @@
 #   mcp.git.d/records/<name>.<tree>.install   URL, REF, SUBDIR, COMMIT, TREE
 #   mcp.git.d/records/<name>.<tree>.consent   MODULE, URL, SUBDIR, TREE, COMMIT
 #   mcp.git.d/records/<name>.pending          URL, REF, SUBDIR, COMMIT, TREE
+#   mcp.git.d/records/<name>.skip             MODULE, URL, SUBDIR, TREE, COMMIT:
+#                                         you skipped this pending version
 #   mcp.git.d/tmp/                        the temporary directories
 #   mcp.git.d/lock                        the write lock (flock, exclusive)
 #   mcp.git.d/use.lock                    the use lock (flock): a start holds
@@ -49,7 +51,7 @@
 # [:<port>][/<path>], the same with ssh://, or <user>@<host>:<path>. The
 # user and the host start with a letter or a digit, so a URL, a user or a
 # host that starts with "-" (an option for git or ssh) fails. A URL with a
-# space fails too. mcp_git_source_read refuses a user part of an https://
+# space fails too. mcp_git_values_check refuses a user part of an https://
 # URL before this check.
 mcp_git_url_ok() {  # <url>
   local user='[A-Za-z0-9][A-Za-z0-9._~+-]*' host='[A-Za-z0-9][A-Za-z0-9.-]*'
@@ -64,7 +66,7 @@ mcp_git_url_ok() {  # <url>
 # MCP_GIT_REASON gives the reason, with the file and the line. 3: no
 # Python 3.11 (MCP_GIT_REASON names the file).
 mcp_git_source_read() {  # <name>
-  local f="$USER_MCP_SOURCES_DIR/$1.toml" rc=0 at
+  local f="$USER_MCP_SOURCES_DIR/$1.toml" rc=0
   local -A v=() l=()
   MCP_GIT_URL=""; MCP_GIT_REF=""; MCP_GIT_SUBDIR=""; MCP_GIT_REASON=""
   if [[ "$1" == git ]]; then
@@ -86,13 +88,27 @@ mcp_git_source_read() {  # <name>
     MCP_GIT_REASON="${MCP_GIT_REASON#error: }"
     return 2
   fi
-  MCP_GIT_URL="${v[url]}"
-  MCP_GIT_REF="${v[ref]:-}"
+  local u="${l[url]:-0}" r="${l[ref]:-0}" at="${l[subdir]:-0}"
+  mcp_git_values_check "${v[url]}" "${v[ref]:-}" "${v[subdir]:-}" "$f:${u%% *}: url" \
+    "$f:${r%% *}: ref" "$f:${at%% *}: subdir"
+}
+
+# Checks the values <url>, <ref> and <subdir> of a source (spec "The
+# source file"). <at url>, <at ref> and <at subdir> start the messages.
+# Status 0 sets MCP_GIT_URL, MCP_GIT_REF and MCP_GIT_SUBDIR (the normal
+# form of git_source_subdir). Status 2: a value fails a rule, and
+# MCP_GIT_REASON gives the reason. The message does not show a user part
+# or a password of the URL.
+mcp_git_values_check() {  # <url> <ref> <subdir> <at url> <at ref> <at subdir>
+  MCP_GIT_URL="$1"
+  MCP_GIT_REF="$2"
+  MCP_GIT_SUBDIR=""
+  MCP_GIT_REASON=""
   # A user part in an https:// or http:// URL: GitHub and others take a
   # token as the user name, so agentbox refuses each user part there (a
   # credential helper gives the user name). The message does not show it.
   if [[ "$MCP_GIT_URL" =~ ^[Hh][Tt][Tt][Pp][Ss]?://[^/@]*@ ]]; then
-    MCP_GIT_REASON="$f:${l[url]%% *}: url: the URL has a user name, a password or a token before '@': agentbox does not keep secrets in a source file; remove the part before '@', and use a git credential helper"
+    MCP_GIT_REASON="$4: the URL has a user name, a password or a token before '@': agentbox does not keep secrets in a source file; remove the part before '@', and use a git credential helper"
     MCP_GIT_URL=""
     return 2
   fi
@@ -100,21 +116,22 @@ mcp_git_source_read() {  # <name>
   # user:password@host:path, which the URL rule refuses): the message does
   # not show it. A ":" before the "@" of the part before the path.
   if [[ "$MCP_GIT_URL" =~ ^[A-Za-z][A-Za-z0-9+.-]*://[^/@]*:[^/@]*@ || "$MCP_GIT_URL" =~ ^[^/@:]*:[^/@]*@ ]]; then
-    MCP_GIT_REASON="$f:${l[url]%% *}: url: the URL has a password or a token (user:password@): agentbox does not keep secrets in a source file; use a git credential helper or an ssh key"
+    MCP_GIT_REASON="$4: the URL has a password or a token (user:password@): agentbox does not keep secrets in a source file; use a git credential helper or an ssh key"
     MCP_GIT_URL=""
     return 2
   fi
-  if ! mcp_git_url_ok "$MCP_GIT_URL"; then
-    MCP_GIT_REASON="$f:${l[url]%% *}: url: '$MCP_GIT_URL' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path"
+  # A control character from the keyboard, in the item of agentbox setup.
+  # The TOML reader refuses each control character in a source file, also
+  # as an escape (\t, \u0001).
+  if [[ "$MCP_GIT_URL" == *[[:cntrl:]]* ]] || ! mcp_git_url_ok "$MCP_GIT_URL"; then
+    MCP_GIT_REASON="$4: '$MCP_GIT_URL' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path"
     return 2
   fi
   if [[ "$MCP_GIT_REF" == -* ]]; then
-    MCP_GIT_REASON="$f:${l[ref]%% *}: ref: '$MCP_GIT_REF' must not start with '-'"
+    MCP_GIT_REASON="$5: '$MCP_GIT_REF' must not start with '-'"
     return 2
   fi
-  at="${l[subdir]:-0}"
-  at="$f:${at%% *}: subdir"
-  if ! MCP_GIT_SUBDIR="$(git_source_subdir "${v[subdir]:-}" "$at" 2>&1)"; then
+  if ! MCP_GIT_SUBDIR="$(git_source_subdir "$3" "$6" 2>&1)"; then
     MCP_GIT_REASON="${MCP_GIT_SUBDIR#error: }"
     MCP_GIT_SUBDIR=""
     return 2
@@ -327,6 +344,178 @@ mcp_git_state() {  # <name>
     MCP_GIT_STATE="not installed"
   fi
   mcp_git_origin "$1"
+}
+
+# --- The item "Add a module from git" and the skip ---------------------------
+
+# 0 if the item "Add a module from git" of agentbox setup can add a source
+# file for module <name>. Status 2: a rule refuses the name, and
+# MCP_GIT_REASON gives the reason. These rules refuse a name:
+#   - the name rule of a module from git (mcp_git_name_ok), and "git";
+#   - a source file of that name;
+#   - a shared module (also context7) or a module in mcp.local/;
+#   - data of an earlier module from git with that name (the state
+#     "removed", mcp_git_old_data). Its records could install the earlier
+#     version again. A skip record alone does not refuse the name:
+#     mcp_git_add removes it.
+mcp_git_add_name_ok() {  # <name>
+  local src="$USER_MCP_SOURCES_DIR/$1.toml" more=""
+  MCP_GIT_REASON=""
+  if [[ "$1" == git ]]; then
+    MCP_GIT_REASON="the name 'git' is not allowed for a module"
+  elif ! mcp_git_name_ok "$1"; then
+    MCP_GIT_REASON="the name '$1' must have only a-z, 0-9 and single '-' characters, with no '-' at the end"
+  elif [[ -e "$src" || -L "$src" ]]; then
+    MCP_GIT_REASON="the source file $src exists already"
+  elif [[ "$1" == context7 || -e "$SCRIPT_DIR/mcp/$1" || -L "$SCRIPT_DIR/mcp/$1" ]]; then
+    MCP_GIT_REASON="'$1' is the name of a shared module of agentbox"
+  elif [[ -e "$USER_MCP_DIR/$1" || -L "$USER_MCP_DIR/$1" ]]; then
+    MCP_GIT_REASON="'$1' is the name of your module in $USER_MCP_DIR"
+  elif mcp_git_old_data "$1"; then
+    (( ${#MCP_GIT_OLD[@]} <= 2 )) || more=" and $(( ${#MCP_GIT_OLD[@]} - 2 )) more"
+    MCP_GIT_REASON="the data of an earlier module from git '$1' is still in $AB_HOME_DIR: ${MCP_GIT_OLD[*]:0:2}$more. Use another name."
+  fi
+  [[ -z "$MCP_GIT_REASON" ]] || return 2
+}
+
+# 0 if data of an earlier module from git <name> is on disk: the link, the
+# pending directory, a version directory, or a record other than the skip
+# record. MCP_GIT_OLD gets their paths in AB_HOME.
+mcp_git_old_data() {  # <name>
+  local f d="$USER_MCP_GIT_DATA"
+  MCP_GIT_OLD=()
+  for f in "$USER_MCP_GIT_DIR/$1" "$d/pending/$1" "$d/versions/$1".* "$d/records/$1".*; do
+    [[ ( -e "$f" || -L "$f" ) && "$f" != "$d/records/$1.skip" ]] && MCP_GIT_OLD+=("${f#"$AB_HOME_DIR/"}")
+  done
+  (( ${#MCP_GIT_OLD[@]} ))
+}
+
+# Writes the source file of module <name> with <url> and <subdir>, for
+# the item "Add a module from git" of agentbox setup. The item has no ref.
+# The checks come first: the name (mcp_git_add_name_ok) and the values
+# (mcp_git_values_check). The work runs under the write lock: the sync
+# removes the temporary files .add-* that a stop left. A skip record of an
+# earlier module of that name goes. The file comes in one step (ln), and
+# never replaces a file. The TOML reader of the start reads it before that
+# step. Status 0: the file is there. Status 2: a rule refuses a value.
+# Status 1: agentbox cannot write the file. With status 1 and 2, nothing is
+# written, and MCP_GIT_REASON gives the reason.
+mcp_git_add() {  # <name> <url> <subdir>
+  local name="$1" dir="$USER_MCP_SOURCES_DIR" url rc=0
+  mcp_git_add_name_ok "$name" || return 2
+  mcp_git_values_check "$2" "" "$3" url ref subdir || return 2
+  if ! mcp_git_lock; then
+    MCP_GIT_REASON="cannot lock $USER_MCP_GIT_DATA/lock"
+    return 1
+  fi
+  # Again under the lock: a start can write data of the name.
+  if ! mcp_git_add_name_ok "$name"; then
+    mcp_git_unlock
+    return 2
+  fi
+  if ! rm -f -- "$USER_MCP_GIT_DATA/records/$name.skip" 2>/dev/null; then
+    mcp_git_unlock
+    MCP_GIT_REASON="cannot remove $USER_MCP_GIT_DATA/records/$name.skip"
+    return 1
+  fi
+  # A TOML basic string. The normal form of the subdir has only
+  # A-Z, a-z, 0-9, ".", "_", "/" and "-".
+  url="${MCP_GIT_URL//\\/\\\\}"
+  url="${url//\"/\\\"}"
+  MCP_GIT_REASON="$(
+    tmp=""
+    trap 'rm -f -- "$tmp"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    if ! { mkdir -p -- "$dir" && tmp="$(mktemp "$dir/.add-$name.XXXXXX")" \
+           && printf '%s\n' "# The source of MCP module $name, from agentbox setup." "url = \"$url\"" \
+                ${MCP_GIT_SUBDIR:+"subdir = \"$MCP_GIT_SUBDIR\""} > "$tmp"; } 2>/dev/null; then
+      echo "cannot write in $dir"
+      exit 1
+    fi
+    rc=0
+    declare -A v=()
+    toml_load mcp-module-source "$tmp" v >/dev/null 2>&1 || rc=$?
+    if (( rc == 3 )); then
+      echo "agentbox needs Python 3.11 or newer to read a source file"
+      exit 2
+    elif (( rc )); then
+      # The reason of the reader, with no path: for example a format
+      # character (U+202E), or a byte that is not UTF-8.
+      err="$(toml_load mcp-module-source "$tmp" v 2>&1 >/dev/null | head -1)" || true
+      err="${err#error: }"
+      err="${err#"$tmp":}"
+      err="${err#*: }"
+      err="${err#\'url\': }"
+      echo "url: the TOML reader refuses the value: ${err:-it must be UTF-8 text with no control character}"
+      exit 2
+    fi
+    if ! ln -- "$tmp" "$dir/$name.toml" 2>/dev/null; then
+      if [[ -e "$dir/$name.toml" || -L "$dir/$name.toml" ]]; then
+        echo "the source file $dir/$name.toml exists already"
+        exit 2
+      fi
+      echo "cannot write $dir/$name.toml"
+      exit 1
+    fi
+  )" || rc=$?
+  mcp_git_unlock
+  (( ! rc )) || MCP_GIT_REASON="${MCP_GIT_REASON:-cannot write $dir/$name.toml}"
+  return "$rc"
+}
+
+# 0 if you skipped the pending version of module <name> (the quiet no).
+# The skip record records/<name>.skip has the TREE, the URL and the
+# SUBDIR of the pending record. Then no start shows the screen of that
+# version. The items of agentbox setup still show it.
+mcp_git_skipped() {  # <name>
+  local -A skip=() pend=()
+  mcp_git_has_pending "$1" \
+    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.skip" skip \
+    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.pending" pend || return 1
+  mcp_git_tree_ok "${skip[TREE]-}" && [[ "${skip[TREE]}" == "${pend[TREE]-}" \
+    && "${skip[URL]-}" == "${pend[URL]-}" && "${skip[SUBDIR]-}" == "${pend[SUBDIR]-}" ]]
+}
+
+# In a manual run of check-updates.sh (MCP_GIT_NOW), one line for the
+# skipped version of module <name>: you look for updates there. A start
+# says nothing.
+mcp_git_skip_note() {  # <name>
+  local c
+  local -A r=()
+  [[ -n "${MCP_GIT_NOW:-}" ]] || return 0
+  mcp_git_record "$USER_MCP_GIT_DATA/records/$1.pending" r || return 0
+  c="${r[COMMIT]-}"
+  [[ "$c" =~ ^[0-9a-f]{40}$ ]] || c=""
+  if mcp_git_link_tree "$1" && [[ -n "$MCP_GIT_LINK_TREE" ]] && mcp_git_pair_ok "$1" "$MCP_GIT_LINK_TREE"; then
+    echo "agentbox: MCP module '$1': you skipped its update${c:+ to commit ${c:0:7}}. Run agentbox setup to allow it." >&2
+  else
+    echo "agentbox: MCP module '$1': you skipped its version${c:+ at commit ${c:0:7}}. Run agentbox setup to allow it." >&2
+  fi
+}
+
+# Writes the skip record of module <name> (mcp_git_skipped): the answer
+# "s" at the consent prompt or the update prompt. <tree>, <commit>, <url>
+# and <subdir> are the values that the screen showed. The caller holds the
+# write lock. The record goes when its tree is no longer the pending
+# version (mcp_git_cleanup), and at the install. Status 1: the pending version
+# changed, or the record cannot be written, with a warning.
+mcp_git_skip() {  # <name> <tree> <commit> <url> <subdir>
+  local d="$USER_MCP_GIT_DATA" tmp=""
+  local -A r=()
+  if ! mcp_git_has_pending "$1" || ! mcp_git_record "$d/records/$1.pending" r \
+     || [[ "${r[TREE]-}" != "$2" || "${r[COMMIT]-}" != "$3" || "${r[URL]-}" != "$4" || "${r[SUBDIR]-}" != "$5" ]]; then
+    ab_warn "the pending version of module '$1' changed; look at it again"
+    return 1
+  fi
+  if ! { mkdir -p -- "$d/tmp" && tmp="$(mktemp "$d/tmp/skip.XXXXXX")" \
+         && printf '%s=%s\n' MODULE "$1" URL "${r[URL]-}" SUBDIR "${r[SUBDIR]-}" TREE "$2" COMMIT "$3" > "$tmp" \
+         && mv -f -T -- "$tmp" "$d/records/$1.skip"; } 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp"
+    ab_warn "cannot write $d/records/$1.skip: the next start asks again for module '$1'"
+    return 1
+  fi
 }
 
 # --- The fetch into the pending directory ----------------------------------
@@ -1042,7 +1231,8 @@ mcp_git_flush_input() {
 }
 
 # The consent screen of the pending version of module <name>
-# (mcp_git_consent_screen), and the prompt "allow module '<name>'? [y/N]".
+# (mcp_git_consent_screen), and the prompt "allow module '<name>'?
+# [y/N/s]".
 # A yes installs the version that the screen showed (mcp_git_install). A
 # no, Enter, the end of the input or a signal (MCP_GIT_SIGNAL) leave the
 # pending version. The traps of the sync only set MCP_GIT_SIGNAL, and
@@ -1056,10 +1246,22 @@ mcp_git_flush_input() {
 # this start shows no screen, and the module waits.
 # The tree and the commit of the screen stay in memory. After the yes, the
 # install takes the lock again and compares them with the pending record.
+# The answer "s" skips this version (mcp_git_skip): the quiet no. Then
+# no start shows the screen of this version again, and a start gives no
+# "update waits" warning for it. The start warning of a module that is
+# left out ("it is not allowed yet") stays. A new version asks again. The
+# items of agentbox setup show the screen also after a skip. In the state
+# "no consent", no start shows a screen, so the prompt has no "s".
 # Status 0: the module is installed. Status 1: no install. With each
 # status, the write lock can be free (mcp_git_lock takes it again).
 mcp_git_consent() {  # <name>
   local rc=0
+  # The quiet no: you skipped this version. Only the items of agentbox
+  # setup show its screen.
+  if [[ -z "${MCP_GIT_MENU:-}" ]] && mcp_git_skipped "$1"; then
+    mcp_git_skip_note "$1"
+    return 1
+  fi
   mkdir -p -- "$USER_MCP_GIT_DATA/screen" 2>/dev/null
   if ! { exec {MCP_GIT_SCREEN_FD}>> "$USER_MCP_GIT_DATA/screen/$1.lock"; } 2>/dev/null; then
     MCP_GIT_SCREEN_FD=""
@@ -1090,9 +1292,9 @@ mcp_git_installed_items() {  # <name> <items> <notes>
 # The work of mcp_git_consent, under the screen lock. A module with an
 # installed version with a valid consent is in the state "update waits".
 # It gets the update screen (mcp_git_update_screen) and the prompt "allow
-# the update of module '<name>'? [y/N]". Else the consent screen.
+# the update of module '<name>'? [y/N/s]". Else the consent screen.
 mcp_git_consent_ask() {  # <name>
-  local name="$1" reply="" part rc tree commit old="" why prompt hint=""
+  local name="$1" reply="" part rc tree commit old="" why prompt hint="" choices="y/N/s"
   local -a items=()
   local -A r=() inst=() notes=()
   mcp_git_record "$USER_MCP_GIT_DATA/records/$name.pending" r || return 1
@@ -1110,6 +1312,10 @@ mcp_git_consent_ask() {  # <name>
     # shows each item of the update as added.
     mcp_git_installed_items "$name" items notes || why="agentbox cannot read the manifest of the installed version"
     [[ -z "${MCP_GIT_SIGNAL:-}" ]] || return 1
+  elif [[ -L "$USER_MCP_GIT_DIR/$name" || -e "$USER_MCP_GIT_DIR/$name" ]]; then
+    # The state "no consent": no start shows its screen, so a skip would
+    # have no effect.
+    choices="y/N"
   fi
   mcp_git_pending_load "$name" || return 1
   mcp_git_unlock
@@ -1117,11 +1323,13 @@ mcp_git_consent_ask() {  # <name>
   if [[ -n "$old" ]]; then
     mcp_git_update_screen "$name" "$old" inst r items
     [[ -z "${why:-}" ]] || echo "agentbox: $why: the summary shows each item of the update as added" >&2
-    prompt="agentbox: allow the update of module '$name'? [y/N] "
+    prompt="agentbox: allow the update of module '$name'? [$choices] "
   else
     mcp_git_consent_screen "$name" r
-    prompt="agentbox: allow module '$name'? [y/N] "
+    prompt="agentbox: allow module '$name'? [$choices] "
   fi
+  [[ "$choices" != y/N/s ]] \
+    || echo "agentbox: s skips this version: no start asks again until a new version comes." >&2
   mcp_git_flush_input
   # Not read -p: it shows the prompt only when the input is a terminal.
   printf '%s' "$prompt" >&2
@@ -1140,7 +1348,22 @@ mcp_git_consent_ask() {  # <name>
   fi
   # In agentbox setup, the item of the module stays in the menu.
   [[ -n "${MCP_GIT_MENU:-}" ]] || hint=": run agentbox setup to allow it"
-  if [[ "$reply" != [yY]* && -n "$old" ]]; then
+  if [[ "$reply" == [sS] && "$choices" == y/N/s ]]; then
+    # The quiet no. Only the exact answer: "sure" is a no. The pending
+    # version stays, and the skip record names its tree.
+    mcp_git_lock && mcp_git_skip "$name" "$tree" "$commit" "${r[URL]-}" "${r[SUBDIR]-}" || return 1
+    if [[ -n "${MCP_GIT_MENU:-}" ]]; then
+      hint="Its item stays in the menu."
+    else
+      hint="Run agentbox setup to allow it."
+    fi
+    if [[ -n "$old" ]]; then
+      echo "agentbox: you skipped the update of MCP module '$name' to commit ${commit:0:7}. No start asks again until a new version comes. $hint The installed version stays in use." >&2
+    else
+      echo "agentbox: you skipped MCP module '$name' at commit ${commit:0:7}. No start asks again until a new version comes. $hint" >&2
+    fi
+    return 1
+  elif [[ "$reply" != [yY]* && -n "$old" ]]; then
     echo "agentbox: the update of MCP module '$name' waits for your consent$hint; the installed version stays in use" >&2
     return 1
   elif [[ "$reply" != [yY]* ]]; then
@@ -1148,7 +1371,7 @@ mcp_git_consent_ask() {  # <name>
     return 1
   fi
   mcp_git_lock || return 1
-  mcp_git_install "$name" "$tree" "$commit"
+  mcp_git_install "$name" "$tree" "$commit" "${r[URL]-}" "${r[SUBDIR]-}"
 }
 
 # Prints the git tree id of the directory <dir>, as git would make it from
@@ -1194,10 +1417,11 @@ mcp_git_dir_tree() {  # <repo> <dir>
 }
 
 # Installs the pending version of module <name> after the yes (spec "The
-# install"). <tree> and <commit> are the values that the screen showed.
+# install"). <tree>, <commit>, <url> and <subdir> are the values that the
+# screen showed.
 # With "again", the install again of a version whose files are gone, with
 # no screen. The caller holds the write lock. The steps:
-#   1. The pending record still has <tree> and <commit>.
+#   1. The pending record still has <tree>, <commit>, <url> and <subdir>.
 #   2. The files of the pending directory, with their executable bits, give
 #      <tree> (mcp_git_dir_tree). Else the pending version goes.
 #   A version directory of <tree> that the link does not use is left from
@@ -1210,7 +1434,8 @@ mcp_git_dir_tree() {  # <repo> <dir>
 #   5. The install record and the consent record of <tree>.
 #   6. A new link in tmp/, renamed over mcp.git/<name>: the one commit
 #      point. Before it, the old version is valid; after it, the new one.
-#   7. The pending record goes. The cache index of the new version.
+#   7. The pending record and the skip record go. The cache index of the
+#      new version.
 # After a signal (MCP_GIT_SIGNAL), the install starts no new step up to
 # step 4, and the pending version stays. From step 4 on, it does not look
 # at the signal. But Ctrl-C goes to the whole foreground process group, so
@@ -1218,15 +1443,16 @@ mcp_git_dir_tree() {  # <repo> <dir>
 # the step fails. A failure before step 6 keeps the old version, and the
 # pending record stays. A failure after step 6 keeps the new version.
 # Status 1: no install, with a warning. After a signal, no warning.
-mcp_git_install() {  # <name> <tree> <commit> [again]
-  local name="$1" tree="$2" commit="$3" again="${4:-}" d="$USER_MCP_GIT_DATA" pend rec vdir tmp got rc=0
+mcp_git_install() {  # <name> <tree> <commit> <url> <subdir> [again]
+  local name="$1" tree="$2" commit="$3" url="$4" sub="$5" again="${6:-}" d="$USER_MCP_GIT_DATA" pend rec vdir tmp got rc=0
   local -A r=()
   pend="$d/pending/$name"
   rec="$d/records/$name.pending"
   vdir="$d/versions/$name.$tree"
   MCP_GIT_ASKED=1
   [[ -z "${MCP_GIT_SIGNAL:-}" ]] || return 1
-  if ! mcp_git_record "$rec" r || [[ "${r[TREE]-}" != "$tree" || "${r[COMMIT]-}" != "$commit" || ! -d "$pend" || -L "$pend" ]]; then
+  if ! mcp_git_record "$rec" r || [[ "${r[TREE]-}" != "$tree" || "${r[COMMIT]-}" != "$commit" \
+     || "${r[URL]-}" != "$url" || "${r[SUBDIR]-}" != "$sub" || ! -d "$pend" || -L "$pend" ]]; then
     ab_warn "the pending version of module '$name' changed; look at it again"
     return 1
   fi
@@ -1301,7 +1527,7 @@ mcp_git_install() {  # <name> <tree> <commit> [again]
     rm -rf -- "$tmp"
     return 1
   fi
-  rm -f -- "$rec"
+  rm -f -- "$rec" "$d/records/$name.skip"
   rm -rf -- "$tmp"
   local -a MCP_DIRS=("$USER_MCP_GIT_DIR")
   if { ! mcp_load "$name" --declared || ! mcp_index_save "$name"; } && [[ -z "${MCP_GIT_SIGNAL:-}" ]]; then
@@ -1416,6 +1642,8 @@ mcp_git_use_excl() {  # <command...>
 # The cleanup removes the rest:
 #   - a pending directory with no pending record, and a pending record with
 #     no pending directory;
+#   - a skip record whose version is no longer the pending version
+#     (mcp_git_skipped);
 #   - with a link of the exact form (mcp_git_link_tree): the version
 #     directories and the records of each other tree;
 #   - with no link: each version directory, and the records of each tree
@@ -1432,6 +1660,9 @@ mcp_git_cleanup() {  # <name>
     rm -rf -- "$d/pending/$name"
   elif [[ -f "$d/records/$name.pending" && ! -d "$d/pending/$name" ]]; then
     rm -f -- "$d/records/$name.pending"
+  fi
+  if [[ -e "$d/records/$name.skip" || -L "$d/records/$name.skip" ]] && ! mcp_git_skipped "$name"; then
+    rm -f -- "$d/records/$name.skip"
   fi
   if mcp_git_link_tree "$name"; then
     [[ -n "$MCP_GIT_LINK_TREE" ]] || return 0
@@ -1504,8 +1735,8 @@ mcp_git_install_values() {  # <name> <tree>
 # the records of that tree give a consent (mcp_git_pair_ok). The URL and the
 # SUBDIR of the pending record must be the ones of the consent record. This
 # occurs when an install stopped at a busy use lock, for example the
-# install again. MCP_GIT_PEND_TREE and MCP_GIT_PEND_COMMIT get the tree and
-# the commit of the pending record.
+# install again. MCP_GIT_PEND_TREE, MCP_GIT_PEND_COMMIT, MCP_GIT_PEND_URL
+# and MCP_GIT_PEND_SUBDIR get these values of the pending record.
 mcp_git_pending_allowed() {  # <name>
   local -A p=() c=()
   mcp_git_has_pending "$1" && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.pending" p || return 1
@@ -1515,6 +1746,8 @@ mcp_git_pending_allowed() {  # <name>
   [[ "${c[URL]-}" == "${p[URL]-}" && "${c[SUBDIR]-}" == "${p[SUBDIR]-}" ]] || return 1
   MCP_GIT_PEND_TREE="${p[TREE]}"
   MCP_GIT_PEND_COMMIT="${p[COMMIT]}"
+  MCP_GIT_PEND_URL="${p[URL]-}"
+  MCP_GIT_PEND_SUBDIR="${p[SUBDIR]-}"
 }
 
 # 0 if the record <file> names the source of the module: its URL, REF and
@@ -1564,16 +1797,22 @@ mcp_git_source_check() {  # <name>
 
 # The state "update waits" of module <name> in the sync. At a terminal, or
 # in agentbox setup (mcp_git_can_ask): the update screen (mcp_git_consent).
-# Else the manifest check runs first (mcp_git_pending_load): a refused
-# manifest removes the pending version.
-# Then a warning: the installed version stays in use, and the update waits
-# for agentbox setup.
+# Else the manifest check runs (mcp_git_pending_load). This is also true
+# at a start for a version that you skipped (mcp_git_skipped). A refused
+# manifest removes the pending version. Then a warning: the installed
+# version stays in use, and the update waits for agentbox setup. A
+# skipped version gets no warning.
 mcp_git_update_waits() {  # <name>
-  if mcp_git_can_ask; then
+  if mcp_git_can_ask && { [[ -n "${MCP_GIT_MENU:-}" ]] || ! mcp_git_skipped "$1"; }; then
     mcp_git_consent "$1" || true
     return 0
   fi
   mcp_git_pending_load "$1" || return 0
+  # The quiet no (mcp_git_skip): no warning for a version that you skipped.
+  if mcp_git_skipped "$1"; then
+    mcp_git_skip_note "$1"
+    return 0
+  fi
   ab_warn "an update of MCP module '$1' waits for your consent: run agentbox setup to read it and allow it; this session uses the installed version"
 }
 
@@ -1617,6 +1856,10 @@ MCP_GIT_JOB=""
 # as a local. The value here clears a value from the environment: a start
 # and check-updates.sh never run in the mode of the menu.
 MCP_GIT_MENU=""
+# 1 in a manual run of check-updates.sh (mcp_git_sync now), else empty.
+# Only mcp_git_sync sets it, as a local. The value here clears a value from
+# the environment.
+MCP_GIT_NOW=""
 # 1 when the item of agentbox setup showed a screen or started an install
 # (mcp_git_consent_ask, mcp_git_install), else empty. It is 1 also when a
 # step gave its reason for no screen. Such steps are a failed fetch, a busy
@@ -1681,19 +1924,20 @@ mcp_git_fetch_job() {  # <name> <commit> <mode> [values]
 # The sync of the modules from git at a start (spec "The start"). run.sh
 # calls it after config_first_pass, before mcp_git_use_hold,
 # mcp_git_links_fix and mcp_init. Under the write lock mcp.git.d/lock, it
-# removes what a stop left in tmp/, and runs the cleanup of each source
-# file (mcp_git_cleanup). Then it does the work of mcp_git_sync_one for
-# each source file. With "now" (a manual run of check-updates.sh), the
-# update check runs for each module with an https:// URL and no ref. The
-# sync does nothing at agentbox login (AB_LOGIN=1). A failure gives a
-# warning, and the start goes on: the status is 0.
+# removes what a stop left in tmp/ and the temporary files .add-* of
+# mcp_git_add. It runs the cleanup of each source file (mcp_git_cleanup).
+# Then it does the work of mcp_git_sync_one for each source file. With
+# "now" (a manual run of check-updates.sh), the update check runs for
+# each module with an https:// URL and no ref. The sync does nothing at
+# agentbox login (AB_LOGIN=1). A failure gives a warning, and the start
+# goes on: the status is 0.
 #
 # A signal during a fetch stops the start: SIGINT (Ctrl-C) with status
 # 130, SIGTERM with 143, SIGHUP with 129 (mcp_git_fetch_job). The sync
 # waits until the fetch removed its temporary directory, then it closes
 # the lock and exits.
 mcp_git_sync() {  # [now]
-  local f name now="${1:-}"
+  local f name now="${1:-}" MCP_GIT_NOW="${1:-}"
   local -a names=()
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
   for f in "$USER_MCP_SOURCES_DIR"/*.toml; do
@@ -1701,13 +1945,21 @@ mcp_git_sync() {  # [now]
     name="${f##*/}"
     names+=("${name%.toml}")
   done
-  (( ${#names[@]} )) || return 0
+  if (( ! ${#names[@]} )) && ! compgen -G "$USER_MCP_SOURCES_DIR/.add-*" >/dev/null; then
+    return 0
+  fi
   mcp_git_traps
   if mcp_git_lock; then
     # Each user of tmp/ holds the write lock. Thus what is in tmp/ now is
     # left from a stop.
     find "$USER_MCP_GIT_DATA/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
-    for name in "${names[@]}"; do
+    # The item "Add a module from git" writes its temporary files .add-*
+    # under the write lock too (mcp_git_add).
+    for f in "$USER_MCP_SOURCES_DIR"/.add-*; do
+      [[ -f "$f" && ! -L "$f" ]] && rm -f -- "$f" 2>/dev/null
+    done
+    # No "${names[@]}": an empty array fails under set -u before bash 4.4.
+    for name in ${names[@]+"${names[@]}"}; do
       ! mcp_git_name_ok "$name" || mcp_git_cleanup "$name"
     done
   else
@@ -1774,7 +2026,8 @@ mcp_git_sync_one() {  # <name> [now]
     echo "agentbox: MCP module '$name': you allowed the tree of its pending version before; agentbox installs it" >&2
     # The manifest check of the screen path (a later agentbox can have
     # stricter rules).
-    ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$MCP_GIT_PEND_TREE" "$MCP_GIT_PEND_COMMIT" || true
+    ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$MCP_GIT_PEND_TREE" "$MCP_GIT_PEND_COMMIT" \
+      "$MCP_GIT_PEND_URL" "$MCP_GIT_PEND_SUBDIR" || true
     return 0
   elif [[ -z "${MCP_GIT_MENU:-}" ]] && mcp_git_check_due "$name" "$now"; then
     # The update check: a new version of the default branch.
@@ -1831,7 +2084,7 @@ mcp_git_sync_one() {  # <name> [now]
     # The consent of the records covers the tree, not the commit.
     mcp_git_record "$USER_MCP_GIT_DATA/records/$name.pending" r || true
     if [[ "${r[TREE]-}" == "$again" ]]; then
-      ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$again" "${r[COMMIT]-}" again || true
+      ! mcp_git_pending_load "$name" || mcp_git_install "$name" "$again" "${r[COMMIT]-}" "${r[URL]-}" "${r[SUBDIR]-}" again || true
       return 0
     fi
     ab_warn "the recorded commit ${commit:0:7} of module '$name' gives another tree than the one that you allowed: it needs your consent again"

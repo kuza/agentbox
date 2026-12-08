@@ -1441,7 +1441,7 @@ test_mcp_git_consent_yes() {
   git_source jira 'url = "https://git.test/jira"' 'subdir = "mcp/jira"'
   config "AB_MCP=jira"
   consent_feed() {
-    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     echo new > "$GIT_REMOTE/mcp/jira/notes.txt"
     remote_commit "$GIT_REMOTE"
     printf 'y\n'
@@ -1516,7 +1516,7 @@ test_mcp_git_consent_screen() {
   config "AB_MCP=jira"
   consent_feed() {
     printf 'y\n'
-    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'n\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
@@ -1574,7 +1574,7 @@ test_mcp_git_consent_changed_files() {
                 "ln -s mcp.sh '$d/pending/jira/link'"; do
     CHANGE="$change"
     consent_feed() {
-      tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+      tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
       eval "$CHANGE"
       printf 'y\n'
     }
@@ -1633,9 +1633,9 @@ test_mcp_git_consent_two_subdirs() {
   git_source b 'url = "https://git.test/tools"' 'subdir = "mcp/b"'
   config "AB_MCP=a b"
   consent_feed() {
-    tty_wait "allow module 'a'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'a'\\? \\[y/N/s\\]" || return 0
     printf 'y\n'
-    tty_wait "allow module 'b'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'b'\\? \\[y/N/s\\]" || return 0
     printf 'y\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
@@ -1674,7 +1674,7 @@ test_mcp_git_consent_answers() {
     rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
     ANSWER="$answer"
     consent_feed() {
-      tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+      tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
       printf '%b' "$ANSWER"
     }
     TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
@@ -1685,7 +1685,7 @@ test_mcp_git_consent_answers() {
   done
   rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
   consent_feed() {
-    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     printf '\x03'
     sleep 0.3
     printf 'y\n'
@@ -1704,7 +1704,7 @@ test_mcp_git_consent_answers() {
   rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
   consent_feed() {
     local pid
-    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     pid="$(main_pid "$AB/run.sh")"
     [[ -n "$pid" ]] && kill -TERM "$pid"
     sleep 3
@@ -1744,7 +1744,7 @@ test_mcp_git_consent_install_steps() {
     rm -rf -- "$d/pending/jira" "$d/records/jira.pending" "$T/fail-mktree"
     CHANGE="$change"
     consent_feed() {
-      tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+      tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
       eval "$CHANGE"
       printf 'y\n'
     }
@@ -1839,7 +1839,7 @@ test_mcp_git_prompt_lock_free() {
   config "AB_MCP=jira"
   consent_feed() {
     local pid p rc=0
-    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     pid="$(main_pid "$AB/run.sh")"
     [[ -n "$pid" ]] && kill -STOP "$pid"
     flock -n "$d/lock" true && touch "$T/lock-free"
@@ -2098,7 +2098,7 @@ test_mcp_git_one_version_per_start() {
   [[ -e "$T/paused" ]] || { fail "start A did not reach the stub"$'\n'"$(sed 's/^/      | /' "$T/out-a")"; touch "$T/go"; wait "$a"; return 0; }
   rm -f -- "$CFG/mcp.git/jira"
   consent_feed() {
-    tty_wait "allow module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'y\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
@@ -2463,7 +2463,7 @@ test_mcp_git_update_screen() {
   config "AB_MCP=jira"
   secrets git_jira_old git_jira_tok
   consent_feed() {
-    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'n\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
@@ -2545,7 +2545,7 @@ LESSSECURE=1
   # A yes installs the update.
   rm -f -- "$T/bin/less"
   consent_feed() {
-    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'y\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
@@ -2792,7 +2792,7 @@ test_mcp_git_update_check_screen() {
   config "AB_MCP=jira"
   printf '%s\n' '#!/bin/sh' > "$AB/check-updates.sh"
   consent_feed() {
-    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'n\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AB_CHECK_UPDATES=1 --
@@ -2805,7 +2805,7 @@ test_mcp_git_update_check_screen() {
   git_record_is "$d/records/jira.pending" "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t2"
   # The next start: no fetch, the screen again. A yes installs the update.
   consent_feed() {
-    tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" || return 0
+    tty_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'y\n'
   }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AB_CHECK_UPDATES=1 --
@@ -4522,18 +4522,21 @@ test_old_files_item_shows_with_count() {
   setup_run "o\nq\n"
   assert_no_out "Remove the old files"
   assert_no_out "o: remove"
-  assert_out "^> a number, e <number>, s or q$"
+  assert_out "^> a number, e <number>, g, s or q$"
   local before; before="$(setup_numbers)"
   old_pypi_group
   setup_run "x\nq\n"
   assert_out "pypi.conf -> pypi.toml"
   assert_out "^  o  Remove the old files of v0.1.x \(1 file\)$"
   assert_out "; o: remove the old files; s: save; q: quit$"
-  assert_out "^> a number, e <number>, o, s or q$"
+  assert_out "^> a number, e <number>, g, o, s or q$"
   assert_eq "$(setup_numbers)" "$before" "the numbers of the entries"
-  # The item comes after the last entry, before the footer.
-  grep -B1 '^  o  Remove' "$T/out" | head -n1 | grep -qE '^ *[0-9]+ ' || fail "no entry before the item"
-  grep -A1 '^  o  Remove' "$T/out" | tail -n1 | grep -q '^number: ' || fail "no footer after the item"
+  # The items (a letter each) come after the last entry, before the
+  # footer, with nothing else between them. The items are g, then o.
+  assert_eq "$(awk '/^ *[0-9]+ / { items = ""; next }
+                    /^number: / { print items; exit }
+                    { items = items (items == "" ? "" : ",") ($0 ~ /^  [a-z]  / ? $1 : "other") }' "$T/out")" \
+    "g,o" "the items between the last entry and the footer"
   printf '%s\n' 'corp.example' > "$CFG/egress.local.d/corp.conf"
   setup_run "q\n"
   assert_out "^  o  Remove the old files of v0.1.x \(2 files\)$"
@@ -4541,7 +4544,7 @@ test_old_files_item_shows_with_count() {
   touch -d '+1 minute' "$CFG/egress.local.d/corp.conf" "$CFG/egress.local.d/pypi.conf"
   setup_run "o\nq\n"
   assert_no_out "Remove the old files"
-  assert_out "^> a number, e <number>, s or q$"
+  assert_out "^> a number, e <number>, g, s or q$"
 }
 
 # The list, the reasons in their order, and the rollback warning; the
@@ -7438,7 +7441,7 @@ test_setup_values_names_input() {
   setup_run " $services \n  redis  \n$forward\ndb=x:1,mq=y:2\n$corp\ne 1 2\ns\n"
   assert_out "corp.net .*cannot be used"
   assert_out "'corp.net' cannot be used"
-  assert_out "a number, e <number>, s or q"
+  assert_out "a number, e <number>, g, s or q"
   grep -qx 'AB_SERVICES = \["redis"\]' "$CFG/config.toml" || fail "value not trimmed: $(grep AB_SERVICES "$CFG/config.toml")"
   grep -qx 'AB_FORWARD = \["db=x:1", "mq=y:2"\]' "$CFG/config.toml" || fail "list: $(grep AB_FORWARD "$CFG/config.toml")"
   grep -q corp "$CFG/config.toml" && fail "a rejected name saved"
@@ -7862,7 +7865,7 @@ test_setup_git_states() {
   compgen -G "$T/ran.*" >/dev/null && fail "code of the module ran: $(ls "$T"/ran.*)"
   # A wrong command names the item a.
   setup_run "x\nq\n"
-  assert_out "a number, e <number>, a <number>, s or q$"
+  assert_out "a number, e <number>, a <number>, g, s or q$"
   # "a" for a module with no item, for a module that is not from git, and
   # for a skill source. The entry of context7 does not toggle it.
   setup_run "a $(setup_entry inst)\na $(setup_entry grafana)\na $(setup_entry dbhub)\na $(setup_entry mattpocock)\n$(setup_entry context7)\nq\n"
@@ -7977,7 +7980,7 @@ test_setup_git_install_and_allow() {
   n="$(setup_entry jira)"
   FIFO_TTY=1 fifo_setup_start
   fifo_send "a $n\n"
-  fifo_wait "allow module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  fifo_wait "allow module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
   [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran before the yes"
   assert_out "agentbox: MCP module 'jira': git clone https://git\\.test/jira"
   assert_out "agentbox: MCP module 'jira' from git asks for your consent:"
@@ -7988,7 +7991,7 @@ test_setup_git_install_and_allow() {
   assert_no_out "nothing to install"
   [[ -f "$d/records/jira.pending" ]] || fail "no pending version after a no"
   fifo_send "a $n\n"
-  fifo_wait_n 2 "allow module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  fifo_wait_n 2 "allow module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
   assert_eq "$(grep -c 'git clone' "$T/out")" 1 "the clones"
   fifo_send "y\n"
   fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7}$" || { fifo_setup_end; return 0; }
@@ -8036,6 +8039,8 @@ test_setup_git_allow_no_consent() {
   fifo_send "a $n\n"
   fifo_wait "allow module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
   assert_out "agentbox fetches its recorded commit ${commit:0:7} for your consent"
+  # "no consent": no start shows this screen, so the prompt has no "s".
+  assert_no_out "s skips this version"
   assert_out "  origin: +https://git\\.test/jira, commit ${commit:0:7}$"
   assert_out "a yes replaces the installed version now"
   fifo_send "y\n"
@@ -8073,7 +8078,7 @@ test_setup_git_allow_update() {
   fifo_wait "^ +from git, https://git\\.test/jira, commit ${old:0:7} · the update: commit ${commit:0:7} · a $n: Allow the update$" \
     || { fifo_setup_end; return 0; }
   fifo_send "a $n\n"
-  fifo_wait "allow the update of module 'jira'\\? \\[y/N\\]" || { fifo_setup_end; return 0; }
+  fifo_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
   assert_out "an update of MCP module 'jira' from git asks for your consent"
   assert_out "^    \\+ egress host api\\.jira\\.example"
   fifo_send "y\n"
@@ -8175,6 +8180,365 @@ test_setup_git_item_clone_fails() {
   assert_out "git cannot clone https://git\\.test/jira"
   assert_no_out "nothing to install"
   assert_out "a [0-9]+: Install and allow$"
+}
+
+# The item "g" (Add a module from git) refuses each bad value before the
+# write, with the reason. These rules refuse a value:
+#   - the URL rules;
+#   - the name rule ("--", "-" at the end, "git");
+#   - a source file that exists;
+#   - a shared module (also context7), or a module in mcp.local/;
+#   - the data of an earlier module from git, with the paths;
+#   - a subdir with "..".
+# The item does not ask for a ref. An empty URL adds nothing. A control
+# character from the keyboard fails at the URL. A byte that is not UTF-8
+# fails at the TOML read. A skip record alone does not refuse a name: the
+# item removes it. A start removes the temporary files .add-* that a stop
+# left.
+test_setup_git_add_refusals() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local src="$CFG/mcp-modules.local.d" u=https://git.test/x
+  git_source taken 'url = "https://git.test/taken"'
+  manifest_module mine 'format = 1' '[[servers]]' 'name = "mine"' 'url = "https://mine.example/mcp"'
+  git_version "$CFG" old https://git.test/old
+  setup_run "g\n\ng\nfile:///tmp/x\ng\n/tmp/x\ng\nhttps://me@git.test/x\ng\nssh://u:pw@git.test/x\ng\n-x\nq\n"
+  assert_rc 0
+  assert_out "URL of the git repository \\(https://, ssh:// or user@host:path; empty: cancel\\): +nothing added$"
+  assert_out "not added: url: 'file:///tmp/x' is not a URL that agentbox accepts"
+  assert_out "not added: url: '/tmp/x' is not a URL that agentbox accepts"
+  assert_out "not added: url: the URL has a user name, a password or a token before '@'"
+  assert_out "not added: url: the URL has a password or a token \\(user:password@\\)"
+  assert_no_out "pw@|me@git"
+  assert_out "not added: url: '-x' is not a URL that agentbox accepts"
+  setup_run "g\n$u\nBad\ng\n$u\njira--x\ng\n$u\njira-\ng\n$u\ngit\ng\n$u\ntaken\ng\n$u\ngrafana\ng\n$u\ncontext7\ng\n$u\nmine\ng\n$u\nold\nq\n"
+  assert_rc 0
+  assert_out "not added: the name 'Bad' must have only a-z, 0-9 and single '-' characters, with no '-' at the end$"
+  assert_out "not added: the name 'jira--x' must have only"
+  assert_out "not added: the name 'jira-' must have only"
+  assert_out "not added: the name 'git' is not allowed for a module$"
+  assert_out "not added: the source file $src/taken\\.toml exists already$"
+  assert_out "not added: 'grafana' is the name of a shared module of agentbox$"
+  assert_out "not added: 'context7' is the name of a shared module of agentbox$"
+  assert_out "not added: 'mine' is the name of your module in $CFG/mcp\\.local$"
+  assert_out "not added: the data of an earlier module from git 'old' is still in $CFG: mcp\\.git/old mcp\\.git\\.d/versions/old\\.$GIT_TREE and 2 more\\. Use another name\\.$"
+  setup_run "g\n$u\njira\nmcp/../x\ng\n$u\njira\n/\nq\n"
+  assert_rc 0
+  assert_out "not added: subdir 'mcp/\\.\\./x' must not have a '\\.\\.' part$"
+  assert_out "not added: subdir '/' must be a plain path in the repository$"
+  assert_no_out "[^a-z]ref[^a-z]|git clone|asks for your consent"
+  assert_eq "$(ls -A "$src" | paste -sd' ')" "taken.toml" "the source files"
+  assert_eq "$(cat "$src/taken.toml")" 'url = "https://git.test/taken"' "the source file that exists"
+  assert_no_out "changed, not saved"
+  assert_out "  g  Add a module from git$"
+  assert_out "; g: add a module from git; s: save; q: quit$"
+  # A control character (DEL) from the keyboard: refused at the URL.
+  setup_run "g\nhttps://git.test/a\x7fb\nq\n"
+  assert_out "not added: url: '.*' is not a URL that agentbox accepts"
+  assert_no_out "name of the module"
+  # A byte that is not UTF-8, in the C locale: the TOML read refuses it.
+  printf 'g\nhttps://git.test/a\xffb\nlatin\n\nq\n' | env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+    LC_ALL=C bash "$AB/agentbox" setup > "$T/out" 2>&1
+  assert_out "not added: url: the TOML reader refuses the value: not valid UTF-8"
+  [[ ! -e "$src/latin.toml" ]] || fail "a source file that is not UTF-8"
+  assert_eq "$(ls -A "$src" | paste -sd' ')" "taken.toml" "the source files after the refusals"
+  # A skip record alone: the item removes it and adds the module.
+  printf '%s\n' MODULE=lone URL=https://git.test/lone SUBDIR= "TREE=$GIT_TREE" "COMMIT=$GIT_COMMIT" \
+    > "$CFG/mcp.git.d/records/lone.skip"
+  setup_run "g\n$u\nlone\n\nq\n"
+  assert_out "agentbox: wrote $src/lone\\.toml$"
+  [[ ! -e "$CFG/mcp.git.d/records/lone.skip" ]] || fail "the skip record of lone stays"
+  # A start removes the temporary files of the item, and only these.
+  : > "$src/.add-x.AbC123"
+  mkdir -p "$src/.add-dir"
+  ab_run --
+  [[ ! -e "$src/.add-x.AbC123" ]] || fail "the temporary file stays"
+  [[ -d "$src/.add-dir" ]] || fail "a directory .add-dir went"
+  # Also with no source file: only a temporary file.
+  rm -f -- "$src"/*.toml
+  : > "$src/.add-y.AbC123"
+  ab_run --
+  assert_rc 0
+  assert_no_out "unbound variable"
+  [[ ! -e "$src/.add-y.AbC123" ]] || fail "the temporary file stays with no source file"
+  # A format character (U+202E) from the keyboard: the reason of the TOML
+  # reader.
+  setup_run "g\nhttps://git.test/a\xe2\x80\xaeb\nbidi\n\nq\n"
+  assert_out "not added: url: the TOML reader refuses the value: the control character <U\\+202E> in a value is not allowed"
+  [[ ! -e "$src/bidi.toml" ]] || fail "a source file with U+202E"
+  return 0
+}
+
+# The item "g" with a yes (FIFO): it asks for the URL, the name and the
+# subdir, writes the source file, clones the module and shows the consent
+# screen. A yes installs at once. A URL with a '"' and a '\' gives a
+# source file that the start reads.
+test_setup_git_add_yes() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local src="$CFG/mcp-modules.local.d" commit tree
+  git_remote jira mcp/jira
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:mcp/jira)"
+  FIFO_TTY=1 fifo_setup_start
+  fifo_send "g\n"
+  fifo_wait "URL of the git repository" || { fifo_setup_end; return 0; }
+  fifo_send "  https://git.test/jira \n"
+  fifo_wait "name of the module" || { fifo_setup_end; return 0; }
+  fifo_send "jira\n"
+  fifo_wait "directory of the module in the repository" || { fifo_setup_end; return 0; }
+  fifo_send "/mcp//jira/\n"
+  fifo_wait "allow module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
+  assert_out "agentbox: wrote $src/jira\\.toml$"
+  assert_out "agentbox: MCP module 'jira': git clone https://git\\.test/jira"
+  assert_out "  origin: +https://git\\.test/jira, commit ${commit:0:7}, directory mcp/jira$"
+  assert_out "agentbox: s skips this version: no start asks again until a new version comes\\.$"
+  fifo_send "y\n"
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7}$" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_rc 0
+  assert_out "is installed; add it to AB_MCP to use it"
+  assert_eq "$(cat "$src/jira.toml")" '# The source of MCP module jira, from agentbox setup.
+url = "https://git.test/jira"
+subdir = "mcp/jira"' "the source file"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$tree" "the link"
+  # The TOML string of a URL with '"' and '\': the start reads the URL.
+  setup_run "g\nhttps://git.test/a\"b\\\\c\nquote\n\nq\n"
+  assert_out "agentbox: wrote $src/quote\\.toml$"
+  config "AB_MCP=quote"
+  ab_run --
+  assert_out "git clone https://git\\.test/a\"b\\\\c"
+}
+
+# The item "g" with a no, and with no network (FIFO): the source file
+# stays, and the menu shows the module in its state with its item.
+test_setup_git_add_no() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local src="$CFG/mcp-modules.local.d" commit
+  git_remote jira
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  FIFO_TTY=1 fifo_setup_start
+  fifo_send "g\nhttps://git.test/jira\njira\n\n"
+  fifo_wait "allow module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
+  fifo_send "n\n"
+  fifo_wait "^ +from git, https://git\\.test/jira, commit ${commit:0:7} · a [0-9]+: Allow this module$" || { fifo_setup_end; return 0; }
+  assert_out "agentbox: MCP module 'jira' waits for your consent$"
+  # No network: the clone fails.
+  fifo_send "g\nhttps://git.test/none\nnone\n\n"
+  fifo_wait "git cannot clone https://git\\.test/none" || { fifo_setup_end; return 0; }
+  fifo_wait "^ +from git, https://git\\.test/none · a [0-9]+: Install and allow$" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_rc 0
+  assert_eq "$(cat "$src/jira.toml" 2>/dev/null | sed -n 2p)" 'url = "https://git.test/jira"' "the source file after a no"
+  assert_eq "$(cat "$src/none.toml" 2>/dev/null | sed -n 2p)" 'url = "https://git.test/none"' "the source file with no network"
+  assert_no_out "nothing to install"
+  [[ ! -e "$CFG/mcp.git/jira" && ! -e "$T/ran-jira" ]] || fail "installed after a no"
+  ls -A "$src" | grep -q '^\.add' && fail "a temporary file stays in $src"
+  return 0
+}
+
+# The quiet no at a start: the answer "s" skips the version. The pending
+# version stays, with a skip record. The next start at a terminal shows no
+# screen. A new version (here a changed source that gives another tree)
+# asks again. The next start removes the skip record of the old tree.
+test_mcp_git_skip_version() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" commit tree
+  git_remote jira
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  skip_feed() {
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
+    printf '%s\n' "$SKIP_ANSWER"
+  }
+  SKIP_ANSWER=s TTY_FEED=skip_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "you skipped MCP module 'jira' at commit ${commit:0:7}\\. No start asks again until a new version comes\\. Run agentbox setup to allow it\\."
+  assert_eq "$(cat "$d/records/jira.skip" 2>/dev/null)" "MODULE=jira
+URL=https://git.test/jira
+SUBDIR=
+TREE=$tree
+COMMIT=$commit" "the skip record"
+  [[ -f "$d/records/jira.pending" && ! -e "$CFG/mcp.git/jira" ]] || fail "the pending version after a skip"
+  assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories"
+  # The next start: no screen, and the skip record stays.
+  SKIP_ANSWER=y TTY_FEED=skip_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_no_out "asks for your consent|git clone"
+  assert_out "it is not allowed yet; run agentbox setup"
+  [[ -f "$d/records/jira.skip" ]] || fail "the skip record is gone after a start"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after a skip"
+  # A new version: another commit with another tree, through a ref.
+  echo new > "$GIT_REMOTE/new.txt"
+  remote_commit "$GIT_REMOTE"
+  git_source jira 'url = "https://git.test/jira"' 'ref = "main"'
+  SKIP_ANSWER=n TTY_FEED=skip_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira' waits for your consent: run agentbox setup to allow it"
+  ab_run --
+  [[ ! -e "$d/records/jira.skip" ]] || fail "the skip record of the old tree stays"
+  [[ -f "$d/records/jira.pending" ]] || fail "no pending version"
+}
+
+# The quiet no of an update, and the menu after a skip. The answer "s" at
+# the update prompt of an item skips the update. A start with no terminal
+# then gives no "update waits" warning, and a start at a terminal shows no
+# screen. The menu shows the skip in the line under the entry. Its item
+# still shows the screen, and a yes installs the update and removes the
+# skip record.
+test_setup_git_skip_update() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local d="$CFG/mcp.git.d" n commit tree
+  setup_git_remote_install jira
+  [[ -L "$CFG/mcp.git/jira" ]] || { fail "no install"$'\n'"$(sed 's/^/      | /' "$T/out")"; return 0; }
+  printf '%s\n' 'format = 1' 'egress = ["api.jira.example"]' '[[servers]]' 'url = "https://jira.example/mcp"' \
+    > "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  git_source jira 'url = "https://git.test/jira"' 'ref = "main"'
+  config "AB_MCP=jira"
+  ab_run --
+  assert_out "an update of MCP module 'jira' waits for your consent"
+  n="$(setup_entry jira)"
+  setup_run_tty "a $n\ns\nq\n"
+  assert_rc 0
+  assert_out "allow the update of module 'jira'\\? \\[y/N/s\\]"
+  assert_out "you skipped the update of MCP module 'jira' to commit ${commit:0:7}\\. No start asks again until a new version comes\\. Its item stays in the menu\\. The installed version stays in use\\.$"
+  assert_out "^ +from git, https://git\\.test/jira, commit [0-9a-f]{7} · the update: commit ${commit:0:7} · skipped: no start asks for this version · a $n: Allow the update$"
+  [[ -f "$d/records/jira.skip" ]] || fail "no skip record"
+  ab_run --
+  assert_rc 0
+  assert_no_out "an update of MCP module 'jira' waits"
+  tty_run 'y\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_no_out "asks for your consent"
+  [[ -f "$d/records/jira.skip" ]] || fail "the skip record is gone after a start"
+  # The item still shows the screen, and a yes installs the update.
+  setup_run_tty "a $n\ny\nq\n"
+  assert_rc 0
+  assert_out "an update of MCP module 'jira' from git asks for your consent"
+  assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$tree" "the link"
+  [[ ! -e "$d/records/jira.skip" && ! -e "$d/records/jira.pending" ]] || fail "the skip record or the pending record stays"
+}
+
+# The rules of the skip record and of the write of mcp_git_add, as units.
+# A skip record applies only with the TREE, the URL and the SUBDIR of the
+# pending record. The write of the source file never replaces a file that
+# comes during the write (ln).
+test_mcp_git_skip_add_units() {
+  setup "${FUNCNAME[0]}"
+  local out
+  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    set -uo pipefail
+    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
+    source "$AB/lib/git-source.sh"; source "$AB/lib/mcp.sh"; source "$AB/lib/mcp-git.sh"
+    d="$USER_MCP_GIT_DATA"
+    mkdir -p "$d/pending/jira" "$d/records"
+    printf '%s\n' URL=https://git.test/jira REF= SUBDIR=mcp "COMMIT=$GIT_COMMIT" "TREE=$GIT_TREE" > "$d/records/jira.pending"
+    skip() {  # <url> <subdir> <tree>
+      printf '%s\n' MODULE=jira "URL=$1" "SUBDIR=$2" "TREE=$3" "COMMIT=$GIT_COMMIT" > "$d/records/jira.skip"
+      if mcp_git_skipped jira; then echo yes; else echo no; fi
+    }
+    skip https://git.test/jira mcp "$GIT_TREE"
+    skip https://git.test/other mcp "$GIT_TREE"
+    skip https://git.test/jira other "$GIT_TREE"
+    skip https://git.test/jira mcp fedcba9876543210fedcba9876543210fedcba98
+    # A file of the name comes after the checks, before the ln.
+    toml_load() { echo 'url = "x"' > "$USER_MCP_SOURCES_DIR/race.toml"; }
+    rc=0; mcp_git_add race https://git.test/race "" || rc=$?
+    echo "race $rc $MCP_GIT_REASON"
+    cat "$USER_MCP_SOURCES_DIR/race.toml"
+    ls -A "$USER_MCP_SOURCES_DIR"
+  )"
+  assert_eq "$out" "yes
+no
+no
+no
+race 2 the source file $CFG/mcp-modules.local.d/race.toml exists already
+url = \"x\"
+race.toml" "the skip rules and the race"
+}
+
+# The screen keeps the tree, the commit, the URL and the SUBDIR of the
+# pending version in memory. If the pending record changes before the
+# answer, "s" writes no skip record, and "y" installs nothing. Only the
+# exact answer "s" skips: "sure" is a no.
+test_mcp_git_skip_changed() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  change_feed() {
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
+    [[ -z "$CHANGE" ]] || sed -i "$CHANGE" "$d/records/jira.pending"
+    printf '%s\n' "$ANSWER"
+  }
+  CHANGE='s|^URL=.*|URL=ssh://git.test/jira|' ANSWER=s TTY_FEED=change_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "the pending version of module 'jira' changed; look at it again"
+  assert_no_out "you skipped"
+  [[ ! -e "$d/records/jira.skip" ]] || fail "a skip record after a changed URL"
+  CHANGE="s|^COMMIT=.*|COMMIT=fedcba9876543210fedcba9876543210fedcba98|" ANSWER=s TTY_FEED=change_feed \
+    tty_run '' AB_WARNINGS_ASK=0 --
+  assert_out "the pending version of module 'jira' changed; look at it again"
+  [[ ! -e "$d/records/jira.skip" ]] || fail "a skip record after a changed commit"
+  CHANGE='s|^SUBDIR=.*|SUBDIR=x|' ANSWER=y TTY_FEED=change_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_out "the pending version of module 'jira' changed; look at it again"
+  assert_no_out "is installed"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after a changed SUBDIR"
+  CHANGE='' ANSWER=sure TTY_FEED=change_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_out "agentbox: MCP module 'jira' waits for your consent"
+  [[ ! -e "$d/records/jira.skip" ]] || fail "\"sure\" skipped the version"
+}
+
+# A skipped update (a skip record that matches the pending record). A
+# manual run of check-updates.sh gives one line for it. A start with no
+# terminal says nothing. A start at a terminal shows no screen, but it
+# still runs the manifest check: a refused manifest removes the update.
+test_mcp_git_skip_update_check() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" other=fedcba9876543210fedcba9876543210fedcba98
+  git_module upd 'format = 1' '[[servers]]' 'url = "https://u.example/mcp"'
+  git_pending upd
+  sed -i "s/^TREE=.*/TREE=$other/" "$d/records/upd.pending"
+  printf '%s\n' MODULE=upd URL=https://git.test/upd SUBDIR= "TREE=$other" "COMMIT=$GIT_COMMIT" > "$d/records/upd.skip"
+  config "AB_MCP=upd"
+  printf '%s\n' '#!/bin/sh' 'exit 7' > "$T/bin/curl"
+  chmod +x "$T/bin/curl"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/check-updates.sh" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  assert_out "agentbox: MCP module 'upd': you skipped its update to commit ${GIT_COMMIT:0:7}\\. Run agentbox setup to allow it\\."
+  assert_no_out "an update of MCP module 'upd' waits"
+  ab_run --
+  assert_rc 0
+  assert_no_out "you skipped|an update of MCP module 'upd' waits"
+  # MCP_GIT_NOW from the environment does not make a start a manual run.
+  ab_run MCP_GIT_NOW=1 --
+  assert_rc 0
+  assert_no_out "you skipped|an update of MCP module 'upd' waits"
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  printf '%s\n' 'format = 1' 'egress = [".com"]' '[[servers]]' 'url = "https://u.example/mcp"' \
+    > "$d/pending/upd/module.toml"
+  tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_no_out "asks for your consent"
+  assert_out "the manifest of module 'upd' fails a check"
+  [[ ! -e "$d/records/upd.pending" && ! -e "$d/pending/upd" ]] || fail "the refused update stays"
 }
 
 # MCP_GIT_MENU in the environment does not put a start in the mode of
@@ -9200,7 +9564,7 @@ test_updates_mcp_git_manual() {
   # At a terminal: the update screen. A no keeps the update waiting.
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   : > "$T/out"
-  { tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" && printf 'n\n'; sleep 1; } \
+  { tty_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" && printf 'n\n'; sleep 1; } \
     | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
       PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
   RC=$?
@@ -9220,7 +9584,7 @@ test_updates_mcp_git_manual() {
   : > "$CFG/config.toml"
   config "AB_MCP=jira"
   : > "$T/out"
-  { tty_wait "allow the update of module 'jira'\\? \\[y/N\\]" && printf 'y\n'; sleep 1; } \
+  { tty_wait "allow the update of module 'jira'\\? \\[y/N/s\\]" && printf 'y\n'; sleep 1; } \
     | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
       PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
   RC=$?
