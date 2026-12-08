@@ -179,9 +179,20 @@ setup_git_text() {  # <name>
       echo "(not allowed yet) the files of its version are gone" ;;
     removed)
       [[ -z "${SETUP_GIT_CLASH[$1]}" ]] || return 1
-      echo "removed: the next start removes it" ;;
+      setup_git_removed "$1" ;;
     *) return 1 ;;
   esac
+}
+
+# The text of a module from git <name> in the state "removed". The start
+# removes it only when its source file is surely gone (mcp_git_source_gone).
+# A dangling link, or a directory that agentbox cannot read, keeps it.
+setup_git_removed() {  # <name>
+  if mcp_git_source_gone "$1"; then
+    echo "removed: the next start removes it"
+  else
+    echo "removed: its source file is not a file that agentbox can read; the files stay"
+  fi
 }
 
 # 0 if module from git <name> can come on with no read of its manifest:
@@ -211,7 +222,11 @@ setup_git_line() {  # <name> <n>
   if [[ "${SETUP_GIT[$1]}" == "bad source" && -n "${SETUP_GIT_CLASH[$1]}" ]]; then
     line+=" · NOT USABLE: name clash with $(setup_git_clash "$1")"
   elif [[ "${SETUP_GIT[$1]}" == removed && -n "${SETUP_GIT_CLASH[$1]}" ]]; then
-    line+=" · removed: the next start removes it · NOT USABLE until then: the start leaves out both modules '$1'"
+    if mcp_git_source_gone "$1"; then
+      line+=" · $(setup_git_removed "$1") · NOT USABLE until then: the start leaves out both modules '$1'"
+    else
+      line+=" · $(setup_git_removed "$1") · NOT USABLE: the start leaves out both modules '$1'"
+    fi
   fi
   [[ -z "${SETUP_GIT_SKIP[$1]-}" ]] || line+=" · skipped: no start asks for this version"
   item="$(setup_git_item "$1")" && line+=" · a $2: $item"

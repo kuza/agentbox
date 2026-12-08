@@ -1057,15 +1057,24 @@ mcp_config_keys_text() {  # <mcp.sh>
 # start leaves out that module too. One warning names both. Its owner key
 # goes into MCP_SKIPPED, so its sidecars and host services stay.
 #
+# The sync of this start removed module <name> (MCP_GIT_REMOVED): its
+# warning came then. If no other module has the name, the start leaves it
+# out with no second warning.
+#
 # No Python: the start stops.
 mcp_init_git() {  # <name>
-  local rc=0 key from files src="$USER_MCP_SOURCES_DIR/$1.toml"
+  local rc=0 key from why src="$USER_MCP_SOURCES_DIR/$1.toml"
   mcp_git_state "$1" || rc=$?
   if (( rc == 3 )); then
     toml_no_python "read $src"
     exit 2
   fi
-  (( rc == 0 )) || return 1
+  if (( rc )); then
+    # The sync of this start removed the module, and gave the warning. No
+    # other module has the name: no second warning.
+    [[ -n "${MCP_GIT_REMOVED[$1]+x}" ]] && ! mcp_find "$1" >/dev/null && return 0
+    return 1
+  fi
   key="$(mcp_owner_key "$1" git)"
   from="from git${MCP_GIT_ORIGIN:+, $MCP_GIT_ORIGIN}"
   case "$MCP_GIT_STATE" in
@@ -1100,16 +1109,25 @@ mcp_init_git() {  # <name>
     "not allowed yet"|"no consent")
       ab_warn "MCP module '$1' ($from) left out of this session: it is not allowed yet;" \
               "run agentbox setup to read it and allow it" ;;
-    # Until the removal (design 9) comes, the files of the module stay:
-    # the link, or else the data in mcp.git.d/.
+    # The removal (mcp_git_remove) runs in the sync of a start. Its files
+    # stay here at agentbox login, or when another start uses them. When
+    # the sync gave its warning, only a name clash gets a warning here.
+    # A dangling source link stops the removal, and so does a directory
+    # that agentbox cannot read. Then the warning names the path.
     removed)
-      if [[ -n "$MCP_GIT_HAS_LINK" ]]; then files="$USER_MCP_GIT_DIR/$1"; else files="$USER_MCP_GIT_DATA"; fi
+      if mcp_git_source_gone "$1"; then
+        why="is gone, and a later start removes the module from git"
+      else
+        why="is not a file that agentbox can read, so agentbox keeps the files of the module from git"
+      fi
       if [[ -n "$MCP_GIT_CLASH" ]]; then
         ab_warn "MCP modules '$1' ($from) and '$1' ($MCP_GIT_CLASH) left out of this session: they have one name." \
-                "The source file $src of the module from git is gone, and its files stay in $files"
-      else
+                "The source file $src of the module from git $why"
+      elif ! mcp_git_source_gone "$1"; then
+        ab_warn "MCP module '$1' ($from) left out of this session: its source file $src $why"
+      elif [[ -z "${MCP_GIT_REMOVED[$1]+x}" ]]; then
         ab_warn "MCP module '$1' ($from) left out of this session: its source file $src is gone;" \
-                "its files stay in $files"
+                "a later start removes it"
       fi ;;
   esac
   return 0
@@ -1425,22 +1443,36 @@ mcp_index_tree() {  # <tree> [--check]
 # With Python, also from each manifest, and the for_each secrets of the
 # settings in <values> (the values of config.toml; no <values>: agentbox
 # cannot read UNINSTALL_CONFIG). A module of the old format is not here (uninstall reads
-# its mcp.sh as text). Needs lib/egress.sh (egress_host_ok).
-mcp_uninstall_names() {  # images|secrets [<values>]
-  local fields=images d f k v name cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules"
+# its mcp.sh as text). Needs lib/egress.sh (egress_host_ok). The kinds:
+#   images      the images of the shared modules and of the modules in
+#               mcp.local/
+#   git-images  the images of the modules from git: the manifests in
+#               mcp.git/ and the index files in modules/git/ of the cache.
+#               An image that the kind images gives too is not here.
+#   secrets     the secrets of all modules, also of the modules from git
+mcp_uninstall_names() {  # images|git-images|secrets [<values>]
+  local fields=images what=images d f k v name ix cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules"
   # <the reason>, <the module>: for_each secrets that can stay.
   local keep="agentbox: %s, so it removes only the secrets of the list settings of MCP module '%s' that its index has. If you have other such secrets, remove them yourself (podman secret ls).\n"
-  # Not mcp.git/: uninstall does not read the modules from git yet.
-  local -a dirs=("$USER_MCP_DIR" "$SCRIPT_DIR/mcp") MCP_DIRS=() names=() pairs=() w=()
+  # mcp.git/ is a directory of its own: a module from git and a module of
+  # yours can have one name.
+  local -a dirs=("$USER_MCP_DIR" "$SCRIPT_DIR/mcp") files=() MCP_DIRS=() names=() pairs=() w=()
   local i
-  [[ "$1" == images ]] || fields="secrets own_secrets caller_secret secrets.for_each"
-  for f in "$SCRIPT_DIR"/mcp/*/module.index "$cache"/*; do
+  case "$1" in
+    images) files=("$SCRIPT_DIR"/mcp/*/module.index "$cache"/*) ;;
+    git-images) dirs=("$USER_MCP_GIT_DIR"); files=("$cache"/git/*) ;;
+    *)
+      fields="secrets own_secrets caller_secret secrets.for_each" what=secrets
+      dirs+=("$USER_MCP_GIT_DIR")
+      files=("$SCRIPT_DIR"/mcp/*/module.index "$cache"/* "$cache"/git/*) ;;
+  esac
+  for f in "${files[@]}"; do
     name="${f%/module.index}"; name="${name##*/}"
     # A name with a dot is a temporary file of mcp_index_save.
     [[ -f "$f" && "$name" =~ $AB_NAME_RE ]] || continue
     # A damaged file (status 1) gives the pairs that it has.
     mcp_index_read "$f" pairs || (( $? == 1 )) || {
-      echo "agentbox: cannot read $f, so its $1 stay: if they are on this host, remove them yourself (podman ${1/secrets/secret ls})." >&2
+      echo "agentbox: cannot read $f, so its $what stay: if they are on this host, remove them yourself (podman ${what/secrets/secret ls})." >&2
       continue
     }
     for (( i = 0; i < ${#pairs[@]}; i += 2 )); do
@@ -1457,17 +1489,20 @@ mcp_uninstall_names() {  # images|secrets [<values>]
       [[ -f "$f" && "$name" =~ $AB_NAME_RE ]] || continue
       if ! mcp_load "$name" --declared; then
         # The release index is of the shared module, not of yours.
-        if [[ -f "$cache/$name" || ( "$d" != "$USER_MCP_DIR" && -f "$SCRIPT_DIR/mcp/$name/module.index" ) ]]; then
+        ix="$cache/$name"
+        [[ "$d" != "$USER_MCP_GIT_DIR" ]] || ix="$cache/git/$name"
+        if [[ -f "$ix" || ( "$d" == "$SCRIPT_DIR/mcp" && -f "$SCRIPT_DIR/mcp/$name/module.index" ) ]]; then
           # The index has only the for_each names of the starts and of
           # setup, not those of a token from before v0.2.1.
-          [[ "$1" != secrets ]] || ! grep -qE '^[[:space:]]*for_each[[:space:]]*=' "$f" ||
+          [[ "$what" != secrets ]] || ! grep -qE '^[[:space:]]*for_each[[:space:]]*=' "$f" ||
             printf "$keep" "$MCP_PROBLEM" "$name" >&2
         else
-          echo "agentbox: $MCP_PROBLEM. There is no index of MCP module '$name' (in $SCRIPT_DIR/mcp or $cache) either, so agentbox keeps its $1. If they are on this host, remove them yourself (podman ${1/secrets/secret ls})." >&2
+          if [[ "$d" == "$USER_MCP_GIT_DIR" ]]; then ix="$cache/git"; else ix="$SCRIPT_DIR/mcp or $cache"; fi
+          echo "agentbox: $MCP_PROBLEM. There is no index of MCP module '$name' (in $ix) either, so agentbox keeps its $what. If they are on this host, remove them yourself (podman ${what/secrets/secret ls})." >&2
         fi
         continue
       fi
-      if [[ "$1" == images ]]; then
+      if [[ "$what" == images ]]; then
         names+=(${MCP_IMAGES[@]+"${MCP_IMAGES[@]}"})
         continue
       fi
@@ -1494,6 +1529,12 @@ mcp_uninstall_names() {  # images|secrets [<values>]
       )
     done
   done
+  if [[ "$1" == git-images ]]; then
+    # An image of both kinds goes into the kind images only.
+    LC_ALL=C comm -23 <(printf '%s\n' ${names[@]+"${names[@]}"} | grep -E '^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$' | LC_ALL=C sort -u) \
+      <(mcp_uninstall_names images 2>/dev/null | LC_ALL=C sort -u) || true
+    return 0
+  fi
   printf '%s\n' ${names[@]+"${names[@]}"} | grep -E '^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$' | sort -u || true
 }
 

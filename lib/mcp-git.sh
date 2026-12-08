@@ -15,7 +15,8 @@
 # asks it the state of a name (mcp_git_state), the version directory of a
 # name (mcp_git_link), and if a version has a valid consent
 # (mcp_git_consent_ok). The start calls mcp_git_sync. The sync removes
-# what a stop left (mcp_git_cleanup). It installs again a version whose
+# what a stop left (mcp_git_cleanup), and each module whose source file
+# is gone (mcp_git_remove). It installs again a version whose
 # files are gone. It fetches a module that is not installed, whose source
 # changed, or that has a new version (the update check, mcp_git_check_due),
 # into its pending directory. At a terminal it shows the
@@ -270,12 +271,13 @@ mcp_git_has_pending() {  # <name>
 }
 
 # 0 if agentbox has data of module <name> on disk: the link, a record or
-# the pending directory.
+# the pending directory. A skip record alone is not data of a module, as
+# in mcp_git_old_data.
 mcp_git_has_data() {  # <name>
   local f
   [[ -L "$USER_MCP_GIT_DIR/$1" || -e "$USER_MCP_GIT_DIR/$1" || -e "$USER_MCP_GIT_DATA/pending/$1" ]] && return 0
   for f in "$USER_MCP_GIT_DATA/records/$1".*; do
-    [[ -e "$f" ]] && return 0
+    [[ -e "$f" && "$f" != "$USER_MCP_GIT_DATA/records/$1.skip" ]] && return 0
   done
   return 1
 }
@@ -356,8 +358,8 @@ mcp_git_state() {  # <name>
 #   - a shared module (also context7) or a module in mcp.local/;
 #   - data of an earlier module from git with that name (the state
 #     "removed", mcp_git_old_data). Its records could install the earlier
-#     version again. A skip record alone does not refuse the name:
-#     mcp_git_add removes it.
+#     version again. The next start removes the data (mcp_git_remove). A
+#     skip record alone does not refuse the name: mcp_git_add removes it.
 mcp_git_add_name_ok() {  # <name>
   local src="$USER_MCP_SOURCES_DIR/$1.toml" more=""
   MCP_GIT_REASON=""
@@ -373,7 +375,12 @@ mcp_git_add_name_ok() {  # <name>
     MCP_GIT_REASON="'$1' is the name of your module in $USER_MCP_DIR"
   elif mcp_git_old_data "$1"; then
     (( ${#MCP_GIT_OLD[@]} <= 2 )) || more=" and $(( ${#MCP_GIT_OLD[@]} - 2 )) more"
-    MCP_GIT_REASON="the data of an earlier module from git '$1' is still in $AB_HOME_DIR: ${MCP_GIT_OLD[*]:0:2}$more. Use another name."
+    MCP_GIT_REASON="the data of an earlier module from git '$1' is still in $AB_HOME_DIR: ${MCP_GIT_OLD[*]:0:2}$more."
+    if mcp_git_source_gone "$1"; then
+      MCP_GIT_REASON+=" The next start of agentbox removes it. Then you can use the name, or use another name now."
+    else
+      MCP_GIT_REASON+=" agentbox cannot read $USER_MCP_SOURCES_DIR, so no start removes it. Use another name."
+    fi
   fi
   [[ -z "$MCP_GIT_REASON" ]] || return 2
 }
@@ -1685,6 +1692,131 @@ mcp_git_cleanup() {  # <name>
   mcp_git_use_excl rm -rf -- "${gone[@]}" 2>/dev/null || true
 }
 
+# --- The removal (design 9) --------------------------------------------------
+
+# 0 if the source file of module <name> is surely gone. Then agentbox can
+# read the directory of the source files, or the directory does not exist.
+# Also, the path does not exist in any form. A dangling link gives 1, and
+# so does a directory that agentbox cannot read. Then no removal runs.
+mcp_git_source_gone() {  # <name>
+  local dir="$USER_MCP_SOURCES_DIR" src="$USER_MCP_SOURCES_DIR/$1.toml"
+  if [[ -e "$dir" || -L "$dir" ]]; then
+    [[ -d "$dir" && -r "$dir" && -x "$dir" ]] || return 1
+  fi
+  [[ ! -e "$src" && ! -L "$src" ]]
+}
+
+# The names that the sync removes (mcp_git_remove), one on each line. Such
+# a name has data of a module from git on disk: a link in mcp.git/, a
+# pending directory, a version directory or a record. Its source file is
+# surely gone (mcp_git_source_gone).
+mcp_git_removal_names() {
+  local f n d="$USER_MCP_GIT_DATA"
+  local -A seen=()
+  for f in "$USER_MCP_GIT_DIR"/* "$d"/pending/* "$d"/versions/* "$d"/records/*; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    n="${f##*/}"
+    n="${n%%.*}"
+    [[ -z "${seen[$n]+x}" ]] || continue
+    seen[$n]=1
+    mcp_git_name_ok "$n" && mcp_git_source_gone "$n" || continue
+    printf '%s\n' "$n"
+  done
+}
+
+# The Podman secrets of module <name> that are on this host go into
+# MCP_GIT_SECRETS. The names come from its cache index (modules/git/<name>,
+# also the for_each names) and from the manifest of its link. Without
+# Python, only the index gives names. If podman cannot list the secrets,
+# each name stays in the list.
+mcp_git_removal_secrets() {  # <name>
+  local f k i out listed=""
+  local -a pairs=() w=() names=() MCP_DIRS=("$USER_MCP_GIT_DIR")
+  MCP_GIT_SECRETS=()
+  f="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules/git/$1"
+  if [[ -f "$f" ]]; then
+    # A damaged file (status 1) gives the pairs that it has.
+    mcp_index_read "$f" pairs || true
+    for (( i = 0; i < ${#pairs[@]}; i += 2 )); do
+      k="${pairs[i]}"
+      [[ " secrets own_secrets caller_secret secrets.for_each " == *" $k "* ]] || continue
+      mcp_index_list w "${pairs[i+1]}"
+      names+=(${w[@]+"${w[@]}"})
+    done
+  fi
+  if mcp_load "$1" --declared; then
+    names+=(${MCP_SECRETS[@]+"${MCP_SECRETS[@]}"} ${MCP_OWN_SECRETS[@]+"${MCP_OWN_SECRETS[@]}"} "$MCP_CALLER_SECRET")
+  fi
+  (( ${#names[@]} )) || return 0
+  # An empty list from podman is a list: no secrets on the host.
+  if out="$(podman secret ls --format '{{.Name}}' 2>/dev/null)"; then listed=1; fi
+  while IFS= read -r k; do
+    [[ -n "$k" ]] || continue
+    # A name from a file is data: the name filter of uninstall.
+    [[ "$k" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || continue
+    [[ -z "$listed" ]] || grep -qxF -- "$k" <<<"$out" || continue
+    MCP_GIT_SECRETS+=("$k")
+  done < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort -u)
+}
+
+# The names of the removal that gave their warning at this start (see
+# mcp_init_git, lib/mcp.sh).
+declare -gA MCP_GIT_REMOVED=()
+
+# The removal of module <name> (design 9), in the sync, under the write
+# lock. The caller checks that the source file of <name> is gone
+# (mcp_git_removal_names). The steps:
+#   1. module_remove with the owner key git:<name>: what the module runs
+#      stops. A module in mcp.local/ with that name has another key, so
+#      its containers and host services stay. After a signal, no file
+#      goes, and the next start does the removal again.
+#   2. the pending directory, the pending record, the skip record and the
+#      stamp of the update check go.
+#   3. the link, the version directories and the other records go, under
+#      the use lock exclusive, with no wait. If a start holds the use lock,
+#      they stay, and a later start removes them.
+# The secrets, the images and the cache index stay: uninstall needs the
+# index. In the state "removed" (mcp_git_state), a warning names the
+# secrets and the settings that stay. Without the state (only a version
+# directory is left), the removal gives no warning.
+mcp_git_remove() {  # <name>
+  local name="$1" d="$USER_MCP_GIT_DATA" f rc=0 warn="" from more="" prefix
+  local -a gone=()
+  if mcp_git_state "$name" && [[ "$MCP_GIT_STATE" == removed ]]; then
+    warn=1
+    from="from git${MCP_GIT_ORIGIN:+, $MCP_GIT_ORIGIN}"
+    # Before the files go: the manifest gives names too.
+    mcp_git_removal_secrets "$name"
+  fi
+  module_remove "$(mcp_owner_key "$name" git)"
+  # A signal: no file goes, so that the next start removes all again.
+  [[ -z "${MCP_GIT_SIGNAL:-}" ]] || return 0
+  rm -rf -- "$d/pending/$name" "$d/records/$name.pending" "$d/records/$name.skip" \
+    "$(mcp_git_stamp "$name")" 2>/dev/null || rc=1
+  for f in "$USER_MCP_GIT_DIR/$name" "$d/versions/$name".* "$d/records/$name".*; do
+    [[ -e "$f" || -L "$f" ]] && gone+=("$f")
+  done
+  if (( ${#gone[@]} )); then
+    mcp_git_use_excl rm -rf -- "${gone[@]}" 2>/dev/null || rc=$?
+  fi
+  [[ -n "$warn" ]] || return 0
+  MCP_GIT_REMOVED[$name]=1
+  if (( rc == 75 )); then
+    more=" Another start uses its files now: a later start removes them."
+  elif (( rc )); then
+    more=" agentbox cannot remove all its files in $d: a later start tries again."
+  fi
+  # With a module of yours or a shared module of that name, the name stays
+  # in AB_MCP for that module.
+  if [[ -z "$MCP_GIT_CLASH" && ",${AB_MCP:-}," =~ [,[:space:]]"$name"[,[:space:]] ]]; then
+    more+=" Remove it from AB_MCP."
+  fi
+  (( ! ${#MCP_GIT_SECRETS[@]} )) || more+=" Its secrets stay: podman secret rm ${MCP_GIT_SECRETS[*]}."
+  prefix="$(setting_git_prefix "$name")"
+  ab_warn "MCP module '$name' ($from) is removed: its source file $USER_MCP_SOURCES_DIR/$name.toml is gone.$more" \
+          "Its settings stay in config.toml: ${prefix}*"
+}
+
 # The install again (spec "The install"). These must be true:
 #   - the link or its version directory is gone;
 #   - no pending version waits;
@@ -1926,11 +2058,12 @@ mcp_git_fetch_job() {  # <name> <commit> <mode> [values]
 # mcp_git_links_fix and mcp_init. Under the write lock mcp.git.d/lock, it
 # removes what a stop left in tmp/ and the temporary files .add-* of
 # mcp_git_add. It runs the cleanup of each source file (mcp_git_cleanup).
-# Then it does the work of mcp_git_sync_one for each source file. With
-# "now" (a manual run of check-updates.sh), the update check runs for
-# each module with an https:// URL and no ref. The sync does nothing at
-# agentbox login (AB_LOGIN=1). A failure gives a warning, and the start
-# goes on: the status is 0.
+# It removes each module from git whose source file is gone
+# (mcp_git_remove). Then it does the work of mcp_git_sync_one for each
+# source file. With "now" (a manual run of check-updates.sh), the update
+# check runs for each module with an https:// URL and no ref. The sync
+# does nothing at agentbox login (AB_LOGIN=1). A failure gives a warning,
+# and the start goes on: the status is 0.
 #
 # A signal during a fetch stops the start: SIGINT (Ctrl-C) with status
 # 130, SIGTERM with 143, SIGHUP with 129 (mcp_git_fetch_job). The sync
@@ -1938,14 +2071,15 @@ mcp_git_fetch_job() {  # <name> <commit> <mode> [values]
 # the lock and exits.
 mcp_git_sync() {  # [now]
   local f name now="${1:-}" MCP_GIT_NOW="${1:-}"
-  local -a names=()
+  local -a names=() gone=()
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
   for f in "$USER_MCP_SOURCES_DIR"/*.toml; do
     [[ -f "$f" ]] || continue
     name="${f##*/}"
     names+=("${name%.toml}")
   done
-  if (( ! ${#names[@]} )) && ! compgen -G "$USER_MCP_SOURCES_DIR/.add-*" >/dev/null; then
+  mapfile -t gone < <(mcp_git_removal_names)
+  if (( ! ${#names[@]} && ! ${#gone[@]} )) && ! compgen -G "$USER_MCP_SOURCES_DIR/.add-*" >/dev/null; then
     return 0
   fi
   mcp_git_traps
@@ -1961,6 +2095,13 @@ mcp_git_sync() {  # [now]
     # No "${names[@]}": an empty array fails under set -u before bash 4.4.
     for name in ${names[@]+"${names[@]}"}; do
       ! mcp_git_name_ok "$name" || mcp_git_cleanup "$name"
+    done
+    # The removal: again under the lock, because the item "Add a module
+    # from git" writes source files under the lock too.
+    mapfile -t gone < <(mcp_git_removal_names)
+    for name in ${gone[@]+"${gone[@]}"}; do
+      [[ -z "$MCP_GIT_SIGNAL" ]] || break
+      mcp_git_remove "$name"
     done
   else
     names=()

@@ -2945,14 +2945,26 @@ test_mcp_git_module_starts() {
   assert_no_out "left out of this session"
   grep -q '"jira-docs"' "$(cache mcp-claude.json)" || fail "the installed version not used"
   assert_file_lacks "$(cache mcp-claude.json)" 'pending\.example'
-  # Removed: left out with a short message. Its sidecar stays.
+  # Removed: the start removes what it runs, its files and its records
+  # (test_mcp_git_removal). Its secrets and its cache index stay.
   rm -f -- "$CFG/mcp-modules.local.d/jira.toml"
   ab_run --
+  assert_rc 0
+  assert_out "^agentbox: warning: MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) is removed: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone\\. Remove it from AB_MCP\\. Its secrets stay: podman secret rm git_jira_mcp_caller git_jira_tok\\. Its settings stay in config\\.toml: GITMOD_JIRA__\\*$"
+  assert_eq "$(grep -c "MCP module 'jira'" "$T/out")" 1 "the warnings about jira"
+  assert_no_out "Sidecars of it that run stay"
+  grep -qx 'podman rm -f -v ab-mcp-jira' "$STUB_DIR/calls" || fail "the sidecar of jira kept"
+  grep -q '"jira' "$(cache mcp-claude.json)" && fail "jira still in the agents' MCP config"
+  [[ -e "$CFG/mcp.git/jira" || -L "$CFG/mcp.git/jira" ]] && fail "the link kept"
+  assert_eq "$(ls -A "$CFG/mcp.git.d/versions" "$CFG/mcp.git.d/records" 2>&1 | grep -v ':$' | sed '/^$/d')" "" "the versions and the records"
+  [[ -e "$CFG/mcp.git.d/pending/jira" ]] && fail "the pending directory kept"
+  [[ -f "$(cache modules/git/jira)" ]] || fail "the cache index removed"
+  assert_eq "$(grep -c '^git_jira_' "$STUB_DIR/secrets")" 2 "the secrets of jira"
+  # The next start: jira is a module that this version does not have.
+  ab_run --
   assert_skipped jira
-  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone; its files stay in $CFG/mcp\\.git/jira$"
-  assert_no_out "Sidecars of it that run stay|unknown key"
-  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
-  [[ " $(started) " == *" ab-mcp-jira "* ]] || fail "the sidecar of jira stopped"
+  assert_out "MCP module 'jira' left out of this session: this agentbox has no such module"
+  assert_no_out "is removed"
   return 0
 }
 
@@ -3054,9 +3066,10 @@ test_mcp_git_no_consent() {
   return 0
 }
 
-# The state "removed" with a module of yours of the same name: both are
-# left out with one warning that names the files of the module from git.
-# The sidecar of the module of yours stays.
+# The state "removed" with a module of yours of the same name. At agentbox
+# login, both are left out with one warning, and nothing goes. A start
+# removes the module from git and its container. The sidecar of the module
+# of yours stays, and the start uses that module again.
 test_mcp_git_removed_keeps_other() {
   setup "${FUNCNAME[0]}"
   manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "http://ab-mcp-tool:8080/mcp"'
@@ -3068,30 +3081,188 @@ test_mcp_git_removed_keeps_other() {
   # The files of a module from git tool, and no source file.
   git_version "$CFG" tool https://git.test/tool
   printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://tool.example/mcp"' > "$GIT_VDIR/module.toml"
-  ab_run --
-  assert_rc 0
-  assert_file_lacks "$(cache mcp-claude.json)" '"tool"'
-  assert_out "MCP modules 'tool' \\(from git, https://git\\.test/tool, commit 89abcde\\) and 'tool' \\(yours\\) left out of this session: they have one name\\. The source file $CFG/mcp-modules\\.local\\.d/tool\\.toml of the module from git is gone, and its files stay in $CFG/mcp\\.git/tool$"
-  assert_eq "$(grep -c "MCP module.* left out of this session" "$T/out")" 1 "the warnings"
-  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "a container removed or stopped"
-  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "the sidecar of tool stopped"
-  # No valid consent: the container of the module from git goes. The
-  # sidecar of the module of yours stays.
-  rm -f -- "$CFG/mcp.git.d/records/tool.$GIT_TREE.consent"
   printf 'ab-mcp-tool-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
   printf 'ab-mcp-tool-x agentbox.module=git:tool\n' >> "$STUB_DIR/labels"
+  ab_run AB_LOGIN=1 --
+  assert_out "MCP modules 'tool' \\(from git, https://git\\.test/tool, commit 89abcde\\) and 'tool' \\(yours\\) left out of this session: they have one name\\. The source file $CFG/mcp-modules\\.local\\.d/tool\\.toml of the module from git is gone, and a later start removes the module from git$"
+  assert_eq "$(grep -c "MCP module.* left out of this session" "$T/out")" 1 "the warnings"
+  grep -E '^podman (rm|stop)' "$STUB_DIR/calls" && fail "agentbox login removed or stopped a container"
+  [[ -L "$CFG/mcp.git/tool" ]] || fail "agentbox login removed the link"
+  # A start: the module from git goes, with no "Remove it from AB_MCP".
   ab_run --
   assert_rc 0
+  assert_out "MCP module 'tool' \\(from git, https://git\\.test/tool, commit 89abcde\\) is removed: its source file $CFG/mcp-modules\\.local\\.d/tool\\.toml is gone\\. Its settings stay in config\\.toml: GITMOD_TOOL__\\*$"
+  assert_no_out "left out of this session|AB_MCP"
   grep -qx 'podman rm -f -v ab-mcp-tool-x' "$STUB_DIR/calls" || fail "the container of the module from git kept"
   grep -q 'podman rm -f -v ab-mcp-tool$' "$STUB_DIR/calls" && fail "the sidecar of the module of yours removed"
-  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "the sidecar of tool stopped (no consent)"
-  # No link, only a pending version: the message names mcp.git.d/.
-  rm -rf -- "$CFG/mcp.git" "$CFG/mcp.git.d"
-  git_pending tool
+  [[ " $(started) " == *" ab-mcp-tool "* ]] || fail "the sidecar of tool stopped"
+  assert_file_has "$(cache mcp-claude.json)" '"tool": \{ "type": "http", "url": "http://ab-mcp-tool:8080/mcp"'
+  [[ -e "$CFG/mcp.git/tool" || -L "$CFG/mcp.git/tool" || -e "$GIT_VDIR" ]] && fail "the files of the module from git kept"
+  return 0
+}
+
+# The removal at a start (design 9): the pending version, the skip record,
+# the stamp, the records and the versions go. A start that holds the use
+# lock keeps the version directory, and a later start removes it. Without
+# the name in AB_MCP, the warning does not name AB_MCP. With no secrets on
+# the host, it names none. A version directory alone goes with no warning.
+test_mcp_git_removal() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_module jira 'format = 1' '[secrets.tok]' '[[servers]]' 'url = "https://jira.example/mcp"'
+  git_pending jira
+  printf '%s\n' "MODULE=jira" "URL=https://git.test/jira" "SUBDIR=" "TREE=$GIT_TREE" "COMMIT=$GIT_COMMIT" > "$d/records/jira.skip"
+  mkdir -p "$(cache modules-git-checked)"
+  touch "$(cache modules-git-checked/jira)"
+  rm -f -- "$CFG/mcp-modules.local.d/jira.toml"
+  # agentbox login removes nothing.
+  config "AB_MCP=jira"
+  ab_run AB_LOGIN=1 --
+  assert_out "warning: MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone; a later start removes it$"
+  assert_no_out "is removed"
+  [[ -d "$d/pending/jira" && -f "$d/records/jira.skip" && -L "$CFG/mcp.git/jira" ]] || fail "agentbox login removed files"
+  # A start holds the use lock: the link, the version and its records stay.
+  # mcp_init gives no second warning. No secret is on the host: the
+  # warning names none.
+  printf 'claude_oauth\n' > "$STUB_DIR/secrets"
+  use_hold
+  ab_run --
+  use_free
+  assert_rc 0
+  assert_out "warning: MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) is removed: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone\\. Another start uses its files now: a later start removes them\\. Remove it from AB_MCP\\. Its settings stay in config\\.toml: GITMOD_JIRA__\\*$"
+  assert_eq "$(grep -c "jira" "$T/out")" 1 "the warnings about jira"
+  [[ -e "$d/pending/jira" || -e "$d/records/jira.pending" || -e "$d/records/jira.skip" ]] && fail "the pending version or the skip record kept"
+  [[ -e "$(cache modules-git-checked/jira)" ]] && fail "the stamp kept"
+  [[ -L "$CFG/mcp.git/jira" && -d "$GIT_VDIR" && -f "$d/records/jira.$GIT_TREE.install" ]] || fail "the files of a busy version removed"
+  # A later start removes them. A secret of the manifest is on the host.
+  secrets git_jira_tok git_jira_other
   ab_run --
   assert_rc 0
-  assert_out "The source file $CFG/mcp-modules\\.local\\.d/tool\\.toml of the module from git is gone, and its files stay in $CFG/mcp\\.git\\.d$"
+  assert_out "is removed: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone\\. Remove it from AB_MCP\\. Its secrets stay: podman secret rm git_jira_tok\\. Its settings"
+  assert_no_out "Another start|left out of this session"
+  [[ -e "$CFG/mcp.git/jira" || -L "$CFG/mcp.git/jira" || -e "$GIT_VDIR" ]] && fail "the files kept"
+  assert_eq "$(ls -A "$d/records")" "" "the records"
+  # The cache index and the manifest give names: also the for_each names.
+  git_version "$CFG" jira https://git.test/jira
+  printf '%s\n' 'format = 1' '[secrets.only]' '[[servers]]' 'url = "https://jira.example/mcp"' > "$GIT_VDIR/module.toml"
+  mkdir -p "$(cache modules/git)"
+  printf '%s\0' index.format 1 secrets git_jira_tok secrets.for_each git_jira_team_a > "$(cache modules/git/jira)"
+  secrets git_jira_team_a git_jira_only
+  ab_run --
+  assert_out "Its secrets stay: podman secret rm git_jira_only git_jira_team_a git_jira_tok\\."
+  [[ -e "$CFG/mcp.git/jira" || -L "$CFG/mcp.git/jira" ]] && fail "the link kept"
+  [[ -f "$(cache modules/git/jira)" ]] || fail "the cache index removed"
+  # A skip record alone: it goes, with no warning.
+  printf '%s\n' "MODULE=jira" > "$d/records/jira.skip"
+  ab_run --
+  assert_rc 0
+  assert_no_out "is removed"
+  [[ -e "$d/records/jira.skip" ]] && fail "the skip record kept"
+  # A version directory alone: it goes, with no warning.
+  mkdir -p "$d/versions/jira.$GIT_TREE"
+  ab_run --
+  assert_rc 0
+  assert_no_out "is removed"
+  [[ -e "$d/versions/jira.$GIT_TREE" ]] && fail "the version directory kept"
+  # A manual run of check-updates.sh removes too. Podman lists no secret:
+  # the warning names none, also when the cache index has names.
+  git_version "$CFG" jira https://git.test/jira
+  : > "$STUB_DIR/secrets"
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/check-updates.sh" > "$T/out" 2>&1 < /dev/null
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) is removed: its source file $CFG/mcp-modules\\.local\\.d/jira\\.toml is gone\\. Remove it from AB_MCP\\. Its settings stay"
+  assert_no_out "Its secrets stay"
+  [[ -L "$CFG/mcp.git/jira" ]] && fail "check-updates.sh kept the link"
+  secrets claude_oauth
+  # A dangling link mcp.git/jira: it goes, with the warning.
+  mkdir -p "$CFG/mcp.git"
+  ln -s ../mcp.git.d/versions/jira.gone "$CFG/mcp.git/jira"
+  ab_run --
+  assert_rc 0
+  assert_out "MCP module 'jira' \\(from git\\) is removed"
+  [[ -L "$CFG/mcp.git/jira" ]] && fail "the dangling link kept"
   return 0
+}
+
+# A source file that is not a regular file (a dangling link), or a
+# directory of the source files that agentbox cannot read: the start
+# removes nothing, and the warning names the path.
+test_mcp_git_removal_source_unsure() {
+  setup "${FUNCNAME[0]}"
+  local src="$CFG/mcp-modules.local.d"
+  git_module jira 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  config "AB_MCP=jira"
+  ln -sfn "$T/not-mounted/jira.toml" "$src/jira.toml"
+  printf 'ab-mcp-jira-x docker.io/x/x:1\n' >> "$STUB_DIR/running"
+  printf 'ab-mcp-jira-x agentbox.module=git:jira\n' >> "$STUB_DIR/labels"
+  ab_run --
+  assert_skipped jira
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit 89abcde\\) left out of this session: its source file $src/jira\\.toml is not a file that agentbox can read, so agentbox keeps the files of the module from git$"
+  assert_no_out "is removed"
+  [[ -L "$CFG/mcp.git/jira" && -d "$GIT_VDIR" && -f "$CFG/mcp.git.d/records/jira.$GIT_TREE.consent" ]] || fail "files removed with a dangling source link"
+  if (( ! EUID )); then skip "root can read each directory"; return 0; fi
+  rm -f -- "$src/jira.toml"
+  git_source jira 'url = "https://git.test/jira"'
+  chmod 000 "$src"
+  ab_run --
+  chmod 755 "$src"
+  assert_rc 0
+  assert_no_out "is removed"
+  [[ -L "$CFG/mcp.git/jira" && -d "$GIT_VDIR" && -f "$CFG/mcp.git.d/records/jira.$GIT_TREE.consent" ]] || fail "files removed with a directory that agentbox cannot read"
+}
+
+# The directory of the source files: a dangling link or a plain file in
+# its place removes nothing. With no directory, the removal runs.
+test_mcp_git_removal_sources_dir() {
+  setup "${FUNCNAME[0]}"
+  local src="$CFG/mcp-modules.local.d" kind
+  git_module jira 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  for kind in link file; do
+    rm -rf -- "$src"
+    # The file can be read and run: only the test -d stops the removal.
+    if [[ "$kind" == link ]]; then ln -s "$T/not-mounted" "$src"; else : > "$src"; chmod 755 "$src"; fi
+    ab_run --
+    assert_rc 0
+    assert_no_out "is removed"
+    [[ -L "$CFG/mcp.git/jira" && -d "$GIT_VDIR" && -f "$CFG/mcp.git.d/records/jira.$GIT_TREE.consent" ]] || fail "files removed with a $kind in place of the directory"
+  done
+  rm -f -- "$src"
+  ab_run --
+  assert_rc 0
+  assert_out "MCP module 'jira' \\(from git, [^)]*\\) is removed"
+  [[ -L "$CFG/mcp.git/jira" || -e "$GIT_VDIR" ]] && fail "the files kept with no directory of the source files"
+}
+
+# A signal during module_remove of the removal: no file of that module
+# goes, and the sync removes no other module. The start stops with 143.
+test_mcp_git_removal_signal() {
+  setup "${FUNCNAME[0]}"
+  local name pid i
+  for name in aa bb; do
+    git_version "$CFG" "$name" "https://git.test/$name"
+    printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://x.example/mcp"' > "$GIT_VDIR/module.toml"
+  done
+  sed -i "2i case \"\$*\" in 'ps -a'*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" "$T/bin/podman"
+  touch "$T/pause"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || fail "no podman ps -a in the removal"
+  kill -TERM "$(main_pid "$AB/run.sh")"
+  sleep 0.5
+  touch "$T/go"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 143
+  assert_out "agentbox: stopped"
+  assert_no_out "is removed"
+  for name in aa bb; do
+    [[ -L "$CFG/mcp.git/$name" && -f "$CFG/mcp.git.d/records/$name.$GIT_TREE.consent" ]] || fail "the files of $name removed after the signal"
+  done
+  # The sync starts no removal of bb: one podman ps -a, of aa.
+  assert_eq "$(grep -c '^podman ps -a' "$STUB_DIR/calls")" 1 "the podman ps -a calls"
 }
 
 # The start reads the link of a module from git one time: a change of the
@@ -7856,6 +8027,12 @@ test_setup_git_states() {
   setup_lines rec > "$T/lines"
   assert_file_has "$T/lines" "rec +removed: the next start removes it$"
   assert_file_has "$T/lines" "^ +from git$"
+  # A dangling source link: the start keeps the files, and the menu says so.
+  ln -s "$T/not-mounted/gone.toml" "$CFG/mcp-modules.local.d/gone.toml"
+  setup_run "q\n"
+  setup_lines gone > "$T/lines"
+  assert_file_has "$T/lines" "gone +removed: its source file is not a file that agentbox can read; the files stay$"
+  rm -f -- "$CFG/mcp-modules.local.d/gone.toml"
   assert_out "a <number>: install or allow a module from git"
   # No code of a version with no consent ran, and no mcp_check.
   setup_run "e $(setup_entry waits)\nv\nq\ny\n"
@@ -8221,7 +8398,7 @@ test_setup_git_add_refusals() {
   assert_out "not added: 'grafana' is the name of a shared module of agentbox$"
   assert_out "not added: 'context7' is the name of a shared module of agentbox$"
   assert_out "not added: 'mine' is the name of your module in $CFG/mcp\\.local$"
-  assert_out "not added: the data of an earlier module from git 'old' is still in $CFG: mcp\\.git/old mcp\\.git\\.d/versions/old\\.$GIT_TREE and 2 more\\. Use another name\\.$"
+  assert_out "not added: the data of an earlier module from git 'old' is still in $CFG: mcp\\.git/old mcp\\.git\\.d/versions/old\\.$GIT_TREE and 2 more\\. The next start of agentbox removes it\\. Then you can use the name, or use another name now\\.$"
   setup_run "g\n$u\njira\nmcp/../x\ng\n$u\njira\n/\nq\n"
   assert_rc 0
   assert_out "not added: subdir 'mcp/\\.\\./x' must not have a '\\.\\.' part$"
@@ -10568,6 +10745,78 @@ test_uninstall_manifest_without_python() {
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
   assert_out "no index of MCP module 'yours' .*keeps its images"
   assert_out "no index of MCP module 'yours' .*keeps its secrets.*podman secret ls"
+}
+
+# Uninstall and the modules from git: their secrets follow the rule of the
+# other modules. Their images (git-images) get a separate question: --yes
+# keeps them, --all removes them. An image that a shared module names too
+# goes with the first yes. Without Python, the names come from modules/git/
+# of the cache.
+test_uninstall_modules_from_git() {
+  setup "${FUNCNAME[0]}"
+  index_tree
+  ix_manifest "$T/tree"
+  AB="$T/tree"
+  git_module jira 'format = 1' '[settings.TEAMS]' 'list = true' 'check = "name"' '[secrets.tok]' \
+    '[secrets."team_{item}"]' 'for_each = "TEAMS"' \
+    '[images]' 'app = "docker.io/x/jira:1"' 'ix = "docker.io/x/ix:1"' 'web = "docker.io/library/nginx:alpine"' \
+    'gone = "docker.io/x/jira-gone:1"' 'built = "localhost/agentbox-jira:1"' \
+    '[[servers]]' 'url = "https://jira.example/mcp"'
+  config "AB_MCP=jira" 'GITMOD_JIRA__TEAMS = ["a"]'
+  secrets git_jira_tok git_jira_team_a git_jira_team_b mine
+  ab_run --
+  [[ -f "$(cache modules/git/jira)" ]] || fail "no cache index of jira"
+  # The index has team_a, config.toml has team_b.
+  sed -i 's/^GITMOD_JIRA__TEAMS = .*/GITMOD_JIRA__TEAMS = ["b"]/' "$CFG/config.toml"
+  : > "$STUB_DIR/calls"
+  # An image that is not on the host is not in the list. An image that
+  # agentbox built here goes with the first yes.
+  echo "localhost/agentbox-jira:1 fp" >> "$STUB_DIR/image_labels"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$T/sysbin:$PATH" \
+    STUB_IMAGES_ABSENT=docker.io/x/jira-gone:1 bash "$T/tree/agentbox" uninstall --yes > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  assert_out "^  not removed: --yes keeps the images of modules from git:$"
+  assert_out "^    docker\\.io/x/jira:1$"
+  assert_no_out "^    (docker\\.io/(x/ix:1|library/nginx|x/jira-gone)|localhost/agentbox-jira)"
+  grep -qx 'podman rmi localhost/agentbox-jira:1' "$STUB_DIR/calls" || fail "the image that agentbox built kept"
+  assert_out "^kept the images of modules from git: docker\\.io/x/jira:1$"
+  grep -qx 'podman rmi docker.io/x/jira:1' "$STUB_DIR/calls" && fail "--yes removed the image of a module from git"
+  grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of a shared module and a module from git kept"
+  [[ -L "$CFG/mcp.git/jira" && -d "$CFG/mcp.git.d" && -f "$CFG/mcp-modules.local.d/jira.toml" ]] || fail "--yes removed your files"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "claude_oauth git_jira_tok git_jira_team_a git_jira_team_b mine" "secrets after --yes"
+  # --all: the images, the secrets of the manifest, of config.toml and of
+  # the index, and the files.
+  uninstall_all
+  assert_rc 0
+  assert_out "^  --all: the images of modules from git:$"
+  grep -qx 'podman rmi docker.io/x/jira:1' "$STUB_DIR/calls" || fail "--all kept the image of a module from git"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "mine" "secrets after --all"
+  [[ -e "$CFG" ]] && fail "your files left after --all"
+  assert_no_out "no index|cannot read|command not found"
+  # Without Python, and with the module gone: the index in modules/git/.
+  mkdir -p "$(cache modules/git)"
+  printf '%s\0' index.format 1 images docker.io/x/jira:2 secrets git_jira_tok secrets.for_each git_jira_team_c \
+    > "$(cache modules/git/jira)"
+  secrets git_jira_tok git_jira_team_c
+  no_python_stub "$T/nopy"
+  uninstall_all "PATH=$T/nopy:$T/bin:$T/sysbin:$PATH"
+  assert_rc 0
+  grep -qx 'podman rmi docker.io/x/jira:2' "$STUB_DIR/calls" || fail "the image of the index kept without Python"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "mine" "secrets after --all without Python"
+  # At a terminal: no to the secrets and to your files, yes to the images.
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  mkdir -p "$(cache modules/git)"
+  printf '%s\0' index.format 1 images docker.io/x/jira:3 > "$(cache modules/git/jira)"
+  mkdir -p "$CFG"
+  : > "$STUB_DIR/calls"
+  printf 'y\nn\nn\ny\n' | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+      PATH="$T/bin:$T/sysbin:$PATH" bash "$T/tree/agentbox" uninstall)" /dev/null > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_out "also the images of modules from git above"
+  grep -qx 'podman rmi docker.io/x/jira:3' "$STUB_DIR/calls" || fail "a yes kept the image of a module from git"
+  [[ -d "$CFG" ]] || fail "a no removed your files"
 }
 
 # Uninstall skips a cache index file that agentbox cannot read, and tells

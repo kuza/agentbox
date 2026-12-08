@@ -12,15 +12,18 @@
 # ~/.config/environment.d/agentbox.conf, the agentbox command with its bash
 # completion, and the installed versions. Secrets: those
 # agentbox and its modules use.
-# Your files: <AB_HOME> (config.toml, env/ with passwords, skills, ...).
+# Your files: <AB_HOME> (config.toml, env/ with passwords, skills, the
+# modules from git, ...). The images of the modules from git: a separate
+# question, because such a module can name an image that you use yourself.
+# --yes keeps them, --all removes them.
 # Needs SCRIPT_DIR, lib/paths.sh, lib/release.sh, IMG_* from lib/config.sh,
 # lib/sidecars.sh, lib/egress.sh and lib/mcp.sh (mcp_names,
 # mcp_uninstall_names).
 
 # The mcp.sh of each module of the old format in mcp_names: yours and the
 # shared one, also when yours replaces it. Images and secrets of both can be
-# on the host. A manifest module goes to mcp_uninstall_names. Not mcp.git/:
-# uninstall does not read the modules from git yet.
+# on the host. A manifest module goes to mcp_uninstall_names. A module from
+# git has a manifest, so it goes there too (mcp.git/, modules/git/).
 uninstall_mcp_files() {
   local n d
   while IFS= read -r n; do
@@ -117,8 +120,27 @@ uninstall_secrets_by_setting() {  # [<values>]
   done | sort -u
 }
 
+# The images of the modules from git (mcp_uninstall_names git-images) that
+# are on this host. The first question does not remove them. Thus the list
+# has no image of agentbox, no image that agentbox built here, and no image
+# of a module of the old format.
+uninstall_git_images() {
+  local v
+  local -A main=()
+  # The first loop also removes the images that agentbox built here.
+  for v in "$IMAGE" "$IMG_SQUID" "$IMG_NGINX" $(uninstall_names MCP_IMAGES) \
+           $(podman images --filter label=agentbox.build --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^localhost/agentbox-'); do
+    main[$v]=1
+  done
+  for v in $(mcp_uninstall_names git-images); do
+    [[ -z "${main[$v]+x}" ]] && podman image exists "$v" 2>/dev/null && printf '%s\n' "$v"
+  done
+  return 0
+}
+
 agentbox_uninstall() {
-  local yes="" all="" reply secrets_too="" files_too="" a c v n id config="" cache
+  local yes="" all="" reply secrets_too="" files_too="" git_images_too="" a c v n id config="" cache
+  local -a git_images=()
   local -A config_values=()
   for a in "$@"; do
     case "$a" in
@@ -144,11 +166,27 @@ agentbox_uninstall() {
   echo "  ~/.local/bin/agentbox, its bash completion and $INSTALL_DIR"
   if [[ -n "$all" ]]; then
     echo "  --all: the Podman secrets agentbox uses (tokens), and your files in $AB_HOME_DIR"
-    echo "    (config.toml, env/ with passwords, skills)"
+    echo "    (config.toml, env/ with passwords, skills, modules from git)"
+  fi
+  # Before the questions: the manifests are in AB_HOME and the index files
+  # in the cache, and both can go.
+  mapfile -t git_images < <(uninstall_git_images)
+  if (( ${#git_images[@]} )); then
+    if [[ -n "$all" ]]; then
+      echo "  --all: the images of modules from git:"
+    elif [[ -n "$yes" ]]; then
+      echo "  not removed: --yes keeps the images of modules from git:"
+    else
+      echo "  only after a separate question: the images of modules from git:"
+    fi
+    printf '    %s\n' "${git_images[@]}"
   fi
   if ! ask "remove all this?"; then echo "agentbox: nothing removed"; return 0; fi
   if [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also the Podman secrets (tokens) agentbox uses?"; }; then secrets_too=1; fi
-  if [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also your files in $AB_HOME_DIR (config.toml, env/ with passwords, skills)?"; }; then files_too=1; fi
+  if [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also your files in $AB_HOME_DIR (config.toml, env/ with passwords, skills, modules from git)?"; }; then files_too=1; fi
+  if (( ${#git_images[@]} )) && { [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also the images of modules from git above (you can use such an image yourself)?"; }; }; then
+    git_images_too=1
+  fi
 
   if command -v systemctl >/dev/null; then
     for c in $(host_units_list | awk '{ print $1 }'); do
@@ -180,6 +218,13 @@ agentbox_uninstall() {
            $(podman images --filter label=agentbox.build --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^localhost/agentbox-'); do
     podman image exists "$v" 2>/dev/null && podman rmi "$v" >/dev/null 2>&1 && echo "removed image $v"
   done
+  if [[ -n "$git_images_too" ]]; then
+    for v in "${git_images[@]}"; do
+      podman image exists "$v" 2>/dev/null && podman rmi "$v" >/dev/null 2>&1 && echo "removed image $v"
+    done
+  elif (( ${#git_images[@]} )); then
+    echo "kept the images of modules from git: ${git_images[*]}"
+  fi
   if [[ -n "$secrets_too" ]]; then
     uninstall_config config_values && config=config_values
     for v in claude_oauth openai_api_key llm_openai_caller $(uninstall_names MCP_SECRETS) $(uninstall_names MCP_OWN_SECRETS) \

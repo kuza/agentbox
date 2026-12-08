@@ -30,7 +30,9 @@
 #   MCP modules from git  only when run by hand. The script runs the
 #            whole sync of the start (lib/mcp-git.sh, mcp_git_sync), with
 #            the settings of config.toml. Thus it can also fetch a module
-#            that is not installed, and show its consent screen. The
+#            that is not installed, and show its consent screen. It also
+#            removes each module whose source file is gone, as a start
+#            does: what the module runs stops, and its files go. The
 #            update check runs for each module with an https:// URL and
 #            no ref, with no wait for the stamps. At a terminal, the
 #            update screen shows. A version that you skipped (the answer

@@ -15,6 +15,7 @@
 #   STUB_PULL_FAIL  any value: every pull fails
 #   STUB_PULL_NEW   images (space-separated) a pull replaces: ID new-<image>
 #   STUB_RMI_FAIL   image IDs rmi refuses to remove (still in use)
+#   STUB_IMAGES_ABSENT  images (space-separated) that image exists does not find
 #   STUB_NO_SOCAT   the agentbox image has no socat: run -d with it fails
 #   STUB_NO_TRIVY   the agentbox image has no trivy
 #   STUB_NETWORKS   networks a service container is on (default: podman ab-services)
@@ -96,6 +97,7 @@ case "$1 ${2:-}" in
     # Like podman, the new secret's ID, as secret inspect gives it.
     echo "id-$(cksum < "$S/secret-$name" | cut -d' ' -f1)" ;;
   "image exists")
+    [[ " ${STUB_IMAGES_ABSENT:-} " != *" $3 "* ]] || exit 1
     [[ "$3" == docker.io/ubuntu/squid:latest ]] && { [[ -f "$S/old_squid" ]]; exit; }
     exit 0 ;;
   "volume exists") ! grep -qx -- "$3" "$S/volumes_absent" 2>/dev/null ;;
