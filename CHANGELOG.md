@@ -12,6 +12,13 @@ the steps a release needs from you, such as a rebuild.
   README, Go, and a new row in Troubleshooting tell what to do. The
   default groups stay the same: `gcs` opens all buckets of Google Cloud
   Storage, also for uploads.
+- supergateway 4.4.0 for the Tabularis bridge and the bb4 DevTools image
+  (before: 4.2.1). It uses zod 4, so GHSA-mrhx-c7xc-m3w5 (zod 3) does not
+  apply now. supergateway now pins fixed releases of the MCP SDK
+  packages, so their overrides are removed. A new override sets
+  `cross-spawn` to 7.1.2, and `ws` is 8.23.1: `npm audit` and Trivy now
+  find no vulnerabilities. The next start installs the new bridge and
+  builds the bb4 image again; you do not have to do anything.
 
 ## v0.4.0
 
