@@ -32,6 +32,9 @@ the steps a release needs from you, such as a rebuild.
 - When you remove a source file, the next start removes the module. Its
   secrets and images stay. `agentbox uninstall` asks a separate question
   about the images of the modules from git, and `--yes` keeps them.
+- The settings `GITMOD_<MODULE>__*` of a module from git that is not
+  installed or not allowed yet (no link) give no "unknown key" warning.
+  After the removal of its source file, they give the warning.
 - `agentbox setup` shows each module from git with its state and origin.
   The new command `a <number>` installs a module, allows it, or allows its
   update.
@@ -49,8 +52,10 @@ the steps a release needs from you, such as a rebuild.
   host service that another module in `AB_MCP` owns. Before, a module
   could replace such a sidecar. Now the start of the module stops with
   `<name> belongs to MCP module '<owner>': use another name`, and the
-  start leaves it out. A container or a host service with no owner mark
-  (from a very old agentbox) does not block a name.
+  start leaves it out. If the owner is a module from git, the text is
+  `<name> belongs to MCP module '<owner>' (from git): remove '<owner>'
+  from AB_MCP or rename its source file`. A container or a host service
+  with no owner mark (from a very old agentbox) does not block a name.
 - Changed for skill sources: a `subdir` with a `..` part is now an error,
   and the start stops. agentbox now removes a `/` at the start, empty parts
   and `.` parts of a `subdir`. A skill source with such a `subdir` thus

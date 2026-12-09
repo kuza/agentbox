@@ -95,14 +95,21 @@ AB_CURRENT_MODULE=""
 # cleanup at the end of the start removes the items of such a module. A
 # module in AB_MCP keeps its names, also when this start leaves it out.
 # Returns 0 and gives the reason (ab_error) if the rule refuses the name.
+# If the owner is a module from git (key "git:<name>"), the reason tells
+# the user how to free the name. The code of the module cannot change it.
 owner_refuses() {  # <container or unit name> <owner key, may be empty>
   local k
   [[ -n "$AB_CURRENT_MODULE" && -n "$2" && "$2" != "$AB_CURRENT_MODULE" ]] || return 1
   for k in ${MCP_LISTED_KEYS[@]+"${MCP_LISTED_KEYS[@]}"}; do
-    if [[ "$k" == "$2" ]]; then
+    if [[ "$k" != "$2" ]]; then
+      continue
+    elif [[ "$2" == git:* ]]; then
+      ab_error "$1 belongs to MCP module '${2#git:}' (from git):" \
+               "remove '${2#git:}' from AB_MCP or rename its source file"
+    else
       ab_error "$1 belongs to MCP module '$2': use another name"
-      return 0
     fi
+    return 0
   done
   return 1
 }

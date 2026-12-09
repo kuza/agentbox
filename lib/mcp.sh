@@ -1227,6 +1227,17 @@ mcp_init() {
     mcp_init_quiet "$name" "$USER_MCP_DIR" "$SCRIPT_DIR/mcp"
     mcp_init_quiet "$name" "$USER_MCP_GIT_DIR"
   done < <(mcp_names)
+  # A module from git with a source file and no link (not installed, not
+  # allowed yet): its manifest is not known, so each key with its prefix
+  # is quiet (settings_load). After the removal, the source file is gone,
+  # and its keys warn again.
+  for d in "$USER_MCP_SOURCES_DIR"/*.toml; do
+    [[ -f "$d" ]] || continue
+    name="${d##*/}"; name="${name%.toml}"
+    mcp_git_name_ok "$name" || continue
+    mcp_find_in "$USER_MCP_GIT_DIR" "$name" >/dev/null && continue
+    MCP_QUIET_KEYS+=("$(setting_git_prefix "$name")*")
+  done
 }
 
 # The index of a manifest module: a snapshot of its declared part, so that

@@ -3373,8 +3373,64 @@ test_mcp_git_owner_keys() {
   : > "$CFG/config.toml"; config "AB_MCP=jira mine"
   ab_run --
   assert_skipped mine
-  assert_out "MCP module 'mine' left out of this session: ab-mcp-jira belongs to MCP module 'git:jira': use another name"
+  assert_out "MCP module 'mine' left out of this session: ab-mcp-jira belongs to MCP module 'jira' \(from git\): remove 'jira' from AB_MCP or rename its source file; open sessions"
+  assert_no_out "use another name"
   grep -E '^podman (rm|run) .*ab-mcp-jira( |$)' "$STUB_DIR/calls" && fail "the sidecar of jira recreated or removed"
+  # The same text for a host service of the module from git.
+  printf 'agentbox-mcp-jira.service agentbox host service of git:jira [x]\n' > "$STUB_DIR/units"
+  printf '%s\n' 'mcp_start() { start_host_unit agentbox-mcp-jira -- /bin/false; }' > "$CFG/mcp.local/mine/mcp.sh"
+  ab_run --
+  assert_skipped mine
+  assert_out "MCP module 'mine' left out of this session: agentbox-mcp-jira belongs to MCP module 'jira' \(from git\): remove 'jira' from AB_MCP or rename its source file"
+  grep -q ' -- /bin/false$' "$STUB_DIR/calls" && fail "the command of mine started"
+  grep -q '^agentbox-mcp-jira.service agentbox host service of git:jira ' "$STUB_DIR/units" || fail "the unit of jira lost"
+  return 0
+}
+
+# The GITMOD_<MODULE>__ keys of a module from git with a source file and no
+# link (not installed, not allowed yet) give no "unknown key" warning. A
+# GITMOD_ key of no module still warns. After the removal (no source file),
+# the warning comes.
+test_mcp_git_no_link_quiet_keys() {
+  setup "${FUNCNAME[0]}"
+  git_source jira 'url = "https://git.test/jira"'
+  config "GITMOD_JIRA__URL=https://jira.example" "GITMOD_JIRA__TEAMS=red" "GITMOD_OTHER__URL=https://other.example"
+  # Not installed: no link, no pending version.
+  ab_run --
+  assert_rc 0
+  assert_no_out "unknown key 'GITMOD_JIRA__"
+  assert_out "unknown key 'GITMOD_OTHER__URL', ignored"
+  # Not allowed yet: a pending version waits, and no link.
+  git_pending jira
+  : > "$CFG/config.toml"
+  config "AB_MCP=jira" "GITMOD_JIRA__URL=https://jira.example" "GITMOD_OTHER__URL=https://other.example"
+  ab_run --
+  assert_out "MCP module 'jira' .*it is not allowed yet"
+  assert_no_out "unknown key 'GITMOD_JIRA__"
+  assert_out "unknown key 'GITMOD_OTHER__URL', ignored"
+  # A key with the prefix of another module, which only starts like it.
+  config "GITMOD_JIRAX__URL=https://x.example"
+  ab_run --
+  assert_out "unknown key 'GITMOD_JIRAX__URL', ignored"
+  # The removal: the source file is gone, and the keys warn.
+  rm -f -- "$CFG/mcp-modules.local.d/jira.toml"
+  ab_run --
+  assert_out "unknown key 'GITMOD_JIRA__URL', ignored"
+  # A source file with a bad module name gives no quiet prefix.
+  git_source Jira 'url = "https://git.test/jira"'
+  ab_run --
+  assert_out "unknown key 'GITMOD_JIRA__URL', ignored"
+  rm -f -- "$CFG/mcp-modules.local.d/Jira.toml"
+  # Installed (a link): only the keys of its manifest are quiet. A key
+  # that the manifest does not declare still warns.
+  rm -rf -- "$CFG/mcp.git" "$CFG/mcp.git.d"
+  git_module jira 'format = 1' '[settings.URL]' '[[servers]]' 'url = "https://jira.example/mcp"'
+  : > "$CFG/config.toml"
+  config "GITMOD_JIRA__URL=https://jira.example" "GITMOD_JIRA__UR=https://typo.example"
+  ab_run --
+  assert_rc 0
+  assert_no_out "unknown key 'GITMOD_JIRA__URL'"
+  assert_out "unknown key 'GITMOD_JIRA__UR', ignored"
   return 0
 }
 

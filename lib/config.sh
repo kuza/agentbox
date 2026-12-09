@@ -157,7 +157,9 @@ CONFIG_OLD_FILE="${CONFIG_FILE%.toml}.env"
 # the same names, for <keys> only. A variable in the environment wins over
 # the file. For a key of CONFIG_LIST_KEYS, this function splits the value at
 # spaces, commas and new lines (settings_split_lists). With <warn> 1, a key
-# of the file that is not in <keys> or <quiet keys> gets a warning. Returns
+# of the file that is not in <keys> or <quiet keys> gets a warning. A quiet
+# key that ends with "*" is a prefix: it covers each key that starts with
+# it (the GITMOD_<MODULE>__ keys of a module from git with no link). Returns
 # the status of toml_load. This is the only place that reads the settings
 # from the environment, together with settings_split_lists: without a
 # settings file, the two passes call only settings_split_lists. Thus put a
@@ -167,15 +169,23 @@ CONFIG_OLD_FILE="${CONFIG_FILE%.toml}.env"
 # value from the environment.
 declare -gA SETTING_AT=()
 settings_load() {  # <file> <warn: 0|1> <keys...> [-- <quiet keys...>]
-  local file="$1" warn="$2" key keys=" "
+  local file="$1" warn="$2" key keys=" " q hush
   local -A values=() lines=()
+  local -a prefixes=()
   shift 2
   while (( $# )) && [[ "$1" != -- ]]; do keys+="$1 "; shift; done
-  local quiet=" ${*:2} "
+  if (( $# )); then shift; fi
+  local quiet=" $* "
+  for q in "$@"; do [[ "$q" != *'*' ]] || prefixes+=("${q%'*'}"); done
   toml_load config "$file" values lines || return
   for key in "${!values[@]}"; do
     if [[ "$keys" != *" $key "* ]]; then
-      [[ "$warn" == 1 && "$quiet" != *" $key "* ]] && ab_warn "$file:${lines[$key]%% *}: unknown key '$key', ignored (unknown-key)"
+      hush=0
+      [[ "$quiet" != *" $key "* ]] || hush=1
+      for q in ${prefixes[@]+"${prefixes[@]}"}; do
+        [[ "$key" != "$q"* ]] || hush=1
+      done
+      [[ "$warn" == 1 && "$hush" == 0 ]] && ab_warn "$file:${lines[$key]%% *}: unknown key '$key', ignored (unknown-key)"
       continue
     fi
     if [[ -n "${!key+x}" ]]; then
