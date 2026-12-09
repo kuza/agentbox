@@ -1993,7 +1993,7 @@ Run it after you change networks, squid, sidecars or the session's mounts. Also 
 
 GitHub Actions runs both on every push to `main` and on every pull request:
 
-- `.github/workflows/checks.yml`: `tests/run.sh` and `shellcheck`. They take about a minute.
+- `.github/workflows/checks.yml`: three jobs that run at the same time. `tests` runs `tests/run.sh`. `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer. `shellcheck` checks the shell scripts. Each test job takes 15 to 25 minutes.
 - `.github/workflows/box.yml`: a real box on the runner's rootless podman. It builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner).
 
 The workflows have read-only access to the repo and no secrets. The actions are pinned to a commit, not a tag.
