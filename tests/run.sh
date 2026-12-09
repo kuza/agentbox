@@ -1210,6 +1210,7 @@ test_mcp_git_fetch_relative_home() {
 # with no controlling terminal: ssh cannot open /dev/tty, fails at once,
 # and does not read what the user types.
 test_mcp_git_fetch_no_terminal() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
   printf '%s\n' '#!/bin/sh' "touch '$T/ssh-ran'" \
     "if IFS= read -r line < /dev/tty; then printf '%s\\n' \"\$line\" > '$T/ssh-read'; fi" 'exit 1' > "$T/bin/tty-ssh"
@@ -1263,6 +1264,7 @@ assert_fetch_stopped() {
 
 # Ctrl-C during a slow clone stops the start at once, with status 130.
 test_mcp_git_fetch_interrupt() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
   slow_ssh
   local start=$SECONDS
@@ -1275,6 +1277,7 @@ test_mcp_git_fetch_interrupt() {
 # start waits for it and for the cleanup of tmp/, then it exits. Ctrl-C,
 # and SIGTERM to the main process only.
 test_mcp_git_fetch_slow_stop() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
   slow_ssh
   local real start pid i
@@ -1309,6 +1312,7 @@ test_mcp_git_fetch_slow_stop() {
 # terminal stops it (SIGTTOU). The fetch writes its messages, and the
 # start goes on.
 test_mcp_git_fetch_tostop() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
   git_source jira 'url = "https://git.example/jira.git"'
   config "AB_MCP=jira"
