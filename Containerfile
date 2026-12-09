@@ -118,6 +118,10 @@ RUN set -eu; \
 #   UV_LINK_MODE=copy          the uv cache and the venvs live on volumes
 #   GOTOOLCHAIN=local          never download another Go toolchain at runtime;
 #                              a go.mod needing a newer Go fails clearly instead
+#   npm_config_cache           the npm cache in ab-cache, kept across sessions
+#   npm_config_ignore_scripts  no install scripts of packages; a project turns
+#                              them on in its env/<repo>.env (README, Node.js).
+#                              agent_update (lib/agent.sh) sets it to false.
 # GOPATH stays at the default ~/go, i.e. in the ab-claude-home volume, so the module
 # and build caches persist across sessions.
 ENV PATH=/opt/claude/bin:/usr/local/go/bin:/home/node/go/bin:$PATH \
@@ -126,7 +130,9 @@ ENV PATH=/opt/claude/bin:/usr/local/go/bin:/home/node/go/bin:$PATH \
     DISABLE_AUTOUPDATER=1 \
     GRAPHIFY_QUERY_LOG_DISABLE=1 \
     UV_PYTHON_DOWNLOADS=never \
-    UV_LINK_MODE=copy
+    UV_LINK_MODE=copy \
+    npm_config_cache=/home/node/.cache/npm \
+    npm_config_ignore_scripts=true
 
 USER node
 WORKDIR /work

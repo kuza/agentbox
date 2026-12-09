@@ -124,8 +124,10 @@ agent_update() {
   if [[ "${AB_UPDATE:-}" == 1 || ! -f "$STAMP" ]] \
      || (( $(date +%s) - $(stat -c %Y "$STAMP") > UPDATE_EVERY )); then
     echo "agentbox: updating $AGENT..." >&2
+    # The image turns off install scripts for the session. The install
+    # flags of the agent decide here (Claude Code needs its own script).
     if podman run --rm --network ab-egress --userns="$USERNS" \
-         -v "$AGENT_VOL:$AGENT_PREFIX" \
+         -v "$AGENT_VOL:$AGENT_PREFIX" -e npm_config_ignore_scripts=false \
          --entrypoint npm "$IMAGE" \
          install -g ${AGENT_INSTALL_FLAGS[@]+"${AGENT_INSTALL_FLAGS[@]}"} --prefix "$AGENT_PREFIX" "$AGENT_PKG@latest" >&2; then
       touch "$STAMP"

@@ -20,7 +20,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 - **[How it works](#how-it-works):** [Architecture](#architecture) · [Security model](#security-model) · [Git on the host](#git-on-the-host) · [Egress](#egress)
 - **[Agents](#agents):** [pi (OpenAI)](#pi-openai) · [Memory and personal instructions](#memory-and-personal-instructions) · [Status line](#status-line) · [Skills](#skills)
 - **[Integrations](#integrations):** [MCP servers](#mcp-servers) · [Modules from git](#modules-from-git) · [GitHub (MCP)](#github-mcp) · [Woodpecker (MCP)](#woodpecker-mcp) · [Tabularis (MCP)](#tabularis-mcp) · [DBHub (MCP)](#dbhub-mcp) · [Remote browser (bb4)](#remote-browser-bb4) · [Documentation (Context7)](#documentation-context7)
-- **[In the box](#in-the-box):** [Python](#python) · [Go](#go) · [Graphify](#graphify) · [Trivy](#trivy)
+- **[In the box](#in-the-box):** [Python](#python) · [Go](#go) · [Node.js](#nodejs) · [Graphify](#graphify) · [Trivy](#trivy)
 - **[Your projects](#your-projects):** [Local services](#local-services) · [Test servers](#test-servers) · [Per-project environment](#per-project-environment)
 - **[Maintenance](#maintenance):** [Releases](#releases) · [Updates](#updates) · [Disk space](#disk-space) · [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting) · [Token not picked up](#token-not-picked-up) · [When the agent crashes](#when-the-agent-crashes)
 - **[Reference](#reference):** [Configuration reference](#configuration-reference) · [Files](#files) · [Tests](#tests) · [Not yet verified](#not-yet-verified)
@@ -146,7 +146,8 @@ See [Egress](#egress). Squid does **not** allow these hosts, on purpose:
 | Host | Effect of the block |
 |---|---|
 | `mcp-proxy.anthropic.com` | No claude.ai connectors (the environment also disables them) |
-| `registry.npmjs.org`, `github.com` | You cannot install plugins in the session |
+| `github.com` | You cannot install plugins in the session |
+| `registry.npmjs.org` | No npm packages, unless you enable the group `npm` (see [Node.js](#nodejs)). Plugins need `github.com` also |
 | `raw.githubusercontent.com` | `/release-notes` does not load |
 | `code.claude.com`, `claude.com` | No access to the built-in documentation |
 | `*.frame.claudeusercontent.com` | Claude Code cannot read artifacts (the environment also disables this) |
@@ -365,7 +366,7 @@ Volumes:
 |---|---|---|
 | `ab-claude-home` | `/home/node` (rw), Claude Code sessions only | Claude Code settings, session history, MCP registrations |
 | `ab-pi-home` | `/home/node` (rw), pi sessions only | pi settings, sessions, ChatGPT sign-in (`~/.pi/agent/auth.json`) |
-| `ab-cache` | `/home/node/.cache` (rw), both agents | uv cache, Go build cache, per-repo Python virtualenvs |
+| `ab-cache` | `/home/node/.cache` (rw), both agents | uv cache, Go build cache, npm cache, per-repo Python virtualenvs |
 | `ab-go` | `/home/node/go` (rw), both agents | Go module cache, `go install` binaries |
 | `ab-pi-tools` | `/opt/pi` (**ro**) | pi installation |
 | `ab-claude-tools` | `/opt/claude` (**ro**) | Claude Code installation |
@@ -393,7 +394,7 @@ Each agent has its own home volume. Thus, one agent cannot read the credentials 
 - After your consent, the `mcp.sh` of a [module from git](#modules-from-git) runs on the host with your rights. agentbox shows a command to read the code first, but it does not check what the code does.
 - Squid filters by host name and does not examine TLS. A broad allowlist entry (for example, a full git hosting service) is a possible exfiltration path.
 - The container uses the same kernel as the host, as all containers do. The session has no capabilities and has a seccomp filter. But the session can still create new user namespaces (`unshare -Ur`), which some kernel privilege-escalation exploits use. Without a custom seccomp profile, podman cannot disable this per container. Keep the host kernel up to date. `tests/escape.sh` reports this as a WARN.
-- "No credentials in the box" stops the agent from using **your** accounts, but not the accounts of other persons. Some allowlisted APIs accept writes with a bearer token (`api.anthropic.com`, `api.openai.com`, and `storage.googleapis.com` or `github.com` if you enable them). With a token that a prompt injection planted, the agent could use such an API to upload data to the account of an attacker. Put only the hosts that you really use in the allowlist.
+- "No credentials in the box" stops the agent from using **your** accounts, but not the accounts of other persons. Some allowlisted APIs accept writes with a bearer token (`api.anthropic.com`, `api.openai.com`, and `storage.googleapis.com`, `registry.npmjs.org` or `github.com` if you enable them). With a token that a prompt injection planted, the agent could use such an API to upload data to the account of an attacker. Put only the hosts that you really use in the allowlist.
 
 ### Git on the host
 
@@ -468,6 +469,7 @@ Claude Code does not start without `anthropic`. pi needs `openai` only with a Ch
 | `openai` | `auth.openai.com`, `api.openai.com` | pi with a ChatGPT subscription (see [pi](#pi-openai)) |
 | `chatgpt` | `chatgpt.com` | pi with "OpenAI Codex (legacy)", for a business ChatGPT account; with `openai`. Not enabled by default (see [pi](#pi-openai)) |
 | `github-read` | `github.com` and its content hosts | anonymous read access to public GitHub (see [GitHub read access](#github-read-access-optional)) |
+| `npm` | `registry.npmjs.org`, `registry.yarnpkg.com` | npm and yarn packages (see [Node.js](#nodejs)). Not enabled by default |
 | `gcs` | `storage.googleapis.com` | Google Cloud Storage, all buckets. The Go module proxy sends the files of many modules from this host. Not enabled by default |
 
 A group file is TOML data, and agentbox never runs it. It has one key, `hosts`: an array of hosts. `#` starts a comment, also after a host. A missing `hosts` or an unknown key is an error, with its line.
@@ -1411,6 +1413,22 @@ Things to know:
 - **Same trade-off as PyPI.** The module proxy lets the agent add dependencies on its own. `sum.golang.org` guarantees that you get the same code as everyone else for a given version. It does not guarantee that the code is safe. Review `go.mod` / `go.sum` changes. To keep dependency changes on the host, leave `go` out of `AB_EGRESS`.
 - `govulncheck` needs `vuln.go.dev`, which is not in the allowlist.
 
+### Node.js
+
+The image has Node.js 24 with `npm`, `npx`, `yarn` 1 and `corepack`, from the official `node` image.
+
+| | |
+|---|---|
+| Packages | Add `"npm"` to `AB_EGRESS`. This group is not enabled by default. Without it, squid refuses `registry.npmjs.org`, and `npm ci` fails with 403 |
+| Cache | The npm cache is in `ab-cache` (`~/.cache/npm`, set through `npm_config_cache`). It stays across sessions, and both agents share it |
+| Install scripts | Off: `npm_config_ignore_scripts=true`. npm does not run the `preinstall`, `install` and `postinstall` scripts of packages. `npm test` and `npm run <script>` run the script that you name, but not its `pre` and `post` scripts. `npm install` does not run the `prepare` script of the project. A `.npmrc` in the repo cannot turn them on, because the environment comes first. yarn 1 also reads this variable, but a `.yarnrc` in the repo can change it for yarn |
+
+Things to know:
+
+- **Packages with native code** (for example `esbuild`, `sharp`, `better-sqlite3`) need their install script. If the project needs it, put `npm_config_ignore_scripts=false` into the [per-project environment](#per-project-environment) file. Then run `npm rebuild` in the box. Do this only for projects whose dependencies you trust.
+- **`node_modules` is in the repo**, and the host and the box share it. A native module that the box builds for Node.js 24 on Debian can fail on the host, and the opposite. If this occurs, run `npm rebuild` on the side where it fails.
+- **Same trade-off as PyPI, with more risk.** The registry lets the agent add packages on its own, and a package can be typo-squatted. Review `package.json` and `package-lock.json` changes. The registry also accepts `npm publish` with a token. With a token that a prompt injection planted, the agent could upload data to the account of an attacker (see [Security model](#security-model)). To keep dependency changes on the host, leave `npm` out of `AB_EGRESS`.
+
 ### Graphify
 
 [graphify](https://github.com/Graphify-Labs/graphify) makes a knowledge graph of the repo that you can query. It is a Python CLI plus a `/graphify` skill that calls the CLI. Thus, unlike plain skills, it must be **in the image**: the agent cannot install it from PyPI.
@@ -1641,7 +1659,7 @@ The sidecars use floating tags (`:latest`, `:alpine`), so an upgrade can change 
 
 The cleanup does not touch images and volumes from before it existed, or from other projects. `podman system df` shows the totals. `podman image prune` removes images without a name, from any project. `podman volume prune` removes unused volumes; in older podman versions, it also removes named volumes. First, check `podman volume prune --help` and `podman volume ls --filter dangling=true`.
 
-The cache volumes grow on purpose, so that sessions do not download the same dependencies again: `ab-cache` (uv cache, Go build cache, per-repo virtualenvs) and `ab-go` (Go modules). If no session runs, `podman volume rm ab-cache ab-go` empties them; the next sessions fill them again.
+The cache volumes grow on purpose, so that sessions do not download the same dependencies again: `ab-cache` (uv cache, Go build cache, npm cache, per-repo virtualenvs) and `ab-go` (Go modules). If no session runs, `podman volume rm ab-cache ab-go` empties them; the next sessions fill them again.
 
 ### Uninstall
 

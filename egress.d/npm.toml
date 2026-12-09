@@ -1,0 +1,10 @@
+# npm packages (npm, npx, and yarn 1). Not enabled by default: add "npm" to
+# AB_EGRESS. Install scripts of packages do not run in the box
+# (npm_config_ignore_scripts in the Containerfile, README, Node.js). A
+# package can be typo-squatted, and `npm publish` with a token that the
+# agent has or is given is a possible exfiltration path (README, Security
+# model).
+hosts = [
+  "registry.npmjs.org",
+  "registry.yarnpkg.com",
+]

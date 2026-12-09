@@ -224,6 +224,20 @@ test_mcp_default_set() {
   fi
 }
 
+# The image turns off npm install scripts (npm_config_ignore_scripts). The
+# install of the agent turns them on again: its own flags decide.
+test_agent_update_npm_scripts() {
+  setup "${FUNCNAME[0]}"
+  local a
+  for a in claude pi; do
+    ab_run AB_AGENT=$a AB_UPDATE=1 --
+    assert_rc 0
+    grep -qE '^podman run --rm --network ab-egress .* -e npm_config_ignore_scripts=false --entrypoint npm .* install -g ' "$STUB_DIR/calls" \
+      || fail "$a: the install does not set npm_config_ignore_scripts=false: $(grep -- '--entrypoint npm' "$STUB_DIR/calls")"
+  done
+  grep -q 'install -g --ignore-scripts ' "$STUB_DIR/calls" || fail "pi: no --ignore-scripts"
+}
+
 test_mcp_pi_gets_same_servers() {
   setup "${FUNCNAME[0]}"
   config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"

@@ -19,6 +19,15 @@ the steps a release needs from you, such as a rebuild.
   `cross-spawn` to 7.1.2, and `ws` is 8.23.1: `npm audit` and Trivy now
   find no vulnerabilities. The next start installs the new bridge and
   builds the bb4 image again; you do not have to do anything.
+- New egress group `npm` (`registry.npmjs.org`, `registry.yarnpkg.com`),
+  not enabled by default. Add `"npm"` to `AB_EGRESS` to install npm and
+  yarn packages in the box. README, Node.js, gives the risks.
+- Changed: install scripts of npm packages do not run in the box
+  (`npm_config_ignore_scripts=true`). To turn them on for one project,
+  put `npm_config_ignore_scripts=false` into its `env/<repo>.env`. The
+  npm cache is now in `ab-cache` (`~/.cache/npm`).
+- Action: none. The next start builds the agentbox image again, because
+  the `Containerfile` changed.
 
 ## v0.4.0
 

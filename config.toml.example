@@ -46,6 +46,7 @@
 # (yours), see README "Egress". Unset: anthropic openai pypi go. A list
 # replaces that; Claude Code needs anthropic. Many Go modules also need gcs:
 # the Go proxy sends their files from storage.googleapis.com (README, Go).
+# npm packages need "npm" (README, Node.js).
 #AB_EGRESS = ["anthropic", "openai", "pypi", "go", "gcs"]
 
 # Optional.
