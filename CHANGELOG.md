@@ -4,6 +4,58 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## v0.4.0
+
+- New: modules from git. A module from git is a module of another person
+  in a git repository. Write a source file
+  `mcp-modules.local.d/<name>.toml` (`url`, and optional `ref` and
+  `subdir`), or use the new item `g` of `agentbox setup`. README,
+  "Modules from git", gives the details.
+- agentbox clones such a module into a pending directory and runs nothing
+  from it. A consent screen shows the origin, the servers, the egress
+  hosts with warnings, the secrets, the images and the mark "runs code on
+  the host". The module installs only after your yes. The consent is for
+  the URL, the `subdir` and the git tree id of the `subdir`.
+- The prompt is `[y/N/s]`. The answer `s` skips this version: no start
+  asks for it again until a new version comes.
+- The start checks a source with an `https://` URL and no `ref` for a new
+  version every `AB_UPDATE_EVERY` seconds. An update shows a summary, the
+  full change of `module.toml` and a command to read the change of the
+  files, and asks again. `AB_CHECK_UPDATES = false` stops the check. A
+  manual run of `./check-updates.sh` checks the modules from git too.
+- A module from git gets prefixes: `GITMOD_<MODULE>__` for each setting,
+  `git_<module>_` for each secret, and `<module>-` for each server. Its
+  code gets the values by the short names, only in the arrays.
+- A module from git can have the name of a shared module or of a module
+  in `mcp.local/`. Then the start leaves out both modules, and asks you to
+  rename the source file.
+- When you remove a source file, the next start removes the module. Its
+  secrets and images stay. `agentbox uninstall` asks a separate question
+  about the images of the modules from git, and `--yes` keeps them.
+- `agentbox setup` shows each module from git with its state and origin.
+  The new command `a <number>` installs a module, allows it, or allows its
+  update.
+- In `agentbox setup`, the consent screen also shows when the input is not
+  a terminal. Thus a script that pipes input to `agentbox setup` can
+  answer the prompt.
+- For authors: the code of each module gets `MCP_NAME`, the name of the
+  module. The manifest can use `{module}`. A module in `mcp.local/` with
+  `rules = "git"` gets the rules of a module from git, with no consent.
+  Thus you can test a module before you publish it. With these rules, a
+  server needs no `name`. New error codes: `bad-rules`, `rules-in-shared`,
+  `bad-module-name`, `bad-short-name`, `reserved-short-name`,
+  `no-server-name` and `wide-egress-domain`.
+- Changed for all modules: a module cannot use the name of a sidecar or a
+  host service that another module in `AB_MCP` owns. Before, a module
+  could replace such a sidecar. Now the start of the module stops with
+  `<name> belongs to MCP module '<owner>': use another name`, and the
+  start leaves it out. A container or a host service with no owner mark
+  (from a very old agentbox) does not block a name.
+- Changed for skill sources: a `subdir` with a `..` part is now an error,
+  and the start stops. agentbox now removes a `/` at the start, empty parts
+  and `.` parts of a `subdir`. A skill source with such a `subdir` thus
+  syncs one more time after the update.
+
 ## v0.3.1
 
 - A module with a server URL that is empty in `module.toml` (`url = ""`)

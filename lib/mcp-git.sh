@@ -1447,8 +1447,12 @@ mcp_git_dir_tree() {  # <repo> <dir>
 # step 4, and the pending version stays. From step 4 on, it does not look
 # at the signal. But Ctrl-C goes to the whole foreground process group, so
 # it can stop a command of a step (mv, ln, the Python of mcp_load). Then
-# the step fails. A failure before step 6 keeps the old version, and the
-# pending record stays. A failure after step 6 keeps the new version.
+# the step fails. A failure before step 4 keeps the old version, and the
+# pending version stays. A failure after step 4 and before step 6 keeps
+# the old version, but loses the pending version: the pending record has
+# no pending directory now. The next cleanup removes the pending record
+# and the new version directory, and the next start fetches the module
+# again and asks again. A failure after step 6 keeps the new version.
 # Status 1: no install, with a warning. After a signal, no warning.
 mcp_git_install() {  # <name> <tree> <commit> <url> <subdir> [again]
   local name="$1" tree="$2" commit="$3" url="$4" sub="$5" again="${6:-}" d="$USER_MCP_GIT_DATA" pend rec vdir tmp got rc=0
@@ -1588,9 +1592,10 @@ mcp_git_unlock() {
 # That is the last read of a manifest before the session. A
 # version directory goes only under the use lock exclusive, with no wait
 # (mcp_git_use_excl). A helper process holds the shared lock, not the main
-# process. A program that the start starts and that stays (conmon, the
-# pause process of podman) gets the open files of the main process. With
-# the lock, it would keep the lock with no end. The pid of the helper:
+# process. A program that the start starts and that stays (conmon) gets
+# the open files of the main process. With the lock, it would keep the
+# lock with no end. (The pause process of rootless podman closes each
+# file from fd 3 up, so it keeps no lock.) The pid of the helper:
 MCP_GIT_USE_PID=""
 
 # Takes the use lock shared, for this start. The helper process keeps it

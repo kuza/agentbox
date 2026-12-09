@@ -79,6 +79,20 @@ A new version of a module from git that agentbox has on disk, but that has
 no consent yet. Nothing runs from it.
 _Avoid_: staged version, candidate
 
+**Quiet no**:
+The answer `s` to the consent prompt or the update prompt of a module from
+git. It skips this pending version: no start asks for it again, and no
+start warns that its update waits, until a new version comes. A module
+with no installed version stays left out of the start. The menu can
+still allow it.
+_Avoid_: snooze, ignore, dismiss
+
+**Skip record**:
+The file that a quiet no writes for a pending version
+(`mcp.git.d/records/<name>.skip`). It names the URL, the directory and
+the git tree id of that version, and has no effect on another version.
+_Avoid_: ignore list, skip flag
+
 **Short name**:
 The name of a setting or a server in the manifest of a module from git,
 with no prefix. agentbox adds the prefix of the module to make the full

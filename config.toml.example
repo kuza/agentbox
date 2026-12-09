@@ -61,9 +61,11 @@
 # see README "pi extensions". Installed on the host on the next start; pi
 # runs them in the box. Read an extension before you enable it.
 #AB_PI_EXTENSIONS = ["pi-subagents", "pi-prompt-history"]
-# Seconds between agent updates and between update checks (images, skills).
+# Seconds between agent updates and between update checks (images, skills,
+# modules from git).
 #AB_UPDATE_EVERY = 21600
-# false: no check for newer sidecar images and vendored skills before a session.
+# false: no check for newer sidecar images, vendored skills and modules from git
+# before a session.
 #AB_CHECK_UPDATES = true
 # false: no question before the session when the start warned (the warnings
 # are still printed; README, Daily usage).

@@ -19,7 +19,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 - **[Getting started](#getting-started):** [Quick start](#quick-start) · [Requirements](#requirements) · [Setup in detail](#setup-in-detail) · [Daily usage](#daily-usage)
 - **[How it works](#how-it-works):** [Architecture](#architecture) · [Security model](#security-model) · [Git on the host](#git-on-the-host) · [Egress](#egress)
 - **[Agents](#agents):** [pi (OpenAI)](#pi-openai) · [Memory and personal instructions](#memory-and-personal-instructions) · [Status line](#status-line) · [Skills](#skills)
-- **[Integrations](#integrations):** [MCP servers](#mcp-servers) · [GitHub (MCP)](#github-mcp) · [Woodpecker (MCP)](#woodpecker-mcp) · [Tabularis (MCP)](#tabularis-mcp) · [DBHub (MCP)](#dbhub-mcp) · [Remote browser (bb4)](#remote-browser-bb4) · [Documentation (Context7)](#documentation-context7)
+- **[Integrations](#integrations):** [MCP servers](#mcp-servers) · [Modules from git](#modules-from-git) · [GitHub (MCP)](#github-mcp) · [Woodpecker (MCP)](#woodpecker-mcp) · [Tabularis (MCP)](#tabularis-mcp) · [DBHub (MCP)](#dbhub-mcp) · [Remote browser (bb4)](#remote-browser-bb4) · [Documentation (Context7)](#documentation-context7)
 - **[In the box](#in-the-box):** [Python](#python) · [Go](#go) · [Graphify](#graphify) · [Trivy](#trivy)
 - **[Your projects](#your-projects):** [Local services](#local-services) · [Test servers](#test-servers) · [Per-project environment](#per-project-environment)
 - **[Maintenance](#maintenance):** [Releases](#releases) · [Updates](#updates) · [Disk space](#disk-space) · [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting) · [Token not picked up](#token-not-picked-up) · [When the agent crashes](#when-the-agent-crashes)
@@ -288,10 +288,13 @@ Hosts the agent may reach (AB_EGRESS)
 Other settings
  13 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
  14                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
-number: toggle or edit; e <number>: settings and secrets of a module; s: save; q: quit
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; g: add a module from git; s: save; q: quit
 ```
 
-The menu lists all MCP modules, skill sources and egress groups: the shared ones and yours (`mcp.local/`, `skills.local.d/`, `egress.local.d/`, marked "(yours)"). It shows which entries are enabled, and it also lists the other settings. Under each module, the menu shows the settings of the module with their values. A value shows "(default)" if the setting is not set, and "NEEDED" if the module cannot start without a value. A value shows "(environment)" if your environment sets the setting. The menu also shows the Podman secrets of the module: stored, MISSING, or new (typed, but not saved yet).
+The menu lists all MCP modules, skill sources and egress groups: the shared ones and yours (`mcp.local/`, `skills.local.d/`, `egress.local.d/`, marked "(yours)"). It also lists each module from git, with a line `from git, <origin>` under it. It shows which entries are enabled, and it also lists the other settings.
+
+Under each module, the menu shows the settings of the module with their values. A value shows "(default)" if the setting is not set, and "NEEDED" if the module cannot start without a value. A value shows "(environment)" if your environment sets the setting. The menu also shows the Podman secrets of the module: stored, MISSING, or new (typed, but not saved yet).
 
 If the start would leave the module out (a setting that is not correct, a setting with a [reserved name](#reserved-names), or a fault in its `mcp.sh`), the menu shows "NOT USABLE" and the reason. If agentbox cannot read the module, the line of the module shows the reason of the start. Examples: an error in its `module.toml`, or an [old-format module](#converting-a-module) (`(old format: see README, Converting a module)`).
 
@@ -300,6 +303,8 @@ If the start would leave the module out (a setting that is not correct, a settin
 - `e <number>` asks for all settings and secrets of a module, enabled or disabled. It does not enable or disable the module. For a stored secret, a new value replaces it, and Enter keeps it. Use this to enter a renewed token.
 - `s` saves. The menu keeps the previous file next to it, with `.bak` added, and stores the secrets. If `config.toml` is a link, it stays a link, and the menu edits the file that the link points to.
 - `q` quits. If some changes are not saved, `q` asks first.
+- `a <number>` runs the item of a [module from git](#modules-from-git): "Install and allow", "Allow this module" or "Allow the update". It shows the consent screen or the update screen, and a yes installs at once. The menu shows this command only when a module from git has an item. See [The states in the menu](#the-states-in-the-menu).
+- `g` adds a module from git. It asks for the URL, the name and an optional directory, writes the source file, clones the module and shows the consent screen. After a no, or with no network, the source file stays. The item does not enable the module in `AB_MCP`. See [Add a module from git](#add-a-module-from-git).
 - `o` removes the old files of v0.1.x that the conversion converted. The menu shows the item `o  Remove the old files of v0.1.x (<N> files)` only when at least one old file can go. See [Removing the old files](#removing-the-old-files).
 
 The menu edits `config.toml` line by line, and keeps your comments and the order of its lines. It writes a list as an array, also a list setting of a module (`GH_OWNERS = ["myorg"]`). A flag that you enable gets `true`. A flag that you disable gets `false` if it is on by default. Otherwise, the menu puts a `#` before its line. For a key that is not set, the menu uses the `#KEY = ...` line from the example, if the file has one.
@@ -385,6 +390,7 @@ Each agent has its own home volume. Thus, one agent cannot read the credentials 
 - **The rest of `.git` is writable, and git on the host trusts it.** The agent can write `.git/commondir`, or point the `.git` file of a worktree at a directory that the agent made. Then git on the host uses the config and hooks of that directory. The next `git status` then runs the command of the agent outside the box, also the `git status` that your editor runs automatically. **Install [git-guard](#git-on-the-host)**. It refuses such a repository before git runs. Without git-guard, this path is open.
 - The repository is mounted read-write. The agent can change all files in it. Before you run anything from the repo on the host (`Makefile`, scripts, `.envrc`, CI config, editor tasks), review the diffs.
 - MCP tools use the permissions of their service accounts. **Isolation does not limit what the tokens can do**. Thus, make the tokens read-only (see step 2). The same applies to Tabularis. The agent runs SQL with your saved connections, and only the read-only mode and the approvals of Tabularis limit it.
+- After your consent, the `mcp.sh` of a [module from git](#modules-from-git) runs on the host with your rights. agentbox shows a command to read the code first, but it does not check what the code does.
 - Squid filters by host name and does not examine TLS. A broad allowlist entry (for example, a full git hosting service) is a possible exfiltration path.
 - The container uses the same kernel as the host, as all containers do. The session has no capabilities and has a seccomp filter. But the session can still create new user namespaces (`unshare -Ur`), which some kernel privilege-escalation exploits use. Without a custom seccomp profile, podman cannot disable this per container. Keep the host kernel up to date. `tests/escape.sh` reports this as a WARN.
 - "No credentials in the box" stops the agent from using **your** accounts, but not the accounts of other persons. Some allowlisted APIs accept writes with a bearer token (`api.anthropic.com`, `api.openai.com`, and `storage.googleapis.com` or `github.com` if you enable them). With a token that a prompt injection planted, the agent could use such an API to upload data to the account of an attacker. Put only the hosts that you really use in the allowlist.
@@ -639,7 +645,7 @@ A skill source is a git repository of skills, described in a small file:
 |---|---|
 | `url` | Required. Git URL of the repository |
 | `only` | An array of the skills to install, as the repository names them. Default: all |
-| `subdir` | The directory in the repository where agentbox looks for skills. Default: the full repository |
+| `subdir` | The directory in the repository where agentbox looks for skills. Default: the full repository. A `..` part is an error. agentbox removes a `/` at the start, empty parts and `.` parts |
 | `prefix` | Prefix for the installed names. Default: the repository owner; `prefix = ""` for none |
 | `ref` | Branch, tag or commit to pin to. Default: the default branch, with updates that the [update check](#update-check) offers |
 
@@ -692,12 +698,151 @@ Each MCP server is a module: a directory with a manifest (`module.toml`) and, if
 |---|---|
 | `mcp/<name>/` | Shared modules, in git: `context7`, `grafana`, `graylog`, `github`, `woodpecker`, `tabularis`, `dbhub`, `bb4` |
 | `mcp.local/<name>/` | Your own modules, in [your files](#your-files). If a module has the same name as a module in `mcp/`, it replaces that module. An old-format module (only `mcp.sh`, no `module.toml`) does not load: see [Converting a module](#converting-a-module) |
+| `mcp.git/<name>` | The modules from git: modules of other persons, which agentbox installs from a source file of yours after your consent. See [Modules from git](#modules-from-git) |
 
 `AB_MCP` in `config.toml` lists the enabled modules (`AB_MCP = ["grafana", "graylog"]`). The `context7` module is always enabled. At each start, `run.sh` checks the settings and secrets of the enabled modules and starts their sidecars. It writes one MCP config for both agents (Claude Code: `--mcp-config`, pi: `~/.pi/agent/mcp.json`). It also writes the remote hosts for squid (see [Egress](#egress)).
 
 A module can lack a setting or a secret, can be absent from this version, or can fail to start. Such a module is left out of that session with a warning that gives the reason (see [Daily usage](#daily-usage) for how agentbox shows warnings again). The other modules work. If the start of the module failed, what the module already runs stays for the sessions that use it. If a setting or a secret is gone, agentbox removes what the module runs, as for a module that you removed from `AB_MCP`. Nobody gets servers that they did not enable, and a new module does not change `run.sh`.
 
 An old-format module is also left out, and agentbox removes what it runs (see [Converting a module](#converting-a-module)). A module with a setting that has a reserved name is left out, and what it runs stays (see [Reserved names](#reserved-names)).
+
+#### Modules from git
+
+A module from git is a module that another person publishes in a git repository. agentbox installs it from a source file of yours. agentbox does not trust its code or its data. Thus agentbox shows you what the module adds, and it activates nothing of the module before your yes (the consent). The base of this design is in [ADR 0002](docs/adr/0002-modules-from-git.md).
+
+##### Add a module from git
+
+Use one of these two ways:
+
+- In `agentbox setup`, use item `g` (`Add a module from git`). It asks for the URL, the name of the module and an optional directory in the repository. It does not ask for a `ref`. Then it clones the module and shows the consent screen.
+- Write a source file `mcp-modules.local.d/<name>.toml` in [your files](#your-files). The menu then shows the module as "not installed", with the item "Install and allow". The next start also clones the module, and at a terminal it shows the consent screen.
+
+An example of a source file:
+
+```toml
+# mcp-modules.local.d/jira.toml
+url = "https://github.com/example/agentbox-modules.git"
+subdir = "jira"
+```
+
+| Key | |
+|---|---|
+| `url` | Required. A URL with `https://` or `ssh://`, or the form `user@host:path`. agentbox refuses a local path, `file://` and a URL that starts with `-`. It refuses a user name, a password or a token before the `@` of an `https://` URL: use a git credential helper. It also refuses a password (`user:password@`) in each form. The message does not show that part |
+| `ref` | Optional. A branch, a tag or a commit id. Without it, agentbox uses the default branch of the repository, and checks it for updates. A full commit id (40 hex digits) is that commit. Else agentbox tries a branch, then a tag, then a short commit id. A `ref` cannot start with `-` |
+| `subdir` | Optional. The directory of the module in the repository. The default is the root. A `..` part is an error. agentbox removes a `/` at the start, empty parts and `.` parts. A symbolic link on the path and a directory with no `module.toml` stop the install |
+
+The name of the source file is the name of the module. You choose it, not the author. The name has only `a-z`, `0-9` and single `-` characters, with no `-` at the end, and it cannot be `git`. If you rename the file, the module becomes a new module with new prefixes. Then store its secrets again.
+
+The name cannot be the name of a shared module (also `context7`) or of a module in `mcp.local/`. Item `g` refuses such a name before it writes the file. If a source file has such a name, the start leaves out both modules: `MCP modules '<name>' (from git, <url>) and '<name>' (shared) left out of this session: they have one name; rename <source file>`.
+
+A later version of agentbox can add a shared module with your name. Then rename the source file. Item `g` also refuses the name of a source file that exists, and a name with the data of an earlier module from git. The refusal names the data, and says that the next start removes it.
+
+A source file installs the module, but does not enable it. Add the name to `AB_MCP`, as for each other module. You can enable a module before your consent: the start leaves it out until you allow it. Two source files can have the same URL with different `subdir` values: then you have two modules from one repository. `agentbox login` does not install, update or remove a module from git.
+
+##### Git on the host for modules from git
+
+agentbox runs git on the host with your git config, so your ssh keys, a credential helper and `insteadOf` rules work. Each git call runs outside your repositories (`cd /`), so a `.git/config` that the agent wrote cannot run a command. git runs with no terminal (`setsid`), with no input (`/dev/null`) and with a time limit (`timeout`, 120 seconds for each git call). Thus git cannot ask for a password, a passphrase or a new host key. For a private repository, do these steps:
+
+1. For an `https://` URL, use a git credential helper.
+2. For an ssh URL with a key that has a passphrase, add the key to an ssh agent (`ssh-add`).
+3. For a new ssh host, connect to it one time, so that it is in `~/.ssh/known_hosts`.
+
+If git cannot clone, the start gives the warning `git cannot clone <url> (<git error>): module '<name>' stays as it is`. The other modules start.
+
+agentbox makes sure that the files of the module come only from the git objects:
+
+- git checks the objects (`transfer.fsckObjects`, `fetch.fsckObjects`).
+- The clone has no hooks, no submodules, no LFS and no filters of your git config.
+- agentbox refuses a repository with SHA-256 object ids.
+- Before it writes a file, agentbox reads the tree of the module directory. It refuses a symbolic link, a submodule, a file mode other than 100644 and 100755, and two entries with the same path. It also refuses the names `.`, `..`, `.git`, `HEAD`, `commondir` and `gitdir`, in each letter case.
+- agentbox writes the files from the git objects, and keeps no `.git` directory. Thus a git prompt in your shell does not run code from the module.
+
+##### The consent
+
+agentbox first clones the module into the pending directory `mcp.git.d/pending/<name>/`, and runs nothing from it. Then the consent screen shows:
+
+- the origin: the URL, the commit and the directory;
+- the servers, with their full names and URLs;
+- the egress hosts. A host gets a warning for a `.domain` (`allows each host under <domain>`), for an IP address, and for a port other than 443. A host from a setting shows `from setting <full name>`: your value gives the host and the port;
+- the secrets, the own secrets and the images;
+- for a module with an `mcp.sh`: `runs code on the host (mcp.sh), with your rights`, and the command `cat -v <pending directory>/mcp.sh` to read the code;
+- the pending directory.
+
+The screen comes before you set the settings of the module, so it shows the servers and hosts as templates. Read the code before your answer. The prompt is `allow module '<name>'? [y/N/s]`:
+
+- `y` installs the version that the screen showed, at once, with no new clone. agentbox first computes the git ids of the files, with the executable bit. If a file changed after the screen, agentbox stops with `the files of module '<name>' changed after you saw them; agentbox does not install them`.
+- An answer that starts with `y` (for example `yes`) is a yes too. Each other answer, also Enter, is a no. The pending version waits, and the next start at a terminal shows the screen again.
+- `s` is the quiet no: it skips this version. No start shows the screen of this version again, and no start gives the warning that an update waits. A module in `AB_MCP` with no installed version stays left out, and the start still warns `it is not allowed yet`. Remove the name from `AB_MCP` to stop that warning. A new version asks again. The menu shows `skipped: no start asks for this version`, and the item of the module still shows the screen. agentbox writes the skip record `mcp.git.d/records/<name>.skip`.
+
+In the state "no consent", the prompt is `[y/N]`, with no `s`: no start shows the screen of such a module, so a skip has no use.
+
+The consent is for one content: the URL, the `subdir`, and the git tree id of the `subdir`. A new commit with the same tree keeps the consent. A changed file in the module directory needs a new consent.
+
+A changed `url`, `subdir` or `ref` in the source file gives a pending version, also with `AB_CHECK_UPDATES = false`. A changed `ref` with the same tree asks nothing. A changed `url` or `subdir` always needs a new consent. Until your yes, the installed version stays in use. A yes for a module with an installed version replaces it at once. A session that runs then loses the servers of the module until you start that session again.
+
+A module with no valid consent runs no code, also not in `agentbox setup` and not in a check (`mcp_check`). The start leaves it out with `MCP module '<name>' (from git, <origin>) left out of this session: it is not allowed yet; run agentbox setup to read it and allow it`. Installed files with no valid consent can come from a consent record that you removed. Then the start first stops and removes what the module runs.
+
+The consent screen shows at a start with a terminal, in `agentbox setup`, and in a manual run of `./check-updates.sh`. A start with no terminal shows no screen and installs nothing: the module waits for `agentbox setup`. Only one start shows the screen of a module. The other starts do not wait for it.
+
+In `agentbox setup`, the screen shows also when the input is not a terminal. Thus a script that pipes input to `agentbox setup` can answer the prompt. agentbox removes the typed input before the prompt only at a terminal. If the input is not a terminal (for example, `agentbox setup < answers.txt`), the next line of the input answers the prompt. The screen goes to the standard error. If that is not a terminal, `agentbox setup` shows no screen and asks nothing. For example, use `ssh -t host agentbox setup`, not `ssh host agentbox setup`.
+
+##### The states in the menu
+
+`agentbox setup` shows each module from git, also a module with only a source file. A line under the entry gives `from git`, the origin text (the URL and the short commit) and the item of the module. The command `a <number>` runs that item: it fetches the module if necessary and shows the consent screen or the update screen. After a no, the module stays in its state.
+
+The menu reads a module with no consent only from its `module.toml`. It does not ask for the secrets of such a module with an `mcp.sh`: its code can make the value of a secret. Allow the module first, then use `e <number>`.
+
+| State | The menu shows | Item (`a <number>`) | The start |
+|---|---|---|---|
+| not installed | `not installed` | Install and allow | Fetches the module, then leaves it out until your yes |
+| not allowed yet: a pending version, no consent | `(not allowed yet)` | Allow this module | Leaves it out |
+| no consent: installed files with no valid consent | `(not allowed yet)` | Allow this module | Removes what it runs, and leaves it out |
+| installed | the origin text | none | Uses it |
+| update waits | `(update waits)`, and the commit of the update | Allow the update | Uses the installed version |
+| name clash | `NOT USABLE: name clash with ...` | none | Leaves out both modules |
+| bad source: the source file fails a rule | the reason | none | Leaves it out, with the reason |
+| removed: no source file | `removed: the next start removes it`, or `removed: its source file is not a file that agentbox can read; the files stay` | none | Removes it, or leaves it out and keeps its files |
+
+The secret prompt of a module from git adds `The author of module <name> (<url>) wrote this help, not agentbox.` when the module gives a help text for the secret.
+
+##### Updates of a module from git
+
+A module from git never updates itself: each new version needs your yes. The start checks a source with an `https://` URL and no `ref` for a new version. It checks the default branch every `AB_UPDATE_EVERY` seconds (6 hours by default). Each module has its own stamp in `~/.cache/agentbox/modules-git-checked/`. `AB_CHECK_UPDATES = false` stops the check. `AB_UPGRADE=1` checks with no wait for the stamp.
+
+A manual run of `./check-updates.sh` checks each module, with no wait, and shows the screens. agentbox does not check a source with a `ref` or an ssh URL. To update such a module, change the `ref` in its source file, or add one.
+
+A new commit with the same tree of the module directory asks nothing: agentbox records the new commit. Another tree gives a pending version and the update screen:
+
+- the full change of `module.toml`, with no colors and with control characters in a visible form;
+- the installed commit and the commit of the update;
+- what the update adds (`+`) and removes (`-`): servers, egress hosts, secrets and images;
+- the code, the pending directory, and the command `diff -ru <installed> <pending> | cat -v` to read the change of the files.
+
+If the screen does not fit in the terminal, it shows in `less`, with no `LESS` variables of yours. The prompt is `allow the update of module '<name>'? [y/N/s]`. A no keeps the pending version and sets the stamp of the check. The next start at a terminal shows the screen again. A start with no terminal gives the warning `an update of MCP module '<name>' waits for your consent: run agentbox setup to read it and allow it; this session uses the installed version`. A newer version replaces a pending version that waits.
+
+If the fetch of a changed source fails (a wrong `ref`, no network), each start tries the clone again, also with `AB_CHECK_UPDATES = false`. Correct the source file, or remove the change. If the check finds a new version that agentbox refuses (for example, with a symbolic link), a pending version of an earlier check stays. Its screen then shows that earlier commit.
+
+##### Remove a module from git
+
+Remove its source file. The next start then does these steps:
+
+1. It stops and removes what the module runs. A module in `mcp.local/` with the same name keeps its containers.
+2. It removes the files of the module, the pending version and the records.
+3. It gives a warning: `MCP module '<name>' (from git, <origin>) is removed: its source file <path> is gone`. If `AB_MCP` has the name and no other module has it, the warning asks you to remove it from `AB_MCP`. The warning names the secrets of the module that are on the host, with a `podman secret rm` command, and the settings `GITMOD_<MODULE>__*` in `config.toml`.
+
+The secrets, the images and the cache index stay, so that `agentbox uninstall` finds them. If another start uses the files of the module now, they stay, and a later start removes them. agentbox removes the module only when the source file is surely gone. A dangling link in place of the source file, or a directory `mcp-modules.local.d/` that agentbox cannot read, keeps the files. The start then leaves out the module with a warning that names the path. A manual run of `./check-updates.sh` also removes a module whose source file is gone.
+
+##### Write a module for git
+
+A module from git has the same files as each other module (see [Writing a module](#writing-a-module)), with the [rules of a module from git](#the-rules-of-a-module-from-git):
+
+- Each setting gets the prefix `GITMOD_<MODULE>__`, each secret the prefix `git_<module>_`, and each server the prefix `<module>-`. The manifest and the code use the short names.
+- The code gets the name of the module in `MCP_NAME` (see [The code: `mcp.sh`](#the-code-mcpsh)). Name the sidecars `ab-mcp-$MCP_NAME` or `ab-mcp-$MCP_NAME-<part>`, and the host services `agentbox-mcp-$MCP_NAME` or `agentbox-mcp-$MCP_NAME-<part>`.
+- The manifest can use the substitution `{module}` for the name of the module, for example in `url = "http://ab-mcp-{module}:8080/mcp"` (see [The manifest](#the-manifest)).
+- A module cannot use the name of a sidecar or a host service that another module owns (see [The code: `mcp.sh`](#the-code-mcpsh)).
+- A server name that a shared module or a module of yours also uses goes to that module. The start leaves out the module from git: `MCP module '<a>' left out of this session: its server '<server>' has the name of a server of module '<b>'`.
+
+To test a module before you publish it, put it in `mcp.local/` with `rules = "git"` in its `module.toml`. agentbox then applies the rules of a module from git, with no consent. The menu shows it as "(yours)".
 
 #### Writing a module
 
@@ -721,7 +866,7 @@ url = "https://mcp.example.com/mcp"
 
 If a server needs a credential, give it a sidecar that holds the credential. Then the token never enters the agent container. See `mcp/graylog/` (nginx adds the header) and `mcp/grafana/` (the server checks a caller token). Attach sidecars to `ab-internal` (the agent reaches them by name) and to `ab-egress` (their way out).
 
-**A module is code that runs on your host** with your user, like `run.sh` itself. Read a module before you enable it. Treat a `mcp.local/` module from another person like a script from that person.
+**A module is code that runs on your host** with your user, like `run.sh` itself. Read a module before you enable it. Treat a `mcp.local/` module from another person like a script from that person. For a module of another person, a [module from git](#modules-from-git) is better: agentbox shows what it adds, and asks before each version.
 
 ##### The manifest
 
@@ -769,7 +914,7 @@ The keys of a server:
 | Key | |
 |---|---|
 | `name` | Required, except with `rules = "git"`. Lowercase letters, digits and `-`. Each server name must be different from the other server names in the module and in other modules |
-| `url` | Required. The URL that the agents connect to: `http://ab-mcp-<module>:<port>/mcp` for a sidecar. For a remote server, its URL; put its host in `egress` too. The agents reach a host without a dot without the proxy, unless the host is in `egress` |
+| `url` | Required. The URL that the agents connect to: `http://ab-mcp-{module}:<port>/mcp` for a sidecar (`{module}` is the name of the module). For a remote server, its URL; put its host in `egress` too. The agents reach a host without a dot without the proxy, unless the host is in `egress` |
 | `caller = true` | The agents send the caller token of the module to the server. agentbox makes the token on first use, as the Podman secret `<module>_mcp_caller`. The agents send `Authorization: Bearer <token>`, and the sidecar checks it. In the session, the environment variable `AB_MCP_TOKEN_<NAME>` holds the token. Without `caller`, the agents send no token (a remote server). Do not declare `[secrets.mcp_caller]` |
 | `description` | One line that pi shows. Without it, the server gets the `description` of the module |
 | `for_each = "<KEY>"` | One server for each item of the list setting `<KEY>`, with `{item}` in its `name` and `url` (`github-{item}` of github) |
@@ -786,7 +931,7 @@ Substitutions put the value of a setting into a text of the manifest. They work 
 
 A setting in a substitution must have a check, and `for_each` needs a setting with `list = true` and a check. agentbox refuses a substituted value with a `|`, a terminal control character (see Setup in detail), a space or bytes that are not UTF-8. If a setting in the name or the URL of a server has no value, the module needs it: `agentbox setup` shows "NEEDED". A field of a set value can be empty: for example `{C_URL.port}` when the value of `C_URL` has no port. If the URL of a server is then empty, the setting fails with the code `empty-field`. The start leaves the module out, as for a value that fails its check. `agentbox setup` shows "NOT USABLE" and the reason, and lets you correct the value. If a setting in an egress host has no value, agentbox leaves out that host.
 
-If the manifest has an error, the start leaves the module out with `module.toml:<line>: <reason> (<code>)`. The other modules work. `tests/manifest/README` lists the error codes. An example is a server with `url = ""` (`empty-url`). agentbox refuses a module with the name `git`: this name is for modules from git in a later version.
+If the manifest has an error, the start leaves the module out with `module.toml:<line>: <reason> (<code>)`. The other modules work. `tests/manifest/README` lists the error codes. An example is a server with `url = ""` (`empty-url`). agentbox refuses a module with the name `git`: the cache index of the [modules from git](#modules-from-git) uses this name (`~/.cache/agentbox/modules/git/`).
 
 ###### The rules of a module from git
 
@@ -847,7 +992,7 @@ Put the code in functions. The code outside the functions runs without `set -e`:
 |---|---|
 | `mcp_check()` | Optional: a check that no built-in check has (the port range of `mcp/tabularis/`, the characters of `GH_TOOLSETS` in `mcp/github/`). It runs after the settings pass the checks of the manifest. It prints one line for each problem, and nothing if the settings are correct. It must not start or change anything, because `agentbox setup` also runs it. If it prints a problem, the start leaves the module out and removes what the module runs, as for an empty setting. `agentbox setup` shows the problem as "NOT USABLE" |
 | `mcp_secret_value()` | Optional: `<secret> <what was typed>` → the value to store. Use it for a secret that agentbox does not store as typed (`graylog` stores `base64("<token>:token")`) |
-| `mcp_start()` | Starts the sidecars with `start_sidecar <container> <podman run arguments>`. Name them `ab-mcp-<module>` or `ab-mcp-<module>-<part>`. `run.sh` removes containers with that prefix that no enabled module started. (If the start of a module failed, the module keeps its own containers.) The function runs in a subshell. On an error, give the reason with `ab_error "..."` and run `exit 1`. agentbox prints the reason and shows it in the warning. agentbox then leaves out only that module, and keeps what the module already runs for open sessions. If the access must stop, run `exit "$MCP_TAKE_AWAY"`: agentbox then also removes the sidecars of the module and their copies. agentbox marks what a module starts as its own (label `agentbox.module`; for a host service, its description). agentbox finds these items by that mark, not by the name. A module cannot use the name of a sidecar or a host service that another module owns (its mark). A stopped container and a host service that waits for a restart also keep their names. If a module uses such a name, `sidecar_copy`, `start_sidecar` or `start_host_unit` prints `<name> belongs to MCP module '<owner>': use another name`. `sidecar_copy` then writes nothing and returns 1. `start_sidecar` and `start_host_unit` stop the start of the module, also after `|| true` in the code of the module. The item of the other module stays, with its copies. A module that is not in `AB_MCP` does not keep its names: another module can use them. A container or a host service with no mark (from an agentbox before the marks) does not block a name. Variables that the function sets do not reach the rest of `run.sh`. `$IMG_NGINX` is the nginx image that the shared modules use. Mount the files of the module as `-v "$(sidecar_copy <container> "$MCP_DIR/<file>" [name]):<path>:ro,Z"`, never directly (see [Troubleshooting](#troubleshooting), files that cannot be read). The copy has the name of the file, or `[name]`. `[name]` has only letters, digits, `.`, `_` and `-`, with no `.` at the start. For a different name, `sidecar_copy` prints an error and returns 1. If a program must run on the host, start it with `start_host_unit agentbox-mcp-<something> [VAR=value...] -- <command...>`. This makes a transient systemd user service. agentbox restarts the service when its command changes, and stops it when no enabled module asks for it (see `mcp/tabularis/`) |
+| `mcp_start()` | Starts the sidecars with `start_sidecar <container> <podman run arguments>`. Name them `ab-mcp-$MCP_NAME` or `ab-mcp-$MCP_NAME-<part>` (`$MCP_NAME` is the name of the module). `run.sh` removes containers with that prefix that no enabled module started. (If the start of a module failed, the module keeps its own containers.) The function runs in a subshell. On an error, give the reason with `ab_error "..."` and run `exit 1`. agentbox prints the reason and shows it in the warning. agentbox then leaves out only that module, and keeps what the module already runs for open sessions. If the access must stop, run `exit "$MCP_TAKE_AWAY"`: agentbox then also removes the sidecars of the module and their copies. agentbox marks what a module starts as its own (label `agentbox.module`; for a host service, its description). agentbox finds these items by that mark, not by the name. A module cannot use the name of a sidecar or a host service that another module owns (its mark). A stopped container and a host service that waits for a restart also keep their names. If a module uses such a name, `sidecar_copy`, `start_sidecar` or `start_host_unit` prints `<name> belongs to MCP module '<owner>': use another name`. `sidecar_copy` then writes nothing and returns 1. `start_sidecar` and `start_host_unit` stop the start of the module, also after `|| true` in the code of the module. The item of the other module stays, with its copies. A module that is not in `AB_MCP` does not keep its names: another module can use them. A container or a host service with no mark (from an agentbox before the marks) does not block a name. Variables that the function sets do not reach the rest of `run.sh`. `$IMG_NGINX` is the nginx image that the shared modules use. Mount the files of the module as `-v "$(sidecar_copy <container> "$MCP_DIR/<file>" [name]):<path>:ro,Z"`, never directly (see [Troubleshooting](#troubleshooting), files that cannot be read). The copy has the name of the file, or `[name]`. `[name]` has only letters, digits, `.`, `_` and `-`, with no `.` at the start. For a different name, `sidecar_copy` prints an error and returns 1. If a program must run on the host, start it with `start_host_unit agentbox-mcp-$MCP_NAME[-<part>] [VAR=value...] -- <command...>`. This makes a transient systemd user service. agentbox restarts the service when its command changes, and stops it when no enabled module asks for it (see `mcp/tabularis/`) |
 
 #### Converting a module
 
@@ -1440,6 +1585,7 @@ It checks the version, the clean and pushed `main`, the CHANGELOG section and th
 | Go, golangci-lint | Go: latest 1.26.x at build time; golangci-lint: latest. `Containerfile` sets both | `AB_UPGRADE=1 agentbox` |
 | uv, Python interpreters | Pinned in `Containerfile` | Increase `UV_VERSION` in `Containerfile` / set `AB_PYTHON_VERSIONS`; the next start rebuilds. The uv version decides which patch release of each version the build installs, so increase `UV_VERSION` to get newer patch releases |
 | Skills from sources (`AB_SKILLS`) | **Checked at most every 6 hours**, updated after you confirm (see below); pinned sources (`ref`) are skipped | Answer `y` at the prompt, or change `ref` |
+| Modules from git | **Checked at most every 6 hours** by the start, only for an `https://` URL with no `ref`. Installed only after your yes on the update screen | Answer `y` at the prompt, `a <number>` in `agentbox setup`, or change `ref`. See [Updates of a module from git](#updates-of-a-module-from-git) |
 | Tokens (Claude, Grafana, Graylog, GitHub, Woodpecker) | They expire on their own schedule | `agentbox login` for Claude Code; for a module, `e <number>` in `agentbox setup` (or recreate the Podman secret). The next start recreates the sidecars that hold it |
 
 `AB_UPGRADE=1` does all of this in one run: it pulls the sidecar images, rebuilds the base image from scratch (`--pull --no-cache`), updates Claude Code and recreates the sidecars. It does not change volumes, secrets or MCP registrations. A good interval is one or two weeks. It takes a few minutes because of the full rebuild.
@@ -1452,9 +1598,10 @@ You do not need it after you change a build setting (`AB_TRIVY`, `AB_PYTHON_VERS
 
 - **Sidecar images.** For each agentbox sidecar container, it asks the registry for the digest of the image tag and compares it with the local image. This is an anonymous `HEAD` request: it pulls nothing and does not count against the pull limit of Docker Hub. It also reports sidecars that still run an image older than the local one. If you answer `y`, it pulls the new images and removes the affected sidecars, and `run.sh` recreates them immediately. Other open sessions lose those MCP servers until they restart.
 - **pi extensions.** The same check for the sources in `AB_PI_EXTENSIONS` that are not pinned, from the records in `pi-extensions.sources/`. An extension is code, so it installs an update only on `y` at a terminal.
+- **Modules from git.** The start checks them itself, before this script, also with `AB_UPGRADE=1`. A manual run of `./check-updates.sh` also checks them, with no wait for their stamps, and shows the consent screens and the update screens. Its results do not change the stamp of `check-updates.sh`. See [Updates of a module from git](#updates-of-a-module-from-git).
 - **Vendored skills.** `sync-skills.sh` records each sync in `skills/.sources/<owner>__<repo>` (URL, installed commit, `SKILLS_ONLY`, `SKILLS_SUBDIR`, prefix, source, pin, installed names). The check compares that commit with the remote default branch (`git ls-remote`). It prints a GitHub compare link to read before you update. On `y`, it does the sync again with the same settings.
 
-Without a terminal (`run.sh -p ...` from a script), it only prints what is out of date. A failed check (no network, registry down) prints a warning and does not stop the session. `AB_CHECK_UPDATES = false` skips it. `AB_UPGRADE=1` also skips it, because that updates the images anyway. To check without a session start, run `./check-updates.sh` alone.
+Without a terminal (`run.sh -p ...` from a script), it only prints what is out of date. A failed check (no network, registry down) prints a warning and does not stop the session. `AB_CHECK_UPDATES = false` skips it, and the update check of the modules from git. `AB_UPGRADE=1` also skips it, because that updates the images anyway. To check without a session start, run `./check-updates.sh` alone.
 
 A session that has the agentbox directory mounted can write to the skills directory. Thus the check reads the records as data, accepts only `https://` URLs, and runs git outside any repository. As a result, a hook or config planted in the box does not run on the host. For the same reason, `sync-skills.sh` makes a new clone in a scratch directory.
 
@@ -1509,19 +1656,20 @@ It lists what it removes and asks before it removes anything:
 - git-guard (`~/.local/bin/git`, only if it is git-guard: then your system git is used again) and `~/.config/environment.d/agentbox.conf`;
 - the command `~/.local/bin/agentbox`, its bash completion and the installed versions in `~/.local/share/agentbox`.
 
-Then it asks two more questions. The default answer to each is no:
+Then it asks more questions. The default answer to each is no:
 
-- the Podman secrets that agentbox and its modules use (`claude_oauth`, `openai_api_key`, the tokens of the MCP servers and the caller tokens);
-- your files in `~/.config/agentbox`: `config.toml` (and the `config.env` of v0.1.x), `env/` with passwords, your skills, `AGENTS.md`, local modules.
+- the Podman secrets that agentbox and its modules use (`claude_oauth`, `openai_api_key`, the tokens of the MCP servers and the caller tokens). The secrets of the modules from git (`git_<module>_*`) are in this question too;
+- your files in `~/.config/agentbox`: `config.toml` (and the `config.env` of v0.1.x), `env/` with passwords, your skills, `AGENTS.md`, local modules, and the modules from git (`mcp-modules.local.d/`, `mcp.git/`, `mcp.git.d/`);
+- the images of the modules from git, `also the images of modules from git above (you can also use such an image for other work)?`. A module from git can name an image that you also use for other work, for example `docker.io/library/postgres:16`. Thus this question is separate. The list shows only the images that are on the host. If agentbox, a shared module or a module of yours also uses an image, the image is in the list of the images of agentbox above.
 
-`agentbox uninstall --yes` removes without questions, but keeps the secrets and your files. `--yes --all` removes those too. It does not touch the repositories that you opened in the box. If you use a clone, run `./agentbox uninstall` in it. The clone itself stays; delete it yourself.
+`agentbox uninstall --yes` removes without questions, but keeps the secrets, your files and the images of the modules from git. The list then says that `--yes` keeps these images. `--yes --all` removes those too. It does not touch the repositories that you opened in the box. If you use a clone, run `./agentbox uninstall` in it. The clone itself stays; delete it yourself.
 
 A setting from `environment.d` stays in your login session until you log out.
 
 To find the images and secrets of the MCP modules, uninstall reads an index of each module:
 
 - `mcp/<name>/module.index` of the installed release, for each shared module;
-- `~/.cache/agentbox/modules/<name>`, which each start writes. `agentbox setup` adds to it the `for_each` secrets that it stores. Thus the file has each secret that agentbox made with `for_each`, for example `github_pat_<owner>` for each owner that a start or `agentbox setup` used. A file of a module that is gone still counts.
+- `~/.cache/agentbox/modules/<name>`, which each start writes. For a module from git, the file is `~/.cache/agentbox/modules/git/<name>`. It stays after the removal of the module. `agentbox setup` adds to it the `for_each` secrets that it stores. Thus the file has each secret that agentbox made with `for_each`, for example `github_pat_<owner>` for each owner that a start or `agentbox setup` used. A file of a module that is gone still counts.
 
 With Python 3.11 or newer, uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest (for example, without Python), it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`. For an old-format module in `mcp.local/`, uninstall reads its `mcp.sh` as text, as before. Thus it still finds the secrets and images of that module.
 
@@ -1652,7 +1800,7 @@ In `config.toml`, a list is an array and a flag is `true` or `false`. In the env
 | `GRAFANA_URL` | unset | A setting of the `grafana` module: the Grafana base URL (needs the `grafana_sa` secret) |
 | `GRAYLOG_URL` | unset | A setting of the `graylog` module: the Graylog base URL (needs the `graylog_basic` secret) |
 | `AB_UPDATE` | unset | `1` forces a Claude Code update |
-| `AB_UPDATE_EVERY` | `21600` | The time in seconds between automatic agent updates, and between update checks for sidecar images and vendored skills |
+| `AB_UPDATE_EVERY` | `21600` | The time in seconds between automatic agent updates, and between update checks for sidecar images, vendored skills and modules from git |
 | `GH_TOOLSETS` | `context,repos,issues,pull_requests,actions` | A setting of the `github` module: the toolsets, which nginx enforces |
 | `GH_OWNERS` | unset | A setting of the `github` module: more resource owners, each with its own token `github_pat_<owner>` and server `github-<owner>`. See [GitHub (MCP)](#github-mcp) |
 | `TABULARIS_CMD` | `tabularis` | A setting of the `tabularis` module: the command that runs Tabularis on the host. `--mcp` is appended to it. Use only letters, digits, spaces and `_./:=+-` |
@@ -1674,7 +1822,7 @@ In `config.toml`, a list is an array and a flag is `true` or `false`. In the env
 | `AB_RESTART` | unset | `1` recreates all sidecars. You rarely need it: a sidecar is recreated automatically when its settings, image tag, mounted files (nginx templates, `squid.conf`, egress hosts) or Podman secrets change |
 | `AB_WARNINGS_ASK` | `true` | `false`: if the start shows warnings, agentbox asks no question before the session. It still prints the warnings. See [Daily usage](#daily-usage) |
 | `BB4_URL`, `BB4_USER`, `BB4_DEVTOOLS_PORT` | unset, unset, `5100` | The settings of the `bb4` module: the base URL of the browser server (scheme, host, port), your user name on that server, and its DevTools WebSocket port. See [Remote browser (bb4)](#remote-browser-bb4) |
-| `AB_CHECK_UPDATES` | `true` | `false` skips the check for newer sidecar images and vendored skills before a session. See [Update check](#update-check) |
+| `AB_CHECK_UPDATES` | `true` | `false` skips the check for newer sidecar images, vendored skills and modules from git before a session. A changed source of a module from git still gives a pending version. See [Update check](#update-check) |
 
 agentbox starts each sidecar once and then uses it again. The next start recreates a sidecar if its settings, image tag, mounted files or Podman secrets changed. A secret also counts as changed when you create it again, for example with a renewed token. The next start also removes the sidecars of modules that are no longer in `AB_MCP`. To recreate all sidecars anyway:
 
@@ -1690,7 +1838,7 @@ AB_RESTART=1 agentbox .
 | `install.sh`, `release.sh` | `install.sh` installs an unpacked release; `release.sh` publishes a release (for maintainers). See [Releases](#releases) |
 | `VERSION`, `CHANGELOG.md`, `release/allowed_signers` | The release version (`git archive` writes it), the changes per release, the keys that updates must be signed with |
 | `run.sh` | The entry point: the steps in order (config, image, updates, sidecars, session). The steps themselves are in `lib/` |
-| `lib/*.sh` | The steps of `run.sh`: settings, agent, sidecars, MCP modules, local services, skills, session |
+| `lib/*.sh` | The steps of `run.sh`: settings, agent, sidecars, MCP modules, modules from git (`lib/mcp-git.sh`), local services, skills, session |
 | `mcp/<name>/` | MCP server modules, which you enable with `AB_MCP`: the manifest `module.toml`, its `module.index`, and the code `mcp.sh` with files such as nginx templates. See [MCP servers](#mcp-servers) |
 | `config.toml.example` | The settings template. `install.sh` copies it to `~/.config/agentbox/config.toml` |
 | `lib/toml-reader.py`, `lib/toml-writer.py`, `lib/terminal_text.py`, `lib/toml-schema/` | The TOML reader of the settings, the sources and the egress groups, the writer of the [conversion](#conversion-to-toml), the rule for terminal control characters that both use, and the keys and types of each kind of file |
@@ -1709,7 +1857,7 @@ AB_RESTART=1 agentbox .
 | `completions/agentbox.bash` | Tab completion for the `agentbox` command in bash. The install and every update link it into `~/.local/share/bash-completion/completions/` |
 | `git-guard` | A host-side git wrapper, installed as `~/.local/bin/git`. It refuses repositories whose `.git` a session redirected. See [Git on the host](#git-on-the-host) |
 | `sync-skills.sh` | Host-side: it installs a skills repository into your `skills/` (flattened). `run.sh` runs it for the sources in `AB_SKILLS` |
-| `check-updates.sh` | Host-side: `run.sh` runs it at most every 6 hours. It finds newer sidecar images and vendored skills and offers to update them |
+| `check-updates.sh` | Host-side: `run.sh` runs it at most every 6 hours. It finds newer sidecar images and vendored skills and offers to update them. A manual run also checks the modules from git |
 | `tests/run.sh` | Tests for `run.sh`, `check-updates.sh` and `sync-skills.sh` with a podman stand-in. See [Tests](#tests) |
 
 #### Your files
@@ -1723,6 +1871,9 @@ Your settings and data are apart from the code, in `~/.config/agentbox/` (`AB_HO
 | `skills/` | Optional. Personal skills, mounted read-only into the agent. `skills/.sources/` records which skills `sync-skills.sh` installed and from where |
 | `AGENTS.md` | Optional. Personal instructions for both agents, made from `agents/AGENTS.md.example` |
 | `mcp.local/<name>/` | Your own MCP modules. A module with the name of a module in `mcp/` replaces that module |
+| `mcp-modules.local.d/<name>.toml` | The source files of the [modules from git](#modules-from-git) |
+| `mcp.git/<name>` | A link to the installed version of each module from git |
+| `mcp.git.d/` | The data of the modules from git: the installed versions (`versions/`), the pending versions (`pending/`), the install, consent and skip records (`records/`), and the locks |
 | `skills.local.d/<name>.toml` | Your own skill sources |
 | `egress.local.d/<name>.toml` | Your own egress groups |
 | `dbhub.toml` | Optional. The databases of the `dbhub` module, with their passwords; mode 600. See [DBHub (MCP)](#dbhub-mcp) |

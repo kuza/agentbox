@@ -42,7 +42,7 @@ SETUP_OTHER=(
   "AB_GOLANGCI_LINT_VERSION value golangci-lint version (empty: latest)"
   "AB_GRAPHIFY_EXTRAS value graphify extras, e.g. [terraform]"
   "AB_UPDATE_EVERY value seconds between update checks (default 21600)"
-  "AB_CHECK_UPDATES flagon update checks before a session (images, skills)"
+  "AB_CHECK_UPDATES flagon update checks before a session (images, skills, modules from git)"
 )
 
 # Pending changes: SETUP_NEW[key]="set <value>" or "unset"; secrets to store

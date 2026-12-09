@@ -184,7 +184,7 @@ agentbox_uninstall() {
   if ! ask "remove all this?"; then echo "agentbox: nothing removed"; return 0; fi
   if [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also the Podman secrets (tokens) agentbox uses?"; }; then secrets_too=1; fi
   if [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also your files in $AB_HOME_DIR (config.toml, env/ with passwords, skills, modules from git)?"; }; then files_too=1; fi
-  if (( ${#git_images[@]} )) && { [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also the images of modules from git above (you can use such an image yourself)?"; }; }; then
+  if (( ${#git_images[@]} )) && { [[ -n "$all" ]] || { [[ -z "$yes" ]] && ask "also the images of modules from git above (you can also use such an image for other work)?"; }; }; then
     git_images_too=1
   fi
 
