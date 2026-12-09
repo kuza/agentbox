@@ -464,11 +464,11 @@ Claude Code does not start without `anthropic`. pi needs `openai` only with a Ch
 |---|---|---|
 | `anthropic` | `api.anthropic.com`, `platform.claude.com`, `claude.ai` | Claude Code, required by it |
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | pip / uv packages (see [Python](#python)) |
-| `go` | `proxy.golang.org`, `sum.golang.org` | Go modules (see [Go](#go)) |
+| `go` | `proxy.golang.org`, `sum.golang.org` | Go modules (see [Go](#go)). Many modules also need `gcs` |
 | `openai` | `auth.openai.com`, `api.openai.com` | pi with a ChatGPT subscription (see [pi](#pi-openai)) |
 | `chatgpt` | `chatgpt.com` | pi with "OpenAI Codex (legacy)", for a business ChatGPT account; with `openai`. Not enabled by default (see [pi](#pi-openai)) |
 | `github-read` | `github.com` and its content hosts | anonymous read access to public GitHub (see [GitHub read access](#github-read-access-optional)) |
-| `gcs` | `storage.googleapis.com` | Google Cloud Storage, all buckets |
+| `gcs` | `storage.googleapis.com` | Google Cloud Storage, all buckets. The Go module proxy sends the files of many modules from this host. Not enabled by default |
 
 A group file is TOML data, and agentbox never runs it. It has one key, `hosts`: an array of hosts. `#` starts a comment, also after a host. A missing `hosts` or an unknown key is an error, with its line.
 
@@ -1397,7 +1397,7 @@ The image has the Go toolchain and [golangci-lint](https://golangci-lint.run). B
 | | |
 |---|---|
 | Versions | `AB_GO_VERSION`, `AB_GOLANGCI_LINT_VERSION` in `config.toml` (defaults from the `Containerfile`). The Go default is `1.26`. A minor version means its latest stable patch release at build time. An exact version (`"1.26.3"`) pins it. An empty value means the latest stable Go. An empty golangci-lint version (the default) means the latest release at build time. `AB_UPGRADE` gets the versions that these values resolve to; the build log prints what it installed |
-| Modules | `proxy.golang.org` and `sum.golang.org` are in the egress allowlist, so `go mod download`, `go get` and `go build` work |
+| Modules | `proxy.golang.org` and `sum.golang.org` are in the egress allowlist, so `go mod download`, `go get` and `go build` work. For many modules, the proxy sends the `.zip` file from `storage.googleapis.com`. These modules also need the group `gcs` in `AB_EGRESS`. This group opens all buckets of Google Cloud Storage, also for uploads (see [Security model](#security-model)) |
 | Caches | The module cache is in `ab-go` (`~/go`), and the build cache is in `ab-cache`. Both stay across sessions, and both agents share them |
 | Tools | `go install pkg@version` puts the tool in `~/go/bin`, which is on `PATH` |
 | Toolchain switching | Off: `GOTOOLCHAIN=local`. If a `go.mod` needs a newer Go, `go` fails with a clear error and does not download a toolchain. Rebuild with `AB_UPGRADE=1` |
@@ -1706,6 +1706,7 @@ podman stop ab-egress ab-mcp-grafana ab-mcp-graylog ab-mcp-github ab-mcp-github-
 | `Unable to connect to Anthropic services` / `ERR_PROXY_TUNNEL` | Squid blocked a necessary host. The error names it. Find `DENIED` in the squid log, and add the host to a group in `egress.local.d/` (see [Egress](#egress)). The next start recreates squid. |
 | Build or test commands fail to download dependencies | The package registry for your language is not in the allowlist. PyPI is allowed. Add other registries deliberately: each one makes egress wider. |
 | `go: go.mod requires go >= 1.X (running go 1.Y; GOTOOLCHAIN=local)` | The Go in the image is older than the project needs. Run `AB_UPGRADE=1 agentbox` (or set a higher pinned `AB_GO_VERSION`). |
+| `go mod download` fails with `Forbidden` or `CONNECT tunnel failed, response 403`, and the squid log shows `DENIED` for `storage.googleapis.com` | `proxy.golang.org` sent the `.zip` file of the module from Google Cloud Storage. Add `"gcs"` to `AB_EGRESS`, then start the session again. This group opens all buckets of Google Cloud Storage, also for uploads (see [Security model](#security-model)). |
 | `go` fails to fetch a module with a git or 410/404 error | It is a private module, or a module that is not on the public proxy. Vendor it on the host (`go mod vendor`). If the squid log shows `DENIED` for another host, the proxy redirected there; add that host deliberately. |
 | pi (API key): `OpenAI API error (401)` | The API key in `openai_api_key` is not valid, or the sidecar rejected the caller token. In the second case, `podman logs ab-llm-openai` shows a 401 without an upstream request. If `llm_openai_caller` was recreated, the session started before that: start a new one. |
 | pi (subscription): sign-in or requests fail with `ERR_PROXY_TUNNEL` / 403 | `openai` is not in `AB_EGRESS`. The squid log shows the denied host. |

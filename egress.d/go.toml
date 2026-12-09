@@ -1,6 +1,8 @@
 # Go modules: module proxy and checksum database. Leave this group out of
 # AB_EGRESS to stop the agent from fetching modules (vendor them, or run
-# `go mod download` elsewhere).
+# `go mod download` elsewhere). For many modules, proxy.golang.org sends the
+# .zip file from storage.googleapis.com: these modules also need the group
+# gcs (README, Go).
 hosts = [
   "proxy.golang.org",
   "sum.golang.org",

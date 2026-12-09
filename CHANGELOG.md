@@ -4,6 +4,15 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## v0.4.1
+
+- Docs: many Go modules also need the egress group `gcs`. For these
+  modules, `proxy.golang.org` sends the `.zip` file from
+  `storage.googleapis.com`, and `go mod download` fails with `Forbidden`.
+  README, Go, and a new row in Troubleshooting tell what to do. The
+  default groups stay the same: `gcs` opens all buckets of Google Cloud
+  Storage, also for uploads.
+
 ## v0.4.0
 
 - New: modules from git. A module from git is a module of another person
