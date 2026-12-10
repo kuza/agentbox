@@ -119,9 +119,12 @@ RUN set -eu; \
 #   GOTOOLCHAIN=local          never download another Go toolchain at runtime;
 #                              a go.mod needing a newer Go fails clearly instead
 #   npm_config_cache           the npm cache in ab-cache, kept across sessions
-#   npm_config_ignore_scripts  no install scripts of packages; a project turns
-#                              them on in its env/<repo>.env (README, Node.js).
-#                              agent_update (lib/agent.sh) sets it to false.
+#   npm_config_ignore_scripts  no install scripts of packages for npm; a project
+#                              can set it to false in its env/<repo>.env
+#                              (README, Node.js). agent_update (lib/agent.sh)
+#                              sets it to false for the install of the agent.
+#                              yarn does not use it. Do not add YARN_* names:
+#                              yarn 2 and later stop on an unknown one.
 # GOPATH stays at the default ~/go, i.e. in the ab-claude-home volume, so the module
 # and build caches persist across sessions.
 ENV PATH=/opt/claude/bin:/usr/local/go/bin:/home/node/go/bin:$PATH \

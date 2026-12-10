@@ -15,19 +15,19 @@ the steps a release needs from you, such as a rebuild.
 - supergateway 4.4.0 for the Tabularis bridge and the bb4 DevTools image
   (before: 4.2.1). It uses zod 4, so GHSA-mrhx-c7xc-m3w5 (zod 3) does not
   apply now. supergateway now pins fixed releases of the MCP SDK
-  packages, so their overrides are removed. A new override sets
+  packages, so agentbox does not override them now. A new override sets
   `cross-spawn` to 7.1.2, and `ws` is 8.23.1: `npm audit` and Trivy now
   find no vulnerabilities. The next start installs the new bridge and
   builds the bb4 image again; you do not have to do anything.
 - New egress group `npm` (`registry.npmjs.org`, `registry.yarnpkg.com`),
   not enabled by default. Add `"npm"` to `AB_EGRESS` to install npm and
   yarn packages in the box. README, Node.js, gives the risks.
-- Changed: install scripts of npm packages do not run in the box
-  (`npm_config_ignore_scripts=true`). To turn them on for one project,
-  put `npm_config_ignore_scripts=false` into its `env/<repo>.env`. The
-  npm cache is now in `ab-cache` (`~/.cache/npm`).
-- Action: none. The next start builds the agentbox image again, because
-  the `Containerfile` changed.
+- Changed: by default, npm does not run install scripts of packages in
+  the box (`npm_config_ignore_scripts=true`). To let them run for one
+  project, set it to `false` in its `env/<repo>.env`. yarn does not use
+  this setting and runs install scripts. The npm cache is now in
+  `ab-cache` (`~/.cache/npm`). The next start builds the agentbox image
+  again, because the `Containerfile` changed.
 
 ## v0.4.0
 

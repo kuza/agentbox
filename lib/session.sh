@@ -256,7 +256,7 @@ term_reset() {
 #
 # Shared caches. Both agents mount the same two cache volumes, which hold no
 # configuration and no credentials:
-#   ab-cache -> ~/.cache  uv cache, Go build cache, per-repo virtualenvs
+#   ab-cache -> ~/.cache  uv cache, Go build cache, npm cache, per-repo virtualenvs
 #   ab-go    -> ~/go      Go module cache and `go install` binaries
 #
 # Python virtualenv per repo, OUTSIDE the repo: uv puts the project env at

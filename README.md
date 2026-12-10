@@ -1421,12 +1421,18 @@ The image has Node.js 24 with `npm`, `npx`, `yarn` 1 and `corepack`, from the of
 |---|---|
 | Packages | Add `"npm"` to `AB_EGRESS`. This group is not enabled by default. Without it, squid refuses `registry.npmjs.org`, and `npm ci` fails with 403 |
 | Cache | The npm cache is in `ab-cache` (`~/.cache/npm`, set through `npm_config_cache`). It stays across sessions, and both agents share it |
-| Install scripts | Off: `npm_config_ignore_scripts=true`. npm does not run the `preinstall`, `install` and `postinstall` scripts of packages. `npm test` and `npm run <script>` run the script that you name, but not its `pre` and `post` scripts. `npm install` does not run the `prepare` script of the project. A `.npmrc` in the repo cannot turn them on, because the environment comes first. yarn 1 also reads this variable, but a `.yarnrc` in the repo can change it for yarn |
+| Install scripts | Off by default for npm: `npm_config_ignore_scripts=true`. npm does not run the `preinstall`, `install` and `postinstall` scripts of packages. It also does not run the `prepare` script of the project at an install. `npm test` and `npm run <script>` run the script that you name, but not its `pre` and `post` scripts. A `.npmrc` in the repo cannot change this, because the environment comes first. **yarn runs install scripts**: it does not use this setting |
 
 Things to know:
 
-- **Packages with native code** (for example `esbuild`, `sharp`, `better-sqlite3`) need their install script. If the project needs it, put `npm_config_ignore_scripts=false` into the [per-project environment](#per-project-environment) file. Then run `npm rebuild` in the box. Do this only for projects whose dependencies you trust.
-- **`node_modules` is in the repo**, and the host and the box share it. A native module that the box builds for Node.js 24 on Debian can fail on the host, and the opposite. If this occurs, run `npm rebuild` on the side where it fails.
+- **Packages that compile native code** (for example `better-sqlite3` or `bcrypt`) need their install script. Do these steps only for projects whose dependencies you trust:
+  1. Put `npm_config_ignore_scripts=false` into the [per-project environment](#per-project-environment) file.
+  2. Start a new session. The file applies only at the start of a session.
+  3. Run `npm rebuild` in the box.
+
+  For one time only, run `npm rebuild --ignore-scripts=false` in the current session.
+- **The setting is a default, not a boundary.** The agent can run `npm install --ignore-scripts=false` itself. yarn runs install scripts in all cases. Thus a package from the registry can run code in the box. The boundary is the group `npm`: without it, no package comes in.
+- **`node_modules` is in the repo**, and the host and the box share it. A native module that the box builds for Node.js 24 on Debian can fail on the host, and the opposite. If this occurs, run `npm rebuild` on the side where it fails. In the box, use `npm rebuild --ignore-scripts=false`.
 - **Same trade-off as PyPI, with more risk.** The registry lets the agent add packages on its own, and a package can be typo-squatted. Review `package.json` and `package-lock.json` changes. The registry also accepts `npm publish` with a token. With a token that a prompt injection planted, the agent could upload data to the account of an attacker (see [Security model](#security-model)). To keep dependency changes on the host, leave `npm` out of `AB_EGRESS`.
 
 ### Graphify

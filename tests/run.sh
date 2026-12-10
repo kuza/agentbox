@@ -224,8 +224,8 @@ test_mcp_default_set() {
   fi
 }
 
-# The image turns off npm install scripts (npm_config_ignore_scripts). The
-# install of the agent turns them on again: its own flags decide.
+# The image stops npm install scripts (npm_config_ignore_scripts). For the
+# install of the agent, its own flags decide.
 test_agent_update_npm_scripts() {
   setup "${FUNCNAME[0]}"
   local a
@@ -4396,6 +4396,32 @@ test_egress_default_groups() {
   ab_run --
   assert_rc 0
   assert_file_has "$(cache squid-allow.conf)" '^acl allowed dstdomain chatgpt.com$'
+}
+
+# Each shared group in egress.d/ loads, and each of its hosts reaches the
+# squid list. npm is not a default group.
+test_egress_each_shared_group_loads() {
+  setup "${FUNCNAME[0]}"
+  local f g h n groups=()
+  for f in "$AB"/egress.d/*.toml; do g="${f##*/}"; groups+=("${g%.toml}"); done
+  config "AB_EGRESS=${groups[*]}"
+  ab_run --
+  assert_rc 0
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11 for the host list"; return 0; }
+  for g in "${groups[@]}"; do
+    n=0
+    while IFS= read -r h; do
+      [[ -n "$h" ]] || continue
+      n=$((n + 1))
+      assert_file_has "$(cache squid-allow.conf)" "dstdomain ${h//./\\.}\$"
+    done < <("$TEST_PYTHON" -I -c 'import sys, tomllib; print(*tomllib.load(open(sys.argv[1], "rb"))["hosts"], sep="\n")' "$AB/egress.d/$g.toml")
+    (( n )) || fail "the group $g has no hosts"
+  done
+  assert_file_has "$(cache squid-allow.conf)" 'dstdomain registry\.npmjs\.org$'
+  : > "$CFG/config.toml"
+  ab_run --
+  assert_rc 0
+  assert_file_lacks "$(cache squid-allow.conf)" 'npmjs|yarnpkg'
 }
 
 test_egress_listed_groups_local_override_and_ports() {
