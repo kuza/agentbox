@@ -1985,7 +1985,18 @@ While at least one old file can go, a start shows `agentbox: <N> old files of v0
 
 The tests need no podman, network or registry: `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `sync-skills.sh` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
 
-The tests need bash 4+, git, `flock` and Python 3.11 or newer.
+The podman stand-in is strict. It refuses a command or a flag that it does not know, as podman does, and the test fails. If you add a podman call to the code, teach the stand-in the call (`flags_of` in `tests/stub/podman`).
+
+The tests run at the same time, each in its own directory. Two settings in the environment change the run:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `AB_TEST_DIR` | `${XDG_CACHE_HOME:-~/.cache}/agentbox-tests` | The directory for the work directories of the runs. Each run of `tests/run.sh` has one work directory. |
+| `AB_TEST_JOBS` | the number of CPUs | The number of tests that run at the same time |
+
+`AB_TEST_DIR` and each of its parents must belong to you or to root. No other user can write them, and only your private group can be a group that writes them. Thus `/tmp` is not a correct place. If a part is not safe, the tests stop and name the part. At the start, the tests remove the work directories of earlier runs that stopped before their end.
+
+The tests need bash 4.3+, git, `flock` and Python 3.11 or newer. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
 
 Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh` or `sync-skills.sh`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
 
@@ -2018,7 +2029,7 @@ Run it after you change networks, squid, sidecars or the session's mounts. Also 
 
 GitHub Actions runs both on every push to `main` and on every pull request:
 
-- `.github/workflows/checks.yml`: three jobs that run at the same time. `tests` runs `tests/run.sh`. `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer. `shellcheck` checks the shell scripts. Each test job takes 15 to 25 minutes.
+- `.github/workflows/checks.yml`: three jobs that run at the same time. `tests` runs `tests/run.sh`. `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer. `shellcheck` checks the shell scripts. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
 - `.github/workflows/box.yml`: a real box on the runner's rootless podman. It builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner).
 
 The workflows have read-only access to the repo and no secrets. The actions are pinned to a commit, not a tag.

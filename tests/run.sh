@@ -7,9 +7,47 @@
 #   tests/run.sh mcp_       tests whose name starts with "mcp_"
 #
 # Each test runs in its own scratch directory with a copy of agentbox's code,
-# never the real config.toml or skills/. Needs bash 4+, git, and Python
-# 3.11+ (tomllib) for the TOML reader (lib/toml.sh).
+# never the real config.toml or skills/. Needs bash 4.3+ (wait -n), git,
+# flock, and Python 3.11+ (tomllib) for the TOML reader (lib/toml.sh). Perl
+# is optional: without it, the runner does not reap orphan processes.
 set -uo pipefail
+
+# Some tests leave orphan processes. The kernel gives an orphan to the
+# nearest subreaper, else to PID 1. In a container, PID 1 often does not
+# reap, and the zombies can fill the process table. Thus the runner makes
+# itself a subreaper (prctl PR_SET_CHILD_SUBREAPER), through one re-exec
+# with perl. The flag stays across execve, and bash reaps each child that
+# ends. AB_TESTS_REAPER prevents a second re-exec; the loop below removes
+# it, so a run inside a test does the same for itself.
+if [[ -z "${AB_TESTS_REAPER:-}" ]]; then
+  export AB_TESTS_REAPER=1
+  case "$(uname -m)" in
+    x86_64) prctl_nr=157 ;;
+    aarch64) prctl_nr=167 ;;
+    *) prctl_nr="" ;;
+  esac
+  if [[ -n "$prctl_nr" ]] && command -v perl > /dev/null 2>&1; then
+    exec perl -e '
+      my $nr = 0 + shift;
+      syscall($nr, 36, 1, 0, 0, 0) == 0
+        or print STDERR "tests/run.sh: prctl failed ($!): the runner does not reap orphans.\n";
+      exec { $ARGV[0] } @ARGV or die "tests/run.sh: cannot start $ARGV[0]: $!\n";
+    ' "$prctl_nr" "$BASH" "${BASH_SOURCE[0]}" "$@"
+  fi
+  echo "tests/run.sh: no perl or no prctl number for $(uname -m): the runner does not reap orphans." >&2
+  unset prctl_nr
+fi
+
+# The parent directory of the work directories: AB_TEST_DIR, else
+# agentbox-tests in the cache directory of the user. AB_TEST_JOBS: the
+# number of tests that run at the same time (default: the number of CPUs).
+# Read both before the loop below removes AB_* and XDG_*.
+TEST_DIR="${AB_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/agentbox-tests}"
+JOBS="${AB_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "tests/run.sh: AB_TEST_JOBS must be a number of 1 or more, not '$JOBS'." >&2
+  exit 2
+fi
 
 # Nothing from the caller's environment may point the scripts at real files:
 # agentbox's settings, sync-skills.sh's, and the XDG directories (with
@@ -23,9 +61,109 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Nor the settings of the MCP modules: an exported TABULARIS_PORT or
 # GH_OWNERS would change what the tests of that module get.
 while IFS= read -r v; do unset "$v"; done < <(sed -n 's/^\[settings\.\([A-Za-z0-9_]*\)\].*/\1/p' "$ROOT"/mcp/*/module.toml)
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/agentbox-tests.XXXXXX")"
+
+# unsafe_part <dir>: the first part of <dir> (from / to <dir> itself) that
+# fails the owner and mode rule, with the reason. Empty when all parts that
+# exist pass. The rule for each part:
+# - It belongs to the user or to root.
+# - Other users cannot write it.
+# - Its group can write it only when the group is the private group of the
+#   user: the primary group, with the name of the user and no other member.
+private_group() {
+  local user gid name members
+  user="$(id -un)"; gid="$(id -g)"
+  IFS=: read -r name _ _ members < <(getent group "$gid" 2>/dev/null) || return 1
+  [[ "$name" == "$user" && ( -z "$members" || "$members" == "$user" ) ]] || return 1
+  # No other user has the group as the primary group.
+  ! getent passwd 2>/dev/null | awk -F: -v g="$gid" -v u="$user" '$4 == g && $1 != u { f = 1 } END { exit !f }'
+}
+unsafe_part() {
+  local p="" part uid gid mode me my_gid private=0
+  me="$(id -u)"; my_gid="$(id -g)"
+  private_group && private=1
+  local -a parts
+  IFS=/ read -ra parts <<< "$1"
+  for part in / "${parts[@]}"; do
+    [[ -n "$part" ]] || continue
+    p="${p%/}/${part#/}"
+    [[ -e "$p" ]] || return 0
+    [[ -d "$p" ]] || { echo "$p: not a directory"; return 0; }
+    read -r uid gid mode < <(stat -c '%u %g %a' -- "$p")
+    if [[ "$uid" != "$me" && "$uid" != 0 ]]; then
+      echo "$p: it belongs to the user with the id $uid, not to you or root"; return 0
+    fi
+    if (( 8#$mode & 8#002 )); then
+      echo "$p: other users can write it (mode $mode)"; return 0
+    fi
+    if (( 8#$mode & 8#020 )) && ! (( private && gid == my_gid )); then
+      echo "$p: its group can write it (mode $mode), and the group is not your private group"; return 0
+    fi
+  done
+}
+# The check before and after mkdir: mkdir must not write below an unsafe
+# part, and the parts that mkdir makes must pass too.
+[[ "$TEST_DIR" == /* ]] || TEST_DIR="$PWD/$TEST_DIR"
+TEST_DIR="$(realpath -m -- "$TEST_DIR")"
+for when in before after; do
+  if [[ "$when" == after ]]; then
+    (umask 077 && mkdir -p -- "$TEST_DIR") || { echo "tests/run.sh: cannot make AB_TEST_DIR $TEST_DIR" >&2; exit 2; }
+  fi
+  reason="$(unsafe_part "$TEST_DIR")"
+  if [[ -n "$reason" ]]; then
+    echo "tests/run.sh: AB_TEST_DIR $TEST_DIR is not safe: $reason." >&2
+    echo "Set AB_TEST_DIR to a directory where each parent belongs to you or root, and no other user can write it." >&2
+    exit 2
+  fi
+done
+unset when reason
+
+# Remove the work directories of old runs that stopped before their end.
+# Only directories that a run of these tests made: each has its lock file,
+# and the run holds the lock until it ends. A run that still goes on keeps
+# its directory.
+for d in "$TEST_DIR"/agentbox-tests.*; do
+  [[ "$d" =~ /agentbox-tests\.[A-Za-z0-9]{6}$ && -d "$d" && ! -L "$d" && -O "$d" && -f "$d/.lock" && ! -L "$d/.lock" ]] || continue
+  flock -n "$d/.lock" true || continue
+  chmod -R u+w -- "$d" 2>/dev/null
+  rm -rf -- "$d"
+done
+WORK="$(mktemp -d "$TEST_DIR/agentbox-tests.XXXXXX")"
+# stop_leftovers: kill each process below this shell, and wait until the
+# kernel removes it. These are the processes that the tests left behind.
+# As the subreaper, this shell is their parent and reaps them. Without
+# this, they go to PID 1 when the runner ends. A process can start a child
+# between the scan and the kill. Thus the scan runs again until no process
+# is left, up to 50 times (about 5 seconds).
+stop_leftovers() {
+  local s line pid ppid p c round
+  local -A kids
+  local -a todo left
+  for (( round = 0; round < 50; round++ )); do
+    kids=(); todo=("$$"); left=()
+    for s in /proc/[0-9]*/stat; do
+      { IFS= read -r line < "$s"; } 2>/dev/null || continue
+      pid="${s#/proc/}"; pid="${pid%/stat}"
+      # The fields after the name: state, then parent id.
+      read -r _ ppid _ <<< "${line##*) }"
+      kids[$ppid]+=" $pid"
+    done
+    while (( ${#todo[@]} )); do
+      p="${todo[0]}"; todo=("${todo[@]:1}")
+      for c in ${kids[$p]-}; do left+=("$c"); todo+=("$c"); done
+    done
+    (( ${#left[@]} )) || return 0
+    kill -KILL "${left[@]}" 2>/dev/null
+    # Bash reaps its children when they end.
+    sleep 0.1
+  done
+}
 # Installed versions are read-only (releases tests): writable again first.
-trap 'chmod -R u+w -- "${WORK:?}" 2>/dev/null; rm -rf -- "${WORK:?}"' EXIT
+trap 'stop_leftovers; chmod -R u+w -- "${WORK:?}" 2>/dev/null; rm -rf -- "${WORK:?}"' EXIT
+# The lock of this run: lock the file first, then give it its name. Thus no
+# other run sees the name without the lock.
+exec {WORK_LOCK}> "$WORK/.lock.new"
+flock -n "$WORK_LOCK" && mv -- "$WORK/.lock.new" "$WORK/.lock" || { echo "tests/run.sh: cannot lock $WORK" >&2; exit 2; }
+mkdir -p "$WORK/logs"
 # The host may have git-guard installed as its git: the tests run the real
 # git, and put git-guard in front only where they test it.
 mkdir -p "$WORK/realgit"
@@ -177,20 +315,58 @@ json_keys() {  # <file>: mcpServers keys, space-separated
   "$TEST_PYTHON" -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["mcpServers"]))' "$1"
 }
 
+# run_test <name>: the test in a subshell, in the background of the main
+# loop. Its output goes to logs/<name>.log, and logs/<name>.done marks its
+# end. A call that the podman stand-in refuses (STUB_ERRORS) fails the test,
+# also when the code hides the error of podman.
 run_test() {
-  local name="$1"
-  [[ -n "$FILTER" && "${name#test_}" != "${FILTER#test_}"* ]] && return
-  CURRENT_OK=1
-  echo "  $name"
-  ( "$name" ) > "$WORK/$name.log" 2>&1
-  cat "$WORK/$name.log"
-  if grep -q '^    FAIL' "$WORK/$name.log"; then
-    FAILED=$((FAILED + 1)); FAILURES+=("$name")
-  elif grep -q '^    SKIP: ' "$WORK/$name.log"; then
-    SKIPPED=$((SKIPPED + 1)); SKIPS+=("$name: $(sed -n 's/^    SKIP: //p' "$WORK/$name.log" | head -n1)")
-  else
-    PASSED=$((PASSED + 1))
-  fi
+  local name="$1" log="$WORK/logs/$1"
+  (
+    export STUB_ERRORS="$log.stub"
+    CURRENT_OK=1
+    "$name"
+  ) > "$log.log" 2>&1 < /dev/null
+  if [[ -s "$log.stub" ]]; then
+    echo "    FAIL: the podman stand-in refused these calls:"
+    sed 's/^/      | /' "$log.stub"
+  fi >> "$log.log"
+  : > "$log.done"
+}
+
+# report_done [final]: the output of each test that ended, in the order of
+# the tests. It stops at the first test that has not ended yet. With
+# "final", a test with no end mark is a failure. Its job was killed, or its
+# directory went away. Thus the counts add up to the number of tests. The
+# output of such a test shows where it stopped. A test that did not start
+# (after an interrupt) counts in NOT_RUN.
+report_done() {
+  local name log
+  while (( NEXT < ${#TESTS[@]} )); do
+    name="${TESTS[NEXT]}"; log="$WORK/logs/$name"
+    if [[ ! -e "$log.done" ]]; then
+      [[ "${1:-}" == final ]] || return 0
+      if [[ ! -e "$log.log" ]]; then
+        NOT_RUN=$((NOT_RUN + 1)); NEXT=$((NEXT + 1))
+        continue
+      fi
+      echo "  $name"
+      cat "$log.log" 2>/dev/null
+      echo "    FAIL: no result: the test did not end"
+      FAILED=$((FAILED + 1)); FAILURES+=("$name")
+      NEXT=$((NEXT + 1))
+      continue
+    fi
+    echo "  $name"
+    cat "$log.log"
+    if grep -q '^    FAIL' "$log.log"; then
+      FAILED=$((FAILED + 1)); FAILURES+=("$name")
+    elif grep -q '^    SKIP: ' "$log.log"; then
+      SKIPPED=$((SKIPPED + 1)); SKIPS+=("$name: $(sed -n 's/^    SKIP: //p' "$log.log" | head -n1)")
+    else
+      PASSED=$((PASSED + 1))
+    fi
+    NEXT=$((NEXT + 1))
+  done
 }
 
 # --- run.sh: MCP modules ----------------------------------------------------
@@ -1242,10 +1418,10 @@ test_mcp_git_fetch_no_terminal() {
 }
 
 # slow_ssh: the module jira in AB_MCP, from an ssh:// URL, and a fake ssh
-# (core.sshCommand) that waits 30 seconds. It writes its pid to
+# (core.sshCommand) that waits 120 seconds. It writes its pid to
 # $T/ssh.pid.
 slow_ssh() {
-  printf '%s\n' '#!/bin/sh' "echo \$\$ > '$T/ssh.pid'" 'exec sleep 30' > "$T/bin/slow-ssh"
+  printf '%s\n' '#!/bin/sh' "echo \$\$ > '$T/ssh.pid'" 'exec sleep 120' > "$T/bin/slow-ssh"
   chmod +x "$T/bin/slow-ssh"
   git config --file "$T/home/.gitconfig" core.sshCommand "$T/bin/slow-ssh"
   git_source jira 'url = "ssh://git.ssh.test/jira"'
@@ -1265,7 +1441,8 @@ assert_fetch_stopped() {
     kill "$pid"
     fail "ssh still runs after the signal"
   fi
-  (( $2 < 20 )) || fail "the start waited $2 seconds"
+  # Far below the 120 seconds of the fake ssh: a slow box is no failure.
+  (( $2 < 60 )) || fail "the start waited $2 seconds"
   assert_rc "$1"
   last="$(tr -d '\r' < "$T/out" | grep -v '^ *$' | tail -n1)"
   [[ "$last" == *"agentbox: stopped" ]] || fail "the last line: $last"
@@ -1299,8 +1476,8 @@ test_mcp_git_fetch_slow_stop() {
   printf '%s\n' '#!/bin/bash' \
     'case " $* " in' \
     "  *' clone '*) echo \$\$ > '$T/ssh.pid'" \
-    "    trap 'sleep 2; echo git-end >> \"$T/order\"; exit 143' TERM" \
-    '    sleep 30 & wait; exit 1 ;;' \
+    "    trap 'kill \$!; sleep 2; echo git-end >> \"$T/order\"; exit 143' TERM" \
+    '    sleep 120 & wait; exit 1 ;;' \
     'esac' \
     "exec '$real' \"\$@\"" > "$T/bin/git"
   chmod +x "$T/bin/git"
@@ -3930,11 +4107,15 @@ test_mcp_manifest_module_author_messages() {
 test_mcp_manifest_module_code_starts_a_program() {
   setup "${FUNCNAME[0]}"
   manifest_module a 'format = 1' '[[servers]]' 'name = "a"' 'url = "http://ab-mcp-a:8080/mcp"'
-  printf '%s\n' 'sleep 5 &' 'mcp_check() { echo "A is bad"; }' > "$CFG/mcp.local/a/mcp.sh"
+  # The program waits for a release file, up to 60 seconds. If the check
+  # waits for the program, the program gives up and leaves a mark.
+  printf '%s\n' "( : > '$T/started'; i=0; while [ ! -e '$T/release' ]; do i=\$((i + 1)); [ \$i -lt 600 ] || { : > '$T/gave-up'; exit 0; }; sleep 0.1; done ) &" \
+    'mcp_check() { echo "A is bad"; }' > "$CFG/mcp.local/a/mcp.sh"
   config "AB_MCP=a"
-  SECONDS=0
   ab_run --
-  (( SECONDS < 4 )) || fail "the check waited ${SECONDS}s for a program of the top level of mcp.sh"
+  [[ -e "$T/started" ]] || fail "the program of the top level of mcp.sh did not start"
+  [[ -e "$T/gave-up" ]] && fail "the check waited for a program of the top level of mcp.sh"
+  : > "$T/release"
   assert_skipped a
   assert_out "a' left out of this session: A is bad$"
 }
@@ -6015,9 +6196,9 @@ test_tabularis_host_unit_failures() {
 test_tabularis_dead_bridge_not_waited_for() {
   tab_setup "${FUNCNAME[0]}"
   local t0=$SECONDS
-  ab_run AB_TABULARIS_WAIT=30 STUB_RUN_DIES=1 --
+  ab_run AB_TABULARIS_WAIT=120 STUB_RUN_DIES=1 --
   assert_rc 0
-  (( SECONDS - t0 < 10 )) || fail "waited $((SECONDS - t0)) s for a dead bridge"
+  (( SECONDS - t0 < 60 )) || fail "waited $((SECONDS - t0)) s for a dead bridge"
   assert_out "the tabularis bridge does not answer"
 }
 
@@ -8392,11 +8573,11 @@ test_setup_git_allow_signal() {
 setup_main_pid() {
   local f p pp want="bash $AB/agentbox setup "
   for f in /proc/[0-9]*/cmdline; do
-    [[ "$(tr '\0' ' ' < "$f" 2>/dev/null)" == "$want" ]] || continue
+    [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" == "$want" ]] || continue
     p="${f#/proc/}"
     p="${p%/cmdline}"
     pp="$(awk '{ print $4 }' "/proc/$p/stat" 2>/dev/null)"
-    [[ "$(tr '\0' ' ' < "/proc/$pp/cmdline" 2>/dev/null)" == "$want" ]] && continue
+    [[ "$(tr '\0' ' ' 2>/dev/null < "/proc/$pp/cmdline")" == "$want" ]] && continue
     echo "$p"
     return 0
   done
@@ -11007,12 +11188,395 @@ test_uninstall_github_owner_tokens() {
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_e" "secrets after --all with a bad owner"
 }
 
+# --- the test harness and the podman stand-in -------------------------------
+
+# fixture_module_v2 <parent dir> <name>: a shared Module of format 2 in
+# <parent dir>/<name>: a Manifest with a Sidecar, a host file, a Hook with a
+# secret slot, and the program of the Hook. No loader of format 2 exists
+# yet. Only its own test uses the Module before ticket 25 of the Go core. The
+# keys follow the draft in .scratch/go-core/manifest-interface.md; change
+# them when the schema of format 2 is frozen.
+fixture_module_v2() {
+  local d="$1/$2" up
+  up="$(tr '[:lower:]-' '[:upper:]_' <<< "$2")"
+  mkdir -p "$d/hook"
+  cat > "$d/module.toml" <<TOML
+# A fixture Module of format 2 for the tests (tests/run.sh,
+# fixture_module_v2).
+format = 2
+description = "A fixture Module of format 2"
+
+[settings.${up}_URL]
+required = true
+check = "url"
+help = "the base URL of the service"
+
+[settings.${up}_CA_FILE]
+check = "file"
+help = "a CA file on the host, optional"
+
+[secrets.tok]
+help = "a token of the service"
+
+[secrets.bridge_key]
+generate = true
+
+[images]
+server = "docker.io/library/nginx:1.27"
+
+[[sidecars]]
+name = "ab-mcp-$2"
+image = "server"
+networks = ["ab-services"]
+env = { UPSTREAM = "{${up}_URL}" }
+secret_env = { TOKEN = "tok" }
+files = [{ slot = "config", path = "/etc/$2/config.json" }]
+
+[[host_access]]
+kind = "file"
+setting = "${up}_CA_FILE"
+path = "/etc/$2/ca.pem"
+
+[hook]
+image = "agentbox"
+program = "hook/run"
+steps = ["check", "start"]
+
+[[hook.slots]]
+name = "config"
+secret = true
+
+[[servers]]
+name = "$2"
+url = "http://ab-mcp-$2:8000/mcp"
+caller = true
+TOML
+  cat > "$d/hook/run" <<'HOOK'
+#!/bin/sh
+# The Hook of the fixture Module: it reads the settings as JSON on its
+# input and answers in JSON. The check step accepts each value. The start
+# step fills the slot "config".
+input="$(cat)"
+case "$1" in
+  check) printf '{"problems": []}\n' ;;
+  start) printf '{"slots": {"config": %s}}\n' "$input" ;;
+  *) echo "unknown step: $1" >&2; exit 2 ;;
+esac
+HOOK
+  chmod 755 "$d/hook/run"
+}
+
+# The fixture Module is a valid tree: TOML that Python reads, format 2, a
+# Sidecar and a Server with the name of the Module, and a Hook program that
+# exists and answers its steps in JSON.
+test_harness_fixture_module_v2() {
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
+  setup "${FUNCNAME[0]}"
+  fixture_module_v2 "$T/mods" fix-one
+  local d="$T/mods/fix-one" got
+  got="$("$TEST_PYTHON" -I -c '
+import sys, tomllib, os
+m = tomllib.load(open(sys.argv[1] + "/module.toml", "rb"))
+assert m["format"] == 2, "format"
+assert m["sidecars"][0]["name"] == "ab-mcp-fix-one", "sidecar"
+assert m["servers"][0]["name"] == "fix-one", "server"
+assert "FIX_ONE_URL" in m["settings"], "settings"
+prog = os.path.join(sys.argv[1], m["hook"]["program"])
+assert os.access(prog, os.X_OK), "hook program"
+assert [s["name"] for s in m["hook"]["slots"]] == ["config"], "slots"
+print("ok")
+' "$d" 2>&1)"
+  assert_eq "$got" ok "the Manifest of the fixture"
+  got="$(printf '{"FIX_ONE_URL": "https://x.example"}' | "$d/hook/run" start)"
+  assert_eq "$got" '{"slots": {"config": {"FIX_ONE_URL": "https://x.example"}}}' "the answer of the start step"
+  assert_eq "$("$d/hook/run" check < /dev/null)" '{"problems": []}' "the answer of the check step"
+  assert_eq "$(find "$d" -type f | sed "s|^$d/||" | sort | paste -sd' ' -)" "hook/run module.toml" "the files"
+}
+
+# The stand-in refuses an unknown command and an unknown flag, as podman
+# does, and names the call in STUB_ERRORS. Known calls pass.
+test_harness_stub_strict() {
+  setup "${FUNCNAME[0]}"
+  local errs="$T/errs" rc
+  stub() { STUB_ERRORS="$errs" "$T/bin/podman" "$@" > "$T/out" 2>&1; rc=$?; }
+  stub frobnicate x
+  assert_eq "$rc" 125 "status of an unknown command"
+  assert_out "^Error: unknown command: podman frobnicate$"
+  stub secret frobnicate x
+  assert_eq "$rc" 125 "status of an unknown secret command"
+  stub secret ls --frob
+  assert_eq "$rc" 125 "status of an unknown flag"
+  assert_out "^Error: unknown flag: --frob \(podman secret ls\)$"
+  stub run --rm -ix localhost/agentbox true
+  assert_eq "$rc" 125 "status of an unknown short flag in a group"
+  stub run --rm -i --name
+  assert_eq "$rc" 125 "status of a flag with no value"
+  stub run --rm -i --name x
+  assert_eq "$rc" 125 "status of run with no image"
+  stub build --layers=maybe -t x .
+  assert_eq "$rc" 125 "status of a bad value of a bool flag"
+  assert_eq "$(wc -l < "$errs")" 7 "lines in STUB_ERRORS"
+  assert_file_has "$errs" '^podman secret ls --frob: unknown flag: --frob'
+  # Flags after the image go to the container; joined short flags; "=".
+  : > "$errs"
+  stub run --rm -it --userns=keep-id -v "$T:/w:z" localhost/agentbox sh -c 'x --frob'
+  assert_eq "$rc" 0 "status of a known run"
+  stub build --layers=false --pull -t x -f "$T/f" "$T"
+  assert_eq "$rc" 0 "status of a known build"
+  stub secret ls --format '{{.Name}}'
+  assert_eq "$rc" 0 "status of a known secret ls"
+  [[ -s "$errs" ]] && fail "STUB_ERRORS has known calls: $(cat "$errs")"
+  return 0
+}
+
+# volume inspect gives the Mountpoint of a volume: a directory that the
+# test can read. A volume that does not exist is an error.
+test_harness_stub_volume_inspect() {
+  setup "${FUNCNAME[0]}"
+  local mp
+  mp="$("$T/bin/podman" volume inspect --format '{{.Mountpoint}}' ab-cache)"
+  assert_eq "$mp" "$STUB_DIR/volume-data/ab-cache" "the Mountpoint"
+  [[ -d "$mp" ]] || fail "no directory at the Mountpoint"
+  "$T/bin/podman" volume inspect ab-cache > "$T/out"
+  assert_out "\"Mountpoint\": \"$STUB_DIR/volume-data/ab-cache\""
+  assert_json "$T/out"
+  # The flag after the name, and the forms with "=".
+  assert_eq "$("$T/bin/podman" volume inspect ab-cache --format '{{.Mountpoint}}')" "$mp" "the Mountpoint, flag after the name"
+  assert_eq "$("$T/bin/podman" volume inspect -f='{{.Mountpoint}}' ab-cache)" "$mp" "the Mountpoint with -f="
+  assert_eq "$("$T/bin/podman" volume inspect ab-cache --format='{{.Name}}')" ab-cache "the Name with --format="
+  assert_eq "$(ls -A "$STUB_DIR/volume-data")" ab-cache "the volumes of the stand-in"
+  "$T/bin/podman" volume inspect ab-cache --format '{{.Driver}}' > "$T/out" 2>&1
+  RC=$?
+  assert_rc 125
+  assert_out "^Error: the stand-in knows no such template: \{\{\.Driver\}\}$"
+  : > "$STUB_ERRORS"
+  echo ab-gone > "$STUB_DIR/volumes_absent"
+  "$T/bin/podman" volume inspect -f '{{.Mountpoint}}' ab-gone > "$T/out" 2>&1
+  RC=$?
+  assert_rc 125
+  assert_out "^Error: no such volume ab-gone$"
+}
+
+# A Hook in the stand-in (STUB_HOOK) writes into the /out mount: a regular
+# file, a link and a FIFO. It gets the arguments after the image and the
+# input of the call.
+test_harness_stub_hook_out() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$T/out.d"
+  printf '%s\n' '#!/bin/sh' 'cat > "$OUT/answer.json"' 'printf "%s\n" "$@" > "$OUT/args"' \
+    'ln -s /etc/passwd "$OUT/link"' 'mkfifo "$OUT/fifo"' > "$T/hook"
+  chmod +x "$T/hook"
+  echo '{"a": 1}' | STUB_HOOK="$T/hook" "$T/bin/podman" run --rm -i --network none \
+    -v "$T/out.d:/out:z" localhost/agentbox /hook/run start > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_eq "$(cat "$T/out.d/answer.json")" '{"a": 1}' "the input of the Hook"
+  assert_eq "$(paste -sd' ' "$T/out.d/args")" "/hook/run start" "the arguments of the Hook"
+  [[ -L "$T/out.d/link" ]] || fail "no link in /out"
+  [[ -p "$T/out.d/fifo" ]] || fail "no FIFO in /out"
+  # Without a mount on /out, the Hook does not run: it would make a marker
+  # file with a path outside /out.
+  rm -rf -- "$T/out.d"; mkdir -p "$T/out.d"
+  printf '%s\n' '#!/bin/sh' "touch '$T/hook-ran'" > "$T/hook2"
+  chmod +x "$T/hook2"
+  echo '{}' | STUB_HOOK="$T/hook2" "$T/bin/podman" run --rm -i -v "$T/out.d:/other:z" localhost/agentbox x > /dev/null 2>&1
+  [[ -e "$T/hook-ran" ]] && fail "the Hook ran without a mount on /out"
+  assert_eq "$(ls -A "$T/out.d")" "" "files without a mount on /out"
+}
+
+# AB_TEST_DIR: the tests refuse a parent that others can write, and say
+# why. They accept a safe one, and remove the work directories of old runs
+# that stopped: only those with a free lock file.
+test_harness_test_dir() {
+  setup "${FUNCNAME[0]}"
+  local d="$T/td"
+  mkdir -p "$d/open" "$d/safe"
+  # The inner runs check each parent. With umask 002 and a shared group,
+  # setup makes them with mode 775.
+  chmod 755 "$T" "$d" "$d/safe"; chmod 777 "$d/open"
+  inner() { env AB_TEST_DIR="$1" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1; RC=$?; }
+  # A bad AB_TEST_JOBS stops the run before the first test.
+  env AB_TEST_JOBS=0 AB_TEST_DIR="$d/safe" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
+  RC=$?
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_JOBS must be a number of 1 or more, not '0'\.$"
+  inner "$d/open/tests"
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_DIR $d/open/tests is not safe: $d/open: other users can write it \(mode 777\)\.$"
+  [[ -e "$d/open/tests" ]] && fail "the tests made AB_TEST_DIR below an unsafe parent"
+  # A group that can write: refused unless it is the private group.
+  chmod 775 "$d/open"
+  inner "$d/open/tests"
+  if (( $(id -g) == $(stat -c %g "$d/open") )) && [[ "$(getent group "$(id -g)" | cut -d: -f1,4)" == "$(id -un):" ]] \
+     && ! getent passwd | awk -F: -v g="$(id -g)" -v u="$(id -un)" '$4 == g && $1 != u { f = 1 } END { exit !f }'; then
+    assert_rc 0
+  else
+    assert_rc 2
+    assert_out "$d/open: its group can write it \(mode 775\), and the group is not your private group"
+  fi
+  # Old work directories: one stopped run, one that still goes on (its
+  # lock is held), and directories that no run of the tests made.
+  mkdir -p "$d/safe/agentbox-tests.old111" "$d/safe/agentbox-tests.run222" "$d/safe/agentbox-tests.own333" "$d/safe/other"
+  : > "$d/safe/agentbox-tests.old111/.lock"
+  : > "$d/safe/agentbox-tests.run222/.lock"
+  # A read-only directory with a file: rm -rf needs chmod -R u+w first.
+  mkdir -p "$d/safe/agentbox-tests.old111/ro"; : > "$d/safe/agentbox-tests.old111/ro/f"
+  chmod 555 "$d/safe/agentbox-tests.old111/ro"
+  ln -s "$d/safe/other" "$d/safe/agentbox-tests.lnk444"
+  : > "$d/safe/other/.lock"
+  flock "$d/safe/agentbox-tests.run222/.lock" env AB_TEST_DIR="$d/safe" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_out "^0 passed, 0 failed, 0 skipped$"
+  assert_eq "$(cd "$d/safe" && ls -A | paste -sd' ' -)" \
+    "agentbox-tests.lnk444 agentbox-tests.own333 agentbox-tests.run222 other" "the directories after the start"
+}
+
+# inner_runner <file> <filter>: run a copy of tests/run.sh, with the test
+# functions of <file> before its main part, on the tests that <filter>
+# selects. The output is in $T/out, the status in RC.
+inner_runner() {
+  local rt="$T/rt" m
+  mkdir -p "$rt/tests" "$rt/td"
+  chmod 755 "$T" "$rt"; chmod 700 "$rt/td"
+  cp -R "$ROOT/tests/stub" "$rt/tests/"
+  for m in "$ROOT"/mcp/*/module.toml; do
+    mkdir -p "$rt/mcp/$(basename "$(dirname "$m")")"
+    cp "$m" "$rt/mcp/$(basename "$(dirname "$m")")/"
+  done
+  awk -v f="$1" '/^# --- main ---/ { while ((getline l < f) > 0) print l } { print }' "$ROOT/tests/run.sh" > "$rt/tests/run.sh"
+  env AB_TEST_DIR="$rt/td" AB_TEST_JOBS=2 bash "$rt/tests/run.sh" "$2" > "$T/out" 2>&1
+  RC=$?
+}
+
+# A podman call that the stand-in refuses fails the test, also when the
+# code hides the error. The other test of the inner run passes.
+test_harness_runner_stub_errors() {
+  setup "${FUNCNAME[0]}"
+  cat > "$T/extra.sh" <<'EOF2'
+test_inner_hidden_refusal() {
+  setup "${FUNCNAME[0]}"
+  PATH="$T/bin:$PATH" podman frob x 2>/dev/null || true
+}
+test_inner_known_call() {
+  setup "${FUNCNAME[0]}"
+  PATH="$T/bin:$PATH" podman volume ls > /dev/null 2>&1 || true
+}
+EOF2
+  inner_runner "$T/extra.sh" inner_
+  assert_rc 1
+  assert_out "^    FAIL: the podman stand-in refused these calls:$"
+  assert_out "^      \| podman frob x: unknown command: podman frob$"
+  assert_out "^1 passed, 1 failed, 0 skipped$"
+  assert_out "^  test_inner_hidden_refusal$"
+}
+
+# A test whose job stops before its end mark is a failure, with its
+# output, and the run fails. On SIGTERM, the runner names the test that
+# did not end, with its output, and exits 130.
+test_harness_runner_no_result() {
+  setup "${FUNCNAME[0]}"
+  cat > "$T/extra.sh" <<'EOF2'
+test_inner_k_a_killed() {
+  local pp
+  echo "    before the kill"
+  read -r _ _ _ pp _ < "/proc/$BASHPID/stat"
+  kill -KILL "$pp"
+}
+test_inner_k_b_passes() { :; }
+test_inner_signal() {
+  echo "    before the signal"
+  kill -TERM "$$"
+  sleep 60
+}
+EOF2
+  inner_runner "$T/extra.sh" inner_k_
+  assert_rc 1
+  assert_out "^    before the kill$"
+  assert_out "^    FAIL: no result: the test did not end$"
+  assert_out "^1 passed, 1 failed, 0 skipped$"
+  inner_runner "$T/extra.sh" inner_signal
+  assert_rc 130
+  assert_out "^  test_inner_signal$"
+  assert_out "^    before the signal$"
+  assert_out "^    FAIL: no result: the test did not end$"
+  assert_out "^stopped by a signal: 0 passed, 1 failed, 0 skipped, 0 not run$"
+}
+
+# The runner is the subreaper of its tests: it reaps the orphans that end,
+# and at its end it stops the orphans that still run.
+test_harness_runner_reaper() {
+  command -v perl > /dev/null 2>&1 || { skip "no perl"; return 0; }
+  [[ "$(uname -m)" == x86_64 || "$(uname -m)" == aarch64 ]] || { skip "no prctl number for $(uname -m)"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cat > "$T/extra.sh" <<'EOF2'
+test_inner_orphans() {
+  setup "${FUNCNAME[0]}"
+  local ppid
+  ( sleep 0.1 & echo "$!" > "$T/short" )
+  ( sleep 300 & echo "$!" > "$T/long" )
+  echo "    long $(cat "$T/long")"
+  # The short orphan ends: the runner reaps it, and no zombie stays. Wait
+  # up to 10 seconds.
+  local i
+  for (( i = 0; i < 100; i++ )); do
+    [[ -e "/proc/$(cat "$T/short")" ]] || break
+    sleep 0.1
+  done
+  [[ -e "/proc/$(cat "$T/short")" ]] && echo "    FAIL: the short orphan is still there"
+  # The long orphan has the runner as its parent.
+  read -r _ _ _ ppid _ < "/proc/$(cat "$T/long")/stat"
+  [[ "$ppid" == "$$" ]] || echo "    FAIL: the parent of the orphan is $ppid, not the runner $$"
+}
+EOF2
+  inner_runner "$T/extra.sh" inner_
+  assert_rc 0
+  assert_out "^1 passed, 0 failed, 0 skipped$"
+  local pid comm
+  pid="$(sed -n 's/^    long \([0-9]*\)$/\1/p' "$T/out")"
+  [[ -n "$pid" ]] || { fail "no pid of the long orphan"$'\n'"$(sed 's/^/      | /' "$T/out")"; return 0; }
+  comm="$( { cat "/proc/$pid/comm"; } 2>/dev/null)"
+  if [[ "$comm" == sleep ]]; then
+    fail "the long orphan $pid still runs after the end of the runner"
+    kill -KILL "$pid" 2>/dev/null
+  fi
+  return 0
+}
+
 # --- main -------------------------------------------------------------------
 
-echo "agentbox tests ($WORK)"
+echo "agentbox tests ($WORK, $JOBS at a time)"
+TESTS=()
 for t in $(declare -F | awk '{ print $3 }' | grep '^test_'); do
-  run_test "$t"
+  [[ -n "$FILTER" && "${t#test_}" != "${FILTER#test_}"* ]] && continue
+  TESTS+=("$t")
 done
+# Background tests ignore SIGINT: stop them on an interrupt.
+# Then name each test that did not end, with its output, before the EXIT
+# trap removes the work directory.
+on_interrupt() {
+  local -a pids
+  trap - INT TERM
+  read -ra pids <<< "$(jobs -p | tr '\n' ' ')"
+  (( ${#pids[@]} )) && kill "${pids[@]}" 2>/dev/null
+  wait
+  report_done final
+  echo
+  echo "stopped by a signal: $PASSED passed, $FAILED failed, $SKIPPED skipped, $NOT_RUN not run"
+  exit 130
+}
+trap on_interrupt INT TERM
+NEXT=0; running=0; NOT_RUN=0
+for t in ${TESTS[@]+"${TESTS[@]}"}; do
+  while (( running >= JOBS )); do
+    wait -n; running=$((running - 1))
+    report_done
+  done
+  run_test "$t" &
+  running=$((running + 1))
+done
+wait
+report_done final
 echo
 echo "$PASSED passed, $FAILED failed, $SKIPPED skipped"
 if (( SKIPPED )); then

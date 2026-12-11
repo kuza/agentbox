@@ -32,6 +32,14 @@
 #   STUB_HIDDEN_FILE  agent_prepare_home's script finds that file hidden
 #   STUB_GRAPHIFY   ok: `graphify install` writes the skill files; else nothing
 #   STUB_SESSION_RC the session container (run --rm --name ab-...) prints STUB-SESSION-END and exits with this status
+#   STUB_HOOK       a program on the host: a run --rm with a mount on /out
+#                   runs it in place of the container. It gets the arguments
+#                   after the image, the input of the call, and OUT: the host
+#                   directory of the /out mount. Thus it can write a link or
+#                   a FIFO into /out, as a Hook can.
+#   STUB_ERRORS     the file for the calls that the stand-in refuses
+#                   (default: $STUB_DIR/stub_errors); see "Strict" below
+# Volumes have a Mountpoint: volume-data/<name> under $STUB_DIR.
 set -u
 S="${STUB_DIR:?}"
 touch "$S/secrets" "$S/running" "$S/labels" "$S/image_labels" "$S/image_pulled" "$S/digests" "$S/image_ids" "$S/container_images" "$S/ids" \
@@ -41,6 +49,109 @@ drop() {  # <file> <first field>: remove its lines
 }
 # Its own calls for one field of a |-joined inspect are not podman calls.
 [[ -n "${STUB_SELF:-}" ]] || printf '%s\n' "podman $*" >> "$S/calls"
+
+# --- Strict ---------------------------------------------------------------
+# An unknown command or flag is an error, as in podman: "Error: ..." on
+# stderr and status 125. The call also goes to STUB_ERRORS, because the
+# code often hides the errors of podman; tests/run.sh fails the test then.
+# Teach the stand-in a new command or flag here. If the code needs a
+# behaviour, add it below.
+refuse() {  # <args of the call>; the reason is in REASON
+  printf 'podman %s: %s\n' "$*" "$REASON" >> "${STUB_ERRORS:-$S/stub_errors}"
+  echo "Error: $REASON" >&2
+  exit 125
+}
+# flags_of <command>: the flags that the code uses with it. VALUE: a flag
+# with a value ("--flag value" or "--flag=value"). BOOL: a flag with no
+# value ("--flag", "--flag=false"); short ones can be joined ("-it").
+# Status 1 for a command that the stand-in does not know.
+flags_of() {
+  VALUE="" BOOL=""
+  case "$1" in
+    build) VALUE="-t -f --label --build-arg"; BOOL="--layers --pull --no-cache" ;;
+    run) VALUE="--name --label --network --dns -e --env-file -v --secret --entrypoint --userns --user
+                --security-opt --cap-drop --cap-add --workdir"
+         BOOL="--rm -d -i -t --replace --read-only" ;;
+    "rm") BOOL="-f -v" ;;
+    rmi|start) ;;
+    pull) BOOL="-q" ;;
+    inspect|"image inspect") VALUE="-f --format" ;;
+    images) VALUE="--filter --format"; BOOL="-q" ;;
+    ps) VALUE="--filter --format"; BOOL="-a" ;;
+    "secret inspect") VALUE="-f --format" ;;
+    "secret ls") VALUE="--format" ;;
+    "secret create") BOOL="--replace --help" ;;
+    "secret rm"|"volume rm"|"network rm") ;;
+    "volume ls"|"network ls") VALUE="--format" ;;
+    "volume inspect"|"network inspect") VALUE="-f --format" ;;
+    "network create") BOOL="--internal" ;;
+    "volume exists"|"network exists"|"container exists"|"image exists"|"network connect"|"network disconnect") ;;
+    *) return 1 ;;
+  esac
+}
+# check_call <args...>: refuses an unknown command or flag. CMD: the
+# command (one or two words). For run: IMAGE_AT, the index of the image in
+# the arguments (1-based); the arguments after it go to the container.
+# For the other commands: POS, the arguments that are not flags or flag
+# values, and FLAGV, the value of each VALUE flag (the last one wins).
+declare -A FLAGV=()
+POS=()
+check_call() {
+  local a name i n_cmd=1
+  IMAGE_AT=0
+  case "${1:-}" in secret|volume|network|image|container) n_cmd=2 ;; esac
+  CMD="${*:1:n_cmd}"
+  REASON="unknown command: podman $CMD"
+  flags_of "$CMD" || refuse "$@"
+  i=$n_cmd
+  while (( i < $# )); do
+    i=$((i + 1)); a="${!i}"
+    if [[ "$a" == -- ]]; then break; fi
+    if [[ "$a" != -?* ]]; then
+      # run: the first word that is not a flag is the image.
+      [[ "$CMD" == run ]] && { IMAGE_AT=$i; break; }
+      POS+=("$a")
+      continue
+    fi
+    name="${a%%=*}"
+    if [[ " ${VALUE//$'\n'/ } " == *" $name "* ]]; then
+      if [[ "$a" == *=* ]]; then
+        FLAGV[$name]="${a#*=}"
+      else
+        (( i < $# )) || { REASON="flag needs an argument: $name"; refuse "$@"; }
+        i=$((i + 1))
+        FLAGV[$name]="${!i}"
+      fi
+    elif [[ " $BOOL " == *" $name "* ]]; then
+      [[ "$a" != *=* || "${a#*=}" == true || "${a#*=}" == false ]] || { REASON="invalid argument for $name: ${a#*=}"; refuse "$@"; }
+    elif [[ "$a" =~ ^-[a-zA-Z]{2,}$ ]]; then
+      # Joined short flags: each one alone must be a BOOL flag.
+      local k
+      for (( k = 1; k < ${#a}; k++ )); do
+        [[ " $BOOL " == *" -${a:k:1} "* ]] || { REASON="unknown shorthand flag: '${a:k:1}' in $a (podman $CMD)"; refuse "$@"; }
+      done
+    else
+      REASON="unknown flag: $name (podman $CMD)"; refuse "$@"
+    fi
+  done
+  [[ "$CMD" != run || $IMAGE_AT -gt 0 ]] || { REASON="podman run needs an image"; refuse "$@"; }
+}
+check_call "$@"
+
+# mount_src <container path> <run arguments...>: the host side of the -v
+# mount on that path, else nothing.
+mount_src() {
+  local want="$1" prev="" a spec
+  shift
+  for a in "$@"; do
+    spec=""
+    if [[ "$prev" == -v ]]; then spec="$a"; elif [[ "$a" == -v=* ]]; then spec="${a#-v=}"; fi
+    prev="$a"
+    [[ -n "$spec" ]] || continue
+    IFS=: read -r src dst _ <<< "$spec"
+    [[ "$dst" == "$want" ]] && { printf '%s\n' "$src"; return; }
+  done
+}
 
 image_id() {  # <image>
   local id
@@ -68,6 +179,25 @@ case "$1 ${2:-}" in
       cat "$S/secrets"
     fi ;;
   "volume ls") cat "$S/volumes" ;;
+  "volume inspect")
+    # volume inspect [--format TEMPLATE] <name>, with the flag before or
+    # after the name: the volume exists unless volumes_absent names it. Its
+    # Mountpoint is a directory of the stand-in.
+    vol="${POS[0]:-}"
+    [[ -n "$vol" ]] || { REASON="podman volume inspect needs a volume"; refuse "$@"; }
+    if grep -qx -- "$vol" "$S/volumes_absent" 2>/dev/null; then
+      echo "Error: no such volume $vol" >&2; exit 125
+    fi
+    mp="$S/volume-data/$vol"; mkdir -p -- "$mp"
+    if [[ -n "${FLAGV[--format]+x}" ]]; then tmpl="${FLAGV[--format]}"
+    elif [[ -n "${FLAGV[-f]+x}" ]]; then tmpl="${FLAGV[-f]}"
+    else tmpl=""; fi
+    case "$tmpl" in
+      '{{.Mountpoint}}') printf '%s\n' "$mp" ;;
+      '{{.Name}}') printf '%s\n' "$vol" ;;
+      ?*) REASON="the stand-in knows no such template: $tmpl"; refuse "$@" ;;
+      *) printf '[\n  {\n    "Name": "%s",\n    "Driver": "local",\n    "Mountpoint": "%s"\n  }\n]\n' "$vol" "$mp" ;;
+    esac ;;
   "volume rm") drop volumes "$3" ;;
   "network ls") cat "$S/networks" ;;
   "network inspect")
@@ -190,6 +320,7 @@ case "$1 ${2:-}" in
   "rm -f")
     shift 2
     for n in "$@"; do
+      [[ "$n" == -* ]] && continue
       grep -v "^$n " "$S/running" > "$S/running.new"; mv "$S/running.new" "$S/running"
       grep -v "^$n " "$S/labels" > "$S/labels.new"; mv "$S/labels.new" "$S/labels"
     done ;;
@@ -221,6 +352,10 @@ case "$1 ${2:-}" in
     seq=$(( $(cat "$S/idseq" 2>/dev/null || echo 0) + 1 )); echo "$seq" > "$S/idseq"
     echo "$name $name-$seq" >> "$S/ids" ;;
   "run --rm")
+    if [[ -n "${STUB_HOOK:-}" ]]; then
+      out="$(mount_src /out "${@:1:IMAGE_AT}")"
+      [[ -z "$out" ]] || OUT="$out" exec "$STUB_HOOK" "${@:IMAGE_AT+1}"
+    fi
     if [[ -n "${STUB_SESSION_RC:-}" && " $* " == *" --name ab-"* ]]; then
       printf 'STUB-SESSION-END'
       exit "$STUB_SESSION_RC"
