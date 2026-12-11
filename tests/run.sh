@@ -39,10 +39,13 @@ if [[ -z "${AB_TESTS_REAPER:-}" ]]; then
 fi
 
 # The parent directory of the work directories: AB_TEST_DIR, else
-# agentbox-tests in the cache directory of the user. AB_TEST_JOBS: the
+# agentbox-tests in the cache directory of the user. It must not be in a
+# git repository (see git_part below). AB_TEST_JOBS: the
 # number of tests that run at the same time (default: the number of CPUs).
 # Read both before the loop below removes AB_* and XDG_*.
 TEST_DIR="${AB_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/agentbox-tests}"
+TEST_DIR_NAME="AB_TEST_DIR"
+[[ -n "${AB_TEST_DIR:-}" ]] || TEST_DIR_NAME="AB_TEST_DIR (the default)"
 JOBS="${AB_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   echo "tests/run.sh: AB_TEST_JOBS must be a number of 1 or more, not '$JOBS'." >&2
@@ -100,17 +103,35 @@ unsafe_part() {
     fi
   done
 }
-# The check before and after mkdir: mkdir must not write below an unsafe
-# part, and the parts that mkdir makes must pass too.
 [[ "$TEST_DIR" == /* ]] || TEST_DIR="$PWD/$TEST_DIR"
 TEST_DIR="$(realpath -m -- "$TEST_DIR")"
+# The code under test, and git itself, look for a .git in a directory and
+# in each parent. A repository above TEST_DIR (for example dotfiles in
+# ~/.git) thus changes the results of the tests. Stop before the first test.
+git_part() {  # <dir>: the first .git (directory, file or link) in <dir> or a parent
+  local p="$1"
+  while :; do
+    if [[ -e "${p%/}/.git" || -L "${p%/}/.git" ]]; then echo "${p%/}/.git"; return 0; fi
+    [[ "$p" == / ]] && return 0
+    p="$(dirname -- "$p")"
+  done
+}
+reason="$(git_part "$TEST_DIR")"
+if [[ -n "$reason" ]]; then
+  echo "tests/run.sh: $TEST_DIR_NAME $TEST_DIR is in a git repository: $reason exists." >&2
+  echo "Set AB_TEST_DIR to a directory that has no .git in it and no .git in a parent." >&2
+  exit 2
+fi
+unset reason
+# The check before and after mkdir: mkdir must not write below an unsafe
+# part, and the parts that mkdir makes must pass too.
 for when in before after; do
   if [[ "$when" == after ]]; then
-    (umask 077 && mkdir -p -- "$TEST_DIR") || { echo "tests/run.sh: cannot make AB_TEST_DIR $TEST_DIR" >&2; exit 2; }
+    (umask 077 && mkdir -p -- "$TEST_DIR") || { echo "tests/run.sh: cannot make $TEST_DIR_NAME $TEST_DIR" >&2; exit 2; }
   fi
   reason="$(unsafe_part "$TEST_DIR")"
   if [[ -n "$reason" ]]; then
-    echo "tests/run.sh: AB_TEST_DIR $TEST_DIR is not safe: $reason." >&2
+    echo "tests/run.sh: $TEST_DIR_NAME $TEST_DIR is not safe: $reason." >&2
     echo "Set AB_TEST_DIR to a directory where each parent belongs to you or root, and no other user can write it." >&2
     exit 2
   fi
@@ -6001,8 +6022,8 @@ test_github_toolsets() {
 # listens on, not the default one, where a real bridge may run.
 tab_setup() {
   setup "$1"
-  TAB_PORT="$(free_port 47900)"
-  TAB_PORT2="$(free_port $((TAB_PORT + 1)))"
+  TAB_PORT="$(free_port)"
+  TAB_PORT2="$(free_port)"
   config "AB_MCP=tabularis" "TABULARIS_PORT=$TAB_PORT"
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/node"
   # npm ci: records the call and installs a stand-in supergateway, or fails
@@ -6023,10 +6044,37 @@ tab_port() {  # <port>: TABULARIS_PORT in config.toml, replacing the one there
   sed -i '/^TABULARIS_PORT =/d' "$CFG/config.toml"
   config "TABULARIS_PORT=$1"
 }
-free_port() {  # <first>: the first port from <first> on that nobody listens on
-  local p="$1"
-  while (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; do p=$((p + 1)); done
-  echo "$p"
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }  # <port>: a program listens on it
+# free_port: a port that nobody listens on, and that no other test of this
+# run gets. The tests run at the same time, thus a counter in $WORK, under
+# a lock, gives each call the next port from 29900 on. Each test that
+# needs a port, also for a listener, gets it here: no test binds port 0.
+free_port() {
+  (
+    flock 9 || exit 1
+    local n p
+    n="$(cat "$WORK/ports.next" 2>/dev/null)"; n="${n:-29900}"
+    p="$n"
+    while port_in_use "$p"; do p=$((p + 1)); done
+    echo "$((p + 1))" > "$WORK/ports.next"
+    echo "$p"
+  ) 9>> "$WORK/ports.lock"
+}
+# hold_port <port>: a listener on 127.0.0.1:<port> for 30 seconds, in the
+# background, with TEST_PYTHON. HOLD_PID is its pid. It returns when the
+# listener is ready, or 1 after 5 seconds.
+hold_port() {
+  "$TEST_PYTHON" -I -c '
+import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen()
+print("ready", flush=True); time.sleep(30)' "$1" > "$T/hold.$1" 2>&1 &
+  HOLD_PID=$!
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    [[ "$(cat "$T/hold.$1")" == ready ]] && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 test_tabularis_wiring() {
@@ -6075,7 +6123,7 @@ test_tabularis_wiring() {
 test_tabularis_defaults() {
   tab_setup "${FUNCNAME[0]}"
   sed -i '/^TABULARIS_PORT =/d' "$CFG/config.toml"
-  if [[ "$(free_port 47821)" != 47821 ]]; then
+  if port_in_use 47821; then
     ab_run AB_TABULARIS_WAIT=0 --
     assert_out "TABULARIS_PORT 47821 on 127.0.0.1 is in use by another program"
     skip "port 47821 is in use, so the test does not start with the default port"
@@ -6229,19 +6277,17 @@ test_tabularis_key_file_mode() {
 test_tabularis_port_taken() {
   [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11 or newer to hold a port"; return 0; }
   tab_setup "${FUNCNAME[0]}"
-  "$TEST_PYTHON" -I -c '
-import socket, sys, time
-s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
-print(s.getsockname()[1], flush=True); time.sleep(30)' > "$T/port" &
-  local pid=$! i
-  for (( i = 0; i < 50; i++ )); do [[ -s "$T/port" ]] && break; sleep 0.1; done
-  tab_port "$(cat "$T/port")"
+  local port pid
+  port="$(free_port)"
+  hold_port "$port" || fail "no listener on port $port: $(cat "$T/hold.$port")"
+  pid="$HOLD_PID"
+  tab_port "$port"
   # Running from an earlier start, for open sessions.
   printf '%s\n' "ab-mcp-tabularis x" "ab-mcp-tabularis-relay y" >> "$STUB_DIR/running"
   ab_run AB_TABULARIS_WAIT=0 --
   kill "$pid" 2>/dev/null
   assert_skipped tabularis
-  assert_out "TABULARIS_PORT $(cat "$T/port") on 127.0.0.1 is in use by another program"
+  assert_out "TABULARIS_PORT $port on 127.0.0.1 is in use by another program"
   grep -q '^systemd-run' "$STUB_DIR/calls" && fail "bridge started on a taken port"
   grep -qx 'podman rm -f -v ab-mcp-tabularis-relay' "$STUB_DIR/calls" || fail "relay left sending to the other program"
   assert_eq "$(started)" "ab-egress" "sidecars"
@@ -11544,19 +11590,18 @@ test_harness_test_dir() {
   # The inner runs check each parent. With umask 002 and a shared group,
   # setup makes them with mode 775.
   chmod 755 "$T" "$d" "$d/safe"; chmod 777 "$d/open"
-  inner() { env AB_TEST_DIR="$1" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1; RC=$?; }
   # A bad AB_TEST_JOBS stops the run before the first test.
   env AB_TEST_JOBS=0 AB_TEST_DIR="$d/safe" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
   RC=$?
   assert_rc 2
   assert_out "^tests/run\.sh: AB_TEST_JOBS must be a number of 1 or more, not '0'\.$"
-  inner "$d/open/tests"
+  inner_test_dir "$d/open/tests"
   assert_rc 2
   assert_out "^tests/run\.sh: AB_TEST_DIR $d/open/tests is not safe: $d/open: other users can write it \(mode 777\)\.$"
   [[ -e "$d/open/tests" ]] && fail "the tests made AB_TEST_DIR below an unsafe parent"
   # A group that can write: refused unless it is the private group.
   chmod 775 "$d/open"
-  inner "$d/open/tests"
+  inner_test_dir "$d/open/tests"
   if (( $(id -g) == $(stat -c %g "$d/open") )) && [[ "$(getent group "$(id -g)" | cut -d: -f1,4)" == "$(id -un):" ]] \
      && ! getent passwd | awk -F: -v g="$(id -g)" -v u="$(id -un)" '$4 == g && $1 != u { f = 1 } END { exit !f }'; then
     assert_rc 0
@@ -11581,6 +11626,61 @@ test_harness_test_dir() {
   assert_eq "$(cd "$d/safe" && ls -A | paste -sd' ' -)" \
     "agentbox-tests.lnk444 agentbox-tests.own333 agentbox-tests.run222 other" "the directories after the start"
 }
+
+# free_port: calls at the same time get different ports. It skips a port
+# with a listener.
+test_harness_free_port() {
+  setup "${FUNCNAME[0]}"
+  local i n next got
+  for (( i = 0; i < 8; i++ )); do free_port > "$T/port.$i" & done
+  wait
+  n="$(cat "$T"/port.* | sort -u | grep -c '^[0-9][0-9]*$')"
+  assert_eq "$n" 8 "different ports of 8 calls ($(cat "$T"/port.* | paste -sd' ' -))"
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11 or newer to hold a port"; return 0; }
+  # A listener on the next port of the counter.
+  next="$(cat "$WORK/ports.next")"
+  if ! hold_port "$next"; then
+    fail "no listener on port $next: $(cat "$T/hold.$next")"
+    kill "$HOLD_PID" 2>/dev/null
+    return 0
+  fi
+  got="$(free_port)"
+  kill "$HOLD_PID" 2>/dev/null
+  [[ "$got" != "$next" ]] || fail "free_port gave the port $next, which has a listener"
+  return 0
+}
+
+# A .git in AB_TEST_DIR or in a parent (a directory, or the file of a
+# worktree) stops the run before the first test, with the reason. The
+# runner does not make AB_TEST_DIR.
+test_harness_test_dir_git() {
+  setup "${FUNCNAME[0]}"
+  local d="$T/td"
+  mkdir -p "$d/repo/.git" "$d/wt" "$d/top"
+  echo "gitdir: $d/repo/.git/worktrees/wt" > "$d/wt/.git"
+  chmod 755 "$T" "$d" "$d/repo" "$d/wt" "$d/top"
+  inner_test_dir "$d/repo/a/tests"
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_DIR $d/repo/a/tests is in a git repository: $d/repo/\.git exists\.$"
+  assert_out "^Set AB_TEST_DIR to a directory that has no \.git in it and no \.git in a parent\.$"
+  [[ -e "$d/repo/a" ]] && fail "the tests made AB_TEST_DIR in a git repository"
+  # With no AB_TEST_DIR, the message says that the directory is the default.
+  env -u AB_TEST_DIR XDG_CACHE_HOME="$d/repo/cache" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
+  RC=$?
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_DIR \(the default\) $d/repo/cache/agentbox-tests is in a git repository: $d/repo/\.git exists\.$"
+  inner_test_dir "$d/wt"
+  assert_rc 2
+  assert_out "is in a git repository: $d/wt/\.git exists\.$"
+  # Without a .git, the same layout runs.
+  inner_test_dir "$d/top/tests"
+  assert_rc 0
+  assert_out "^0 passed, 0 failed, 0 skipped$"
+}
+
+# inner_test_dir <dir>: run tests/run.sh with AB_TEST_DIR=<dir> and a
+# filter that selects no test. The output is in $T/out, the status in RC.
+inner_test_dir() { env AB_TEST_DIR="$1" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1; RC=$?; }
 
 # inner_runner <file> <filter>: run a copy of tests/run.sh, with the test
 # functions of <file> before its main part, on the tests that <filter>

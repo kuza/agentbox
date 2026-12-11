@@ -2006,6 +2006,8 @@ The tests run at the same time, each in its own directory. Two settings in the e
 
 `AB_TEST_DIR` and each of its parents must belong to you or to root. No other user can write them, and only your private group can be a group that writes them. Thus `/tmp` is not a correct place. If a part is not safe, the tests stop and name the part. At the start, the tests remove the work directories of earlier runs that stopped before their end.
 
+`AB_TEST_DIR` must also be outside each git repository. The code under test and git look for a `.git` in a directory and in each parent. Thus a repository above `AB_TEST_DIR`, for example dotfiles in `~/.git`, changes the results. If a `.git` is in `AB_TEST_DIR` or in a parent, the tests stop and name it. Then set `AB_TEST_DIR` to a directory outside the repository, for example `$XDG_RUNTIME_DIR/agentbox-tests`. A run needs about 600 MB there. `XDG_RUNTIME_DIR` is in memory and can be small: check its free space with `df -h "$XDG_RUNTIME_DIR"`.
+
 The tests need bash 4.3+, git, `flock` and Python 3.11 or newer. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
 
 Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh` or `sync-skills.sh`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
