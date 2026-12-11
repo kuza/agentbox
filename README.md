@@ -400,7 +400,7 @@ Each agent has its own home volume. Thus, one agent cannot read the credentials 
 
 The agent makes commits, branches and worktrees in the box, so most of the `.git` of the repository is writable there. Git on the host trusts what it finds in `.git`. A `.git/commondir` file, or the `.git` file of a worktree, can point at a directory that the agent made. Then git uses the config and hooks of that directory, and a `core.fsmonitor` setting there runs a command on the next `git status`. Editors run `git status` automatically when files change.
 
-`git-guard` closes this path. It is a wrapper, installed as `git` ahead of the real `git`. `run.sh` records each directory that it mounts in `~/.config/agentbox/mounted-repos`. For each directory, it also records the git dir that git can use there. `run.sh` calculates this git dir from the paths before the session starts. It is the own `.git` of the repository, the main `.git` of a mounted worktree or subdirectory, or none for a directory that was not a repository. Before git runs in a recorded directory, git-guard checks that
+`git-guard` closes this path. It is a wrapper, installed as `git` ahead of the real `git`. `run.sh` records the directory of each start in `~/.config/agentbox/mounted-repos`. For each directory, it also records the git dir that git can use there, calculated from the paths before the session starts. It is the own `.git` of the repository, the main `.git` of a mounted worktree or subdirectory, or none for a directory that was not a repository. Before git runs in a recorded directory, git-guard checks that
 
 - git will use exactly that git dir for config and hooks (read-only in the box), or the directory of a submodule under its `modules/` (also read-only); if `run.sh` recorded no git dir, any repository is from the agent, and git-guard refuses it;
 - that git dir has no `commondir` file;
@@ -409,6 +409,16 @@ The agent makes commits, branches and worktrees in the box, so most of the `.git
 - `git rebase --continue` finds no `exec` lines in a rebase that the agent left half done.
 
 If a check fails, git stops with an explanation. git-guard passes other repositories directly to git. The check costs one `git rev-parse`, which reads the config but runs nothing from it. `tests/run.sh` reproduces the attacks with real git. It checks that the attacks work on plain git and fail on git-guard.
+
+`run.sh` writes the record early, before it checks the modules. Thus a start that stops before the session (an error, or Ctrl-C at a prompt) also records its directory. The write goes under the lock `mounted-repos.lock`, so two starts at the same time do not lose a line. If `run.sh` cannot write the record, the start stops. agentbox does not remove lines from the list.
+
+If you start agentbox in a wrong directory by mistake, git-guard can refuse git in the repositories below it. You can remove the line of that directory from the list. The list is `~/.config/agentbox/mounted-repos`, or `<AB_HOME>/mounted-repos` if you set `AB_HOME`.
+
+Warning: remove the line only if no session of that directory runs. If a session of that directory ran, first examine the repositories below it, as the message of git-guard tells you.
+
+1. Make sure that `podman ps --filter label=agentbox.repo=<dir>` shows no container. This command does not show a start that wrote its line but has no container yet, because it waits at a question or builds an image. Do not edit the list while such a start runs.
+2. Open the list in an editor under the lock, so that no start writes the list at the same time: `flock ~/.config/agentbox/mounted-repos.lock "$EDITOR" ~/.config/agentbox/mounted-repos`. Starts wait until the editor stops.
+3. Remove the line that starts with `<dir>` and a tab. Keep the other lines as they are: one line for each directory, with the directory, a tab, and the git dir.
 
 `install.sh` installs git-guard as a **copy** when you answer `y` (or with `--git-guard`). git-guard runs on each git call, so it must not be a link into a clone that a session can write. `install.sh` never replaces a `~/.local/bin/git` of your own. To install git-guard by hand from a clone:
 

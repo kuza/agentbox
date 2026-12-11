@@ -6651,6 +6651,156 @@ test_session_protects_git_dir() {
   assert_eq "$(grep -c . "$CFG/mounted-repos")" 1 "repo recorded once"
 }
 
+# The start records the repository before it checks the modules: a start
+# that stops at the check of AB_MCP has the record.
+test_session_records_repo_before_module_check() {
+  setup "${FUNCNAME[0]}"
+  config 'AB_MCP = ["bad!"]'
+  ab_run --
+  assert_rc 2
+  assert_out "invalid module name 'bad!'"
+  assert_file_has "$CFG/mounted-repos" "^$REPO	$REPO/.git\$"
+}
+
+# A list that the start cannot read stays as it is, and the start stops:
+# a write would lose the other lines.
+test_session_records_unreadable_list() {
+  setup "${FUNCNAME[0]}"
+  local list="$CFG/mounted-repos"
+  printf '%s\t%s\n' "$T/other" none > "$list"
+  chmod 000 "$list"
+  if cat "$list" >/dev/null 2>&1; then chmod 600 "$list"; skip "root reads a file with mode 000"; return 0; fi
+  ab_run --
+  chmod 600 "$list"
+  assert_rc 1
+  assert_out "cannot record $REPO in $list"
+  assert_eq "$(cat "$list")" "$T/other	none" "the list"
+  assert_eq "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.*' ! -name '*.lock')" "" "temporary files"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started"
+}
+
+# A start that refuses the repository does not record it.
+test_session_records_no_refused_repo() {
+  setup "${FUNCNAME[0]}"
+  REPO="$CFG"; ab_run --
+  assert_rc 2
+  assert_out "refusing to mount $CFG"
+  [[ ! -e "$CFG/mounted-repos" ]] || fail "the refused repository is in the list: $(cat "$CFG/mounted-repos")"
+}
+
+# records_pause_awk: a wrapper awk in $T/bin. For a start with
+# TEST_ROLE=a, the awk that reads the list of mounted repositories reads it,
+# writes the PID of its caller to $T/paused, and waits for $T/go. Then it
+# gives what it read.
+records_pause_awk() {
+  local real_awk
+  real_awk="$(command -v awk)"
+  printf '%s\n' '#!/bin/bash' \
+    "if [[ \"\${TEST_ROLE:-}\" == a && \"\$*\" == *mounted-repos* ]]; then" \
+    "  out=\"\$('$real_awk' \"\$@\")\"; rc=\$?" \
+    "  echo \"\$PPID\" > '$T/paused.new'; mv '$T/paused.new' '$T/paused'" \
+    "  while [[ ! -e '$T/go' ]]; do sleep 0.1; done" \
+    "  [[ -n \"\$out\" ]] && printf '%s\n' \"\$out\"; exit \$rc" \
+    "fi" \
+    "exec '$real_awk' \"\$@\"" > "$T/bin/awk"
+  chmod +x "$T/bin/awk"
+}
+
+# records_start <role> <repo>: run.sh for <repo> in the background, with
+# TEST_ROLE=<role>. The output goes to $T/out-<role>, the status to
+# $T/rc-<role>. Sets REC_PID.
+records_start() {
+  ( env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 TEST_ROLE="$1" \
+      timeout 60 bash "$AB/run.sh" "$2" > "$T/out-$1" 2>&1 < /dev/null
+    echo "$?" > "$T/rc-$1" ) &
+  REC_PID=$!
+}
+
+# records_wait_paused: waits until start A reads the list (records_pause_awk).
+records_wait_paused() {
+  local i
+  for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] && return 0
+  fail "start A did not read the list"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  return 1
+}
+
+# Two starts at the same time both add their repository to the list of
+# mounted repositories. Start A reads the list under the lock and waits.
+# Then start B comes to the lock, or, with no lock, writes the list. When
+# A writes, B reads the list again or loses its line. The bad module name
+# stops both starts after the record, before podman: the two starts do not
+# share the state of the podman stand-in.
+test_session_records_two_starts() {
+  setup "${FUNCNAME[0]}"
+  local list="$CFG/mounted-repos" r2="$T/repo2" real_flock a b i
+  mkdir -p "$r2/.git/hooks"
+  touch "$r2/.git/config"
+  config 'AB_MCP = ["bad!"]'
+  # The list has a line of another directory and an old line of $REPO.
+  printf '%s\t%s\n' "$T/other" none "$REPO" none > "$list"
+  records_pause_awk
+  real_flock="$(command -v flock)"
+  printf '%s\n' '#!/bin/bash' \
+    "if [[ \"\${TEST_ROLE:-}\" == b && \"\$(readlink \"/proc/\$\$/fd/\${*: -1}\" 2>/dev/null)\" == */mounted-repos.lock ]]; then touch '$T/b-waits'; fi" \
+    "exec '$real_flock' \"\$@\"" > "$T/bin/flock"
+  chmod +x "$T/bin/flock"
+  records_start a "$REPO"; a=$REC_PID
+  records_wait_paused || { touch "$T/go"; wait "$a"; return 0; }
+  records_start b "$r2"; b=$REC_PID
+  for i in $(seq 300); do [[ -e "$T/b-waits" || -e "$T/rc-b" ]] && break; sleep 0.1; done
+  [[ -e "$T/b-waits" || -e "$T/rc-b" ]] || fail "start B did not come to the lock"$'\n'"$(sed 's/^/      | /' "$T/out-b")"
+  touch "$T/go"
+  wait "$a" "$b"
+  assert_eq "$(cat "$T/rc-a" 2>/dev/null)" 2 "the status of start A"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  assert_eq "$(cat "$T/rc-b" 2>/dev/null)" 2 "the status of start B"$'\n'"$(sed 's/^/      | /' "$T/out-b")"
+  grep -q "invalid module name 'bad!'" "$T/out-b" || fail "start B did not stop at the module name"$'\n'"$(sed 's/^/      | /' "$T/out-b")"
+  assert_eq "$(sort "$list")" "$(printf '%s\t%s\n' "$T/other" none "$REPO" "$REPO/.git" "$r2" "$r2/.git" | sort)" "the list"
+}
+
+# A signal while the start holds the lock stops the start. The list stays
+# as it was, and the temporary file goes.
+test_session_records_signal_leaves_no_temp_file() {
+  setup "${FUNCNAME[0]}"
+  local list="$CFG/mounted-repos" a
+  printf '%s\t%s\n' "$T/other" none > "$list"
+  records_pause_awk
+  records_start a "$REPO"; a=$REC_PID
+  records_wait_paused || { touch "$T/go"; wait "$a"; return 0; }
+  [[ -n "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.??????')" ]] || fail "setup: no temporary file while the start holds the lock"
+  kill -TERM "$(cat "$T/paused")"
+  touch "$T/go"
+  wait "$a"
+  assert_eq "$(cat "$T/rc-a" 2>/dev/null)" 1 "the status of the start"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  grep -q "cannot record $REPO in $list" "$T/out-a" || fail "no error about the record"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  assert_eq "$(cat "$list")" "$T/other	none" "the list"
+  assert_eq "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.*' ! -name '*.lock')" "" "temporary files"
+}
+
+# The start records the repository before the sync of the modules from git:
+# each git command of the sync sees the line of the repository.
+test_session_records_repo_before_git_sync() {
+  setup "${FUNCNAME[0]}"
+  local real_git
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config 'AB_MCP = ["bad!"]'
+  real_git="$(command -v git)"
+  printf '%s\n' '#!/bin/bash' \
+    "if [[ \"\$*\" == *git.test* ]]; then" \
+    "  if grep -qs \"^$REPO	\" '$CFG/mounted-repos'; then r=yes; else r=no; fi" \
+    "  echo \"\$r \$*\" >> '$T/git-calls'" \
+    "fi" \
+    "exec '$real_git' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  ab_run --
+  assert_rc 2
+  assert_out "invalid module name 'bad!'"
+  [[ -s "$T/git-calls" ]] || fail "setup: the sync ran no git command for git.test"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  grep -q '^no ' "$T/git-calls" && fail "a git command of the sync ran before the record:"$'\n'"$(sed 's/^/      | /' "$T/git-calls")"
+  assert_file_has "$CFG/mounted-repos" "^$REPO	$REPO/.git\$"
+}
+
 # --- review 2: smaller fixes ---
 
 test_config_trailing_comments() {
