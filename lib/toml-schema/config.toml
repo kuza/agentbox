@@ -12,6 +12,9 @@ type = "list"
 [AB_FORWARD]
 type = "list"
 
+[AB_LLM_LOCAL_PORT]
+type = "int"
+
 [AB_SKILLS]
 type = "list"
 

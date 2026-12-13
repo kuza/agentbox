@@ -18,7 +18,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 
 - **[Getting started](#getting-started):** [Quick start](#quick-start) · [Requirements](#requirements) · [Setup in detail](#setup-in-detail) · [Daily usage](#daily-usage)
 - **[How it works](#how-it-works):** [Architecture](#architecture) · [Security model](#security-model) · [Git on the host](#git-on-the-host) · [Egress](#egress)
-- **[Agents](#agents):** [pi (OpenAI)](#pi-openai) · [Memory and personal instructions](#memory-and-personal-instructions) · [Status line](#status-line) · [Skills](#skills)
+- **[Agents](#agents):** [pi](#pi) · [Memory and personal instructions](#memory-and-personal-instructions) · [Status line](#status-line) · [Skills](#skills)
 - **[Integrations](#integrations):** [MCP servers](#mcp-servers) · [Modules from git](#modules-from-git) · [GitHub (MCP)](#github-mcp) · [Woodpecker (MCP)](#woodpecker-mcp) · [Tabularis (MCP)](#tabularis-mcp) · [DBHub (MCP)](#dbhub-mcp) · [Remote browser (bb4)](#remote-browser-bb4) · [Documentation (Context7)](#documentation-context7)
 - **[In the box](#in-the-box):** [Python](#python) · [Go](#go) · [Node.js](#nodejs) · [Graphify](#graphify) · [Trivy](#trivy)
 - **[Your projects](#your-projects):** [Local services](#local-services) · [Test servers](#test-servers) · [Per-project environment](#per-project-environment)
@@ -357,6 +357,8 @@ Tokens never go into `config.toml`. The menu only edits the file. The next `agen
 | `ab-mcp-dbhub` | `ab-internal`, `ab-egress` | Database passwords (from your `dbhub.toml`, through a mode-600 copy in the cache) | `bytebase/dbhub`: checks the caller token, Host allowlist, read-only tools only. Module `dbhub` |
 | `ab-mcp-tabularis` | `ab-internal` **only** | Tabularis bridge key | nginx: checks the caller token, replaces it with the bridge key, forwards to the unix socket of the relay. Module `tabularis` |
 | `ab-mcp-tabularis-relay` | host network | none | socat: forwards the unix socket in the volume `ab-mcp-tabularis-sock` to supergateway on `127.0.0.1`. The agent cannot reach it. Module `tabularis` |
+| `ab-llm-local` | `ab-internal` **only** | none | nginx: listens on `AB_LLM_LOCAL_PORT` and forwards only the API under `/v1/` to the unix socket of the relay. Only with `AB_LLM_LOCAL_PORT`. See [Setup: local model server](#setup-local-model-server) |
+| `ab-llm-local-relay` | host network | none | socat: forwards the unix socket in the volume `ab-llm-local-sock` to the model server on `127.0.0.1:AB_LLM_LOCAL_PORT`. The agent cannot reach it |
 
 The `tabularis` module also runs a program on the host, outside all containers: the systemd user service `agentbox-mcp-tabularis` (see [Tabularis (MCP)](#tabularis-mcp)).
 
@@ -379,7 +381,7 @@ Each agent has its own home volume. Thus, one agent cannot read the credentials 
 
 **What is isolated**
 
-- **Network.** The agent is on a `--internal` network. Its only path to the outside is the squid proxy. Squid allows the Context7 documentation server (`mcp.context7.com`), which the setup needs, and the [egress groups](#egress) that you enable. By default, these groups are the three Anthropic hosts that Claude Code needs (`api.anthropic.com`, `platform.claude.com`, `claude.ai`), the OpenAI sign-in for pi, and package sources for Python and Go. All other hosts, GitHub too, get a 403. External host names do not resolve in the session (`--dns 127.0.0.1`), so DNS queries cannot send data to the outside either; container names resolve.
+- **Network.** The agent is on a `--internal` network. Its only path to the outside is the squid proxy. Squid allows the Context7 documentation server (`mcp.context7.com`), which the setup needs, and the [egress groups](#egress) that you enable. By default, these groups are the three Anthropic hosts that Claude Code needs (`api.anthropic.com`, `platform.claude.com`, `claude.ai`), the OpenAI sign-in for pi, and package sources for Python and Go. All other hosts, GitHub too, get a 403. External host names do not resolve in the session (`--dns 127.0.0.1`), so DNS queries cannot send data to the outside either; container names resolve. If you set `AB_LLM_LOCAL_PORT`, the session also reaches a model server on the host, but only its API under `/v1/` (see [Setup: local model server](#setup-local-model-server)).
 - **claude.ai connectors.** `ENABLE_CLAUDEAI_MCP_SERVERS=false` stops Claude Code from loading the MCP connectors that you configured in your claude.ai account (mail, chat, drives, ...). Only the MCP servers that are registered in the box are available.
 - **Credentials.** The agent cannot see the host environment, `~/.ssh`, `~/.aws`, `~/.kube` or similar data. The Grafana, Graylog and GitHub tokens are only in their sidecars, as Podman secrets.
 - **The agent's own binary.** A separate short-lived container installs Claude Code into `ab-claude-tools`. This volume is mounted read-only, so the agent cannot change its own executable.
@@ -392,6 +394,7 @@ Each agent has its own home volume. Thus, one agent cannot read the credentials 
 - The repository is mounted read-write. The agent can change all files in it. Before you run anything from the repo on the host (`Makefile`, scripts, `.envrc`, CI config, editor tasks), review the diffs.
 - MCP tools use the permissions of their service accounts. **Isolation does not limit what the tokens can do**. Thus, make the tokens read-only (see step 2). The same applies to Tabularis. The agent runs SQL with your saved connections, and only the read-only mode and the approvals of Tabularis limit it.
 - After your consent, the `mcp.sh` of a [module from git](#modules-from-git) runs on the host with your rights. agentbox shows a command to read the code first, but it does not check what the code does.
+- A model server on the host (`AB_LLM_LOCAL_PORT`) does not go through squid. `ab-llm-local` forwards only the API under `/v1/`, with `GET` and `POST`. If the server can get data from the internet or send data to it through this API, the agent can do this too. The agent can also use all the CPU, GPU and memory that the server uses.
 - Squid filters by host name and does not examine TLS. A broad allowlist entry (for example, a full git hosting service) is a possible exfiltration path.
 - The container uses the same kernel as the host, as all containers do. The session has no capabilities and has a seccomp filter. But the session can still create new user namespaces (`unshare -Ur`), which some kernel privilege-escalation exploits use. Without a custom seccomp profile, podman cannot disable this per container. Keep the host kernel up to date. `tests/escape.sh` reports this as a WARN.
 - "No credentials in the box" stops the agent from using **your** accounts, but not the accounts of other persons. Some allowlisted APIs accept writes with a bearer token (`api.anthropic.com`, `api.openai.com`, and `storage.googleapis.com`, `registry.npmjs.org` or `github.com` if you enable them). With a token that a prompt injection planted, the agent could use such an API to upload data to the account of an attacker. Put only the hosts that you really use in the allowlist.
@@ -466,8 +469,8 @@ Claude Code does not start without `anthropic`. pi needs `openai` only with a Ch
 | `anthropic` | `api.anthropic.com`, `platform.claude.com`, `claude.ai` | Claude Code, required by it |
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | pip / uv packages (see [Python](#python)) |
 | `go` | `proxy.golang.org`, `sum.golang.org` | Go modules (see [Go](#go)). Many modules also need `gcs` |
-| `openai` | `auth.openai.com`, `api.openai.com` | pi with a ChatGPT subscription (see [pi](#pi-openai)) |
-| `chatgpt` | `chatgpt.com` | pi with "OpenAI Codex (legacy)", for a business ChatGPT account; with `openai`. Not enabled by default (see [pi](#pi-openai)) |
+| `openai` | `auth.openai.com`, `api.openai.com` | pi with a ChatGPT subscription (see [pi](#pi)) |
+| `chatgpt` | `chatgpt.com` | pi with "OpenAI Codex (legacy)", for a business ChatGPT account; with `openai`. Not enabled by default (see [pi](#pi)) |
 | `github-read` | `github.com` and its content hosts | anonymous read access to public GitHub (see [GitHub read access](#github-read-access-optional)) |
 | `npm` | `registry.npmjs.org`, `registry.yarnpkg.com` | npm and yarn packages (see [Node.js](#nodejs)). Not enabled by default |
 | `gcs` | `storage.googleapis.com` | Google Cloud Storage, all buckets. The Go module proxy sends the files of many modules from this host. Not enabled by default |
@@ -496,11 +499,13 @@ AB_EGRESS = ["anthropic", "openai", "pypi", "go", "test-data"]
 
 ## Agents
 
-### pi (OpenAI)
+### pi
 
 [pi](https://pi.dev) runs in the same box as Claude Code: same image, networks, squid, MCP sidecars, repo protections, Python and Go. Start it with `agentbox pi` instead of `agentbox`. Arguments work the same way.
 
 > Do not use the Claude subscription token with pi. Anthropic permits subscription OAuth only in Claude Code and Claude.ai, not in third-party tools.
+
+pi can use OpenAI models or a model server on your host ([Setup: local model server](#setup-local-model-server)).
 
 There are two ways to give pi access to OpenAI models. Both use the **OpenAI** provider of pi (`openai/...` models). `run.sh` selects the mode: it checks if the `openai_api_key` secret exists.
 
@@ -540,11 +545,65 @@ There are two ways to give pi access to OpenAI models. Both use the **OpenAI** p
    ```
 3. Run `agentbox pi`. It creates `llm_openai_caller` and starts the sidecar. Select an `openai/...` model with `/model`. You do not need `/login`.
 
+#### Setup: local model server
+
+pi can use a model server on your host, for example [Strata](https://github.com/Niko1221/Strata), llama.cpp or LM Studio. The server must have an OpenAI-compatible API on `127.0.0.1`. It stays on the loopback address, so other computers cannot reach it.
+
+1. Start the model server on the host.
+2. Make sure that the server answers: `curl -s http://127.0.0.1:8080/v1/models`.
+3. Set its port in `config.toml`: `AB_LLM_LOCAL_PORT = 8080`. You can also use `agentbox setup`, item `AB_LLM_LOCAL_PORT`.
+4. Write `pi-models.json` in [your files](#your-files). Give the server as `http://ab-llm-local:<port>/v1`.
+5. Run `agentbox pi`. Select the model with `/model`. To make it the default, press `Ctrl+S`.
+
+For Strata, use the output of `strata connect pi` for step 4:
+
+1. Run `strata connect pi` on the host.
+2. Copy the `models.json` part into `pi-models.json`.
+3. Change `127.0.0.1` to `ab-llm-local`.
+4. If Strata has an API key (`strata launch --show-key`), put the key into `apiKey`.
+
+> **Note:** `contextWindow` and `maxTokens` must agree with the context that the server uses. If pi stops an answer with "Response was truncated", increase `maxTokens`, or use a lower thinking level.
+
+An example `pi-models.json` for Strata:
+
+```json
+{
+  "providers": {
+    "strata": {
+      "baseUrl": "http://ab-llm-local:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "strata-local",
+      "compat": { "supportsDeveloperRole": false, "supportsReasoningEffort": false },
+      "models": [
+        { "id": "qwen4-35b-a3b-compact", "name": "Qwen4-35B-A3B (Strata, local)", "reasoning": true,
+          "input": ["text"], "contextWindow": 32768, "maxTokens": 4096,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }
+      ]
+    }
+  }
+}
+```
+
+To check the connection from the box, run `agentbox shell . -c 'curl -s http://ab-llm-local:8080/v1/models'` in a repo. If the server has a key, add `-H "Authorization: Bearer <key>"`.
+
+The start runs two sidecars, as for the [Tabularis](#tabularis-mcp) module:
+
+- `ab-llm-local-relay` runs socat on the host network. It forwards a unix socket in the volume `ab-llm-local-sock` to `127.0.0.1:<port>`. A container holds the socket, because SELinux does not let containers connect to a socket that a host process holds.
+- `ab-llm-local` runs nginx on `ab-internal` only. It listens on the same port and forwards to the socket only the API under `/v1/`, with `GET` and `POST`. All other requests get a 403. Other paths of a model server can download or upload models on the internet from the host, for example `/api/push` of Ollama. nginx sends the `Host` header `127.0.0.1:<port>`, as a client on the host does. Thus a server with a check against DNS rebinding, for example Strata, accepts the requests.
+
+Read these notes before you use it:
+
+- The relay connects to the model server only when pi sends a request. Thus you can start the server before or after the session. If no program listens on the port at the start, agentbox shows a warning.
+- No sidecar holds a secret, and agentbox sends no token to the server. Each session and each sidecar on `ab-internal` can reach the server. If the server needs a key, put the key into `pi-models.json`. The agent can read that key. The copy of the file in the cache has mode 600. If you remove your file, the next `agentbox pi` removes the copy.
+- If the model server is stopped, another local user can take its port. That user then gets the requests of the agent. If only you use the machine, this risk does not apply.
+- `pi-models.json` replaces the `models.json` of agentbox in both modes. To keep the OpenAI API-key mode, copy the `openai` provider from `pi/models.json` into your file. The session still gets `OPENAI_CALLER_TOKEN`.
+- If you remove `AB_LLM_LOCAL_PORT`, the next start removes both sidecars.
+
 #### What pi gets from the host, read-only
 
 | Host file | In the container | Purpose |
 |---|---|---|
-| `pi/models.json` | `~/.pi/agent/models.json` | OpenAI API endpoint = the sidecar (API-key mode); with a subscription, a `models.json` without overrides (`{ "providers": {} }`) |
+| `pi/models.json` | `~/.pi/agent/models.json` | OpenAI API endpoint = the sidecar (API-key mode); with a subscription, a `models.json` without overrides (`{ "providers": {} }`). If `pi-models.json` is in [your files](#your-files), a copy of it instead |
 | generated by `run.sh` | `~/.pi/agent/mcp.json` | MCP servers of the enabled modules, with caller tokens from the environment |
 | `skills/` | `~/.pi/agent/skills` | Same personal skills as Claude Code |
 | `AGENTS.md` | `~/.pi/agent/AGENTS.md` | Same personal instructions as Claude Code; an empty file if there is no `AGENTS.md`. See [Memory and personal instructions](#memory-and-personal-instructions) |
@@ -1737,7 +1796,7 @@ podman stop ab-egress ab-mcp-grafana ab-mcp-graylog ab-mcp-github ab-mcp-github-
 | pi (subscription): browser shows "can't connect to 127.0.0.1:1455" after approving | This is expected: the callback listener is in the container. Copy the full URL from the address bar and paste it into pi. |
 | pi (subscription): requests go to `ab-llm-openai` and fail | pi uses `pi/models.json`, which points pi at the sidecar, only when the `openai_api_key` secret exists. If not, pi gets a `models.json` without overrides. If you changed from API key to subscription, run `podman secret rm openai_api_key`. |
 | pi (subscription): worked before, now fails after an update | Update pi (`AB_UPDATE=1 agentbox pi`). If you use the legacy "OpenAI Codex" provider and your account permits *Sign in with ChatGPT*, change to OpenAI → Sign in with ChatGPT: the legacy backend can change without notice. |
-| pi: *Sign in with ChatGPT* says "operation not permitted" | Your ChatGPT account (a business workspace) does not permit it. Use "OpenAI Codex (legacy)" with the `chatgpt` egress group enabled (see [pi (OpenAI)](#pi-openai)). |
+| pi: *Sign in with ChatGPT* says "operation not permitted" | Your ChatGPT account (a business workspace) does not permit it. Use "OpenAI Codex (legacy)" with the `chatgpt` egress group enabled (see [pi](#pi)). |
 | An MCP server is `failed` in `/mcp` | Check the `podman logs` of its sidecar. Both agents list only enabled modules. Thus a failed module has a sidecar that should run, or (Context7) a host that squid should allow. |
 | `claude mcp list` does not show grafana, graylog, ... | Expected: the servers of the modules come from `--mcp-config`, and `mcp list` ignores it. Use `/mcp` in a session. |
 | `uv` says a Python version is not available and downloads are set to `never` | The image does not contain that version. Add it to `AB_PYTHON_VERSIONS` in `config.toml`, and run `AB_UPGRADE=1 agentbox`. |
@@ -1843,6 +1902,7 @@ In `config.toml`, a list is an array and a flag is `true` or `false`. In the env
 | `AB_GO_VERSION`, `AB_GOLANGCI_LINT_VERSION` | `1.26`, latest | The Go and golangci-lint versions in the image. An empty value means the latest release. If you change a value, the next start rebuilds the image. See [Go](#go) |
 | `AB_SERVICES` | unset | The list of your own containers attached to the `ab-services` network. The session reaches them by name. See [Local services](#local-services) |
 | `AB_FORWARD` | unset | The list of services outside the box, each `name=host:port`. The session reaches them by name. You can also set it per repo in `<env dir>/<repo dir name>.toml`. See [Test servers](#test-servers) |
+| `AB_LLM_LOCAL_PORT` | unset | The port of a model server on `127.0.0.1` of the host, from 1024 to 65535. The session reaches the server as `http://ab-llm-local:<port>`. See [Setup: local model server](#setup-local-model-server) |
 | `AB_ENV_DIR` | `<AB_HOME>/env` | The directory with the per-project environment files, `<repo dir name>.env`. See [Per-project environment](#per-project-environment) |
 | `AB_AGENT` | `claude` | `pi` runs pi instead of Claude Code (`agentbox pi` sets this value). `shell` runs bash in the same box instead of an agent, with its own home volume `ab-shell-home`. The arguments go to bash: none for an interactive shell, a script, or `-c '...'` |
 | `AB_UPGRADE` | unset | `1` pulls the sidecar images, rebuilds the base image, updates Claude Code and recreates the sidecars |
@@ -1897,6 +1957,7 @@ Your settings and data are apart from the code, in `~/.config/agentbox/` (`AB_HO
 | `env/` | Optional. The per-project environment files, `<repo dir name>.env`, and the per-project settings, `<repo dir name>.toml` (`AB_FORWARD`, see [Test servers](#test-servers)) |
 | `skills/` | Optional. Personal skills, mounted read-only into the agent. `skills/.sources/` records which skills `sync-skills.sh` installed and from where |
 | `AGENTS.md` | Optional. Personal instructions for both agents, made from `agents/AGENTS.md.example` |
+| `pi-models.json` | Optional. The `models.json` of pi, in place of the file of agentbox. pi gets a read-only copy. See [Setup: local model server](#setup-local-model-server) |
 | `mcp.local/<name>/` | Your own MCP modules. A module with the name of a module in `mcp/` replaces that module |
 | `mcp-modules.local.d/<name>.toml` | The source files of the [modules from git](#modules-from-git) |
 | `mcp.git/<name>` | A link to the installed version of each module from git |
