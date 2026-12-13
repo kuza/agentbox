@@ -45,6 +45,9 @@
 #   AB_FORWARD        services outside the box the session may reach by name,
 #                     e.g. "db=db.test.example:5432"; also per repo in
 #                     <env dir>/<repo dir name>.toml (README, Test servers)
+#   AB_LLM_LOCAL_PORT a port of a model server on 127.0.0.1 of the host, e.g.
+#                     8080; the session reaches it as ab-llm-local:<port>
+#                     (README, Setup: local model server)
 #   AB_TRIVY=1        Trivy in the image, its database kept current outside
 #                     the session (README, Trivy)
 #   AB_GRAPHIFY_EXTRAS  graphify extras baked into the image, e.g. "[terraform]"
@@ -161,6 +164,7 @@ agent_check_secrets
 mcp_check_secrets
 egress_init
 forward_init
+llm_local_check
 networks_create
 services_attach
 
@@ -220,6 +224,7 @@ mcp_git_use_release
 egress_write_conf
 egress_start
 openai_start
+llm_local_start
 forward_start
 sidecars_cleanup
 host_units_cleanup

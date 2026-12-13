@@ -71,7 +71,7 @@ setup() {
     [[ -f "$AB/${f#"$ROOT"/}" ]] || echo "# placeholder" > "$AB/${f#"$ROOT"/}"
   done < <(find "$ROOT/mcp" -type f -name '*.template')
   mkdir -p "$AB/claude" "$AB/pi"
-  cp "$ROOT/pi/llm-openai.conf.template" "$ROOT/pi/models.json" "$AB/pi/" 2>/dev/null || true
+  cp "$ROOT/pi/llm-openai.conf.template" "$ROOT/pi/llm-local.conf.template" "$ROOT/pi/models.json" "$AB/pi/" 2>/dev/null || true
   cp "$ROOT/claude/statusline.py" "$AB/claude/" 2>/dev/null || true
   cp "$ROOT/tests/stub/podman" "$T/bin/podman"
   chmod +x "$T/bin/podman"
@@ -5311,6 +5311,154 @@ test_forward_errors() {
   ab_run STUB_NO_SOCAT=1 --
   assert_rc 1
   assert_out "rebuild the image: AB_UPGRADE=1"
+}
+
+# --- run.sh: a model server on the host (AB_LLM_LOCAL_PORT) ---
+
+test_llm_local_relay() {
+  setup "${FUNCNAME[0]}"
+  config "AB_LLM_LOCAL_PORT=8080"
+  ab_run AB_AGENT=pi --
+  assert_rc 0
+  local l
+  l="$(run_line ab-llm-local-relay)"
+  [[ "$l" == *" --network host "* ]] || fail "relay not on the host network: $l"
+  [[ "$l" == *" --user=0 --cap-drop=ALL --security-opt=no-new-privileges --read-only "* ]] || fail "relay rights: $l"
+  [[ "$l" == *" -v ab-llm-local-sock:/run/llm-local "* ]] || fail "relay volume: $l"
+  [[ "$l" == *"--entrypoint=socat localhost/agentbox UNIX-LISTEN:/run/llm-local/llm.sock,fork,mode=666,unlink-early TCP:127.0.0.1:8080" ]] \
+    || fail "relay command: $l"
+  l="$(run_line ab-llm-local)"
+  [[ "$l" == *" --network ab-internal "* && "$l" != *"--network ab-egress"* && "$l" != *"--network host"* ]] \
+    || fail "ab-llm-local networks: $l"
+  [[ "$l" == *" -e AB_LLM_LOCAL_PORT=8080 "* && "$l" == *" -v ab-llm-local-sock:/run/llm-local "* ]] \
+    || fail "ab-llm-local port or volume: $l"
+  [[ "$l" == *":/etc/nginx/templates/default.conf.template:ro,Z docker.io/library/nginx:alpine" ]] \
+    || fail "ab-llm-local is not nginx with its template: $l"
+  [[ "$l" != *"--secret"* ]] || fail "ab-llm-local got a secret: $l"
+  # The session itself: not on the host network, and not at the socket.
+  session_args | grep -qx 'host' && fail "the session is on the host network"
+  session_args | grep -q 'ab-llm-local-sock' && fail "the session mounts the socket"
+  session_args | grep -qx 'NO_PROXY=ab-llm-openai,ab-llm-local' || fail "NO_PROXY: $(session_args | grep NO_PROXY)"
+  # The same settings: not recreated. Another port: both again.
+  ab_run AB_AGENT=pi --
+  run_line ab-llm-local && fail "recreated without a change"
+  : > "$CFG/config.toml"; config "AB_LLM_LOCAL_PORT=11434"
+  ab_run --
+  assert_rc 0
+  run_line ab-llm-local-relay | grep -q 'TCP:127.0.0.1:11434$' || fail "relay not recreated for the new port"
+  run_line ab-llm-local | grep -q ' -e AB_LLM_LOCAL_PORT=11434 ' || fail "ab-llm-local not recreated for the new port"
+  # The setting gone: both sidecars go, and NO_PROXY has no ab-llm-local.
+  : > "$CFG/config.toml"
+  ab_run --
+  assert_rc 0
+  assert_out "removed ab-llm-local, no longer enabled"
+  assert_out "removed ab-llm-local-relay, no longer enabled"
+  started | grep -q 'ab-llm-local' && fail "a sidecar of AB_LLM_LOCAL_PORT stayed: $(started)"
+  session_args | grep -qx 'NO_PROXY=ab-llm-openai' || fail "NO_PROXY: $(session_args | grep NO_PROXY)"
+}
+
+# The template of ab-llm-local lets through only the API under /v1/, with
+# GET and POST, and sends the Host of a client on the host.
+test_llm_local_nginx_template() {
+  setup "${FUNCNAME[0]}"
+  local t="$ROOT/pi/llm-local.conf.template" want
+  for want in 'listen ${AB_LLM_LOCAL_PORT};' 'location /v1/ {' 'limit_except GET POST { deny all; }' \
+    'proxy_pass http://unix:/run/llm-local/llm.sock:/v1/;' 'proxy_set_header Host 127.0.0.1:${AB_LLM_LOCAL_PORT};' \
+    'location / { return 403; }'; do
+    grep -qF -- "$want" "$t" || fail "the template lacks: $want"
+  done
+  [[ "$(grep -c '^ *location ' "$t")" == 2 ]] || fail "more locations than /v1/ and /"
+}
+
+# No program on the port: a warning, and the sidecars start all the same.
+test_llm_local_port_not_listening() {
+  setup "${FUNCNAME[0]}"
+  local p
+  for p in 39871 41723 47119; do
+    (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || break
+  done
+  config "AB_LLM_LOCAL_PORT=$p"
+  ab_run --
+  assert_rc 0
+  assert_out "no program listens on 127\\.0\\.0\\.1:$p \\(AB_LLM_LOCAL_PORT\\)"
+  run_line ab-llm-local >/dev/null || fail "ab-llm-local not started"
+}
+
+test_llm_local_port_errors() {
+  setup "${FUNCNAME[0]}"
+  local p
+  for p in 0 80 1023 65536 99999; do
+    : > "$CFG/config.toml"; config "AB_LLM_LOCAL_PORT=$p"
+    ab_run --
+    assert_rc 2
+    assert_out "AB_LLM_LOCAL_PORT must be a port from 1024 to 65535, got '$p'"
+  done
+  # From the environment, where a value is a string.
+  : > "$CFG/config.toml"
+  ab_run 'AB_LLM_LOCAL_PORT=1$(id)' --
+  assert_rc 2
+  assert_out "AB_LLM_LOCAL_PORT must be a port"
+  grep -q '^podman run -d' "$STUB_DIR/calls" && fail "sidecars started despite the error"
+  : > "$CFG/config.toml"; config "AB_LLM_LOCAL_PORT=8080"
+  ab_run STUB_NO_SOCAT=1 --
+  assert_rc 1
+  assert_out "sidecars of AB_LLM_LOCAL_PORT; if podman says socat is not found, rebuild the image: AB_UPGRADE=1"
+}
+
+# agentbox setup asks for a port and keeps it as a number in config.toml.
+test_llm_local_port_in_setup() {
+  setup "${FUNCNAME[0]}"
+  cp "$ROOT/agentbox" "$AB/"
+  local e
+  e="$(setup_entry AB_LLM_LOCAL_PORT)"
+  [[ -n "$e" ]] || { fail "AB_LLM_LOCAL_PORT not in the menu"; return 0; }
+  setup_run "$e\nport\n80\n65536\n8080\ns\n"
+  assert_rc 0
+  [[ "$(grep -c 'a port from 1024 to 65535' "$T/out")" == 3 ]] || fail "not three refusals"$'\n'"$(cat "$T/out")"
+  grep -qx 'AB_LLM_LOCAL_PORT = 8080' "$CFG/config.toml" || fail "config.toml: $(cat "$CFG/config.toml")"
+  ab_run --
+  assert_rc 0
+  run_line ab-llm-local | grep -q ' -e AB_LLM_LOCAL_PORT=8080 ' || fail "ab-llm-local not started from the saved setting"
+}
+
+# Your pi-models.json comes in place of agentbox's models.json, in both
+# modes, as a copy in the cache: the session never mounts your file.
+test_pi_models_from_your_files() {
+  setup "${FUNCNAME[0]}"
+  local m want='{ "providers": { "strata": { "baseUrl": "http://ab-llm-local:8080/v1" } } }'
+  printf '%s\n' "$want" > "$CFG/pi-models.json"
+  ab_run AB_AGENT=pi --
+  assert_rc 0
+  m="$(session_args | grep -- ':/home/node/.pi/agent/models.json:ro,z$' | cut -d: -f1)"
+  assert_eq "$m" "$(cache session/pi)/models.json" "mount of models.json"
+  assert_eq "$(cat "$m")" "$want" "models.json in subscription mode"
+  assert_eq "$(stat -c %a "$m")" 600 "mode of the copy"
+  # API-key mode: still yours, and the caller token stays for its openai
+  # provider.
+  secrets openai_api_key llm_openai_caller
+  ab_run AB_AGENT=pi --
+  assert_rc 0
+  m="$(session_args | grep -- ':/home/node/.pi/agent/models.json:ro,z$' | cut -d: -f1)"
+  assert_eq "$(cat "$m")" "$want" "models.json in API-key mode"
+  session_args | grep -qx 'llm_openai_caller,type=env,target=OPENAI_CALLER_TOKEN' || fail "caller token not passed"
+  # A change of your file reaches the next session.
+  printf '%s\n' '{ "providers": {} }' > "$CFG/pi-models.json"
+  ab_run AB_AGENT=pi --
+  assert_eq "$(cat "$m")" '{ "providers": {} }' "models.json after a change"
+  # Without your file, in subscription mode: the copy goes.
+  rm "$CFG/pi-models.json"
+  : > "$STUB_DIR/secrets"
+  ab_run AB_AGENT=pi --
+  assert_rc 0
+  [[ -e "$(cache session/pi)/models.json" ]] && fail "the copy of your file stayed in the cache"
+  session_args | grep -q -- "$(cache session/pi)/models.json.none:/home/node/.pi/agent/models.json:ro,z" \
+    || fail "not the empty models.json"
+  # Without your file, in API-key mode: agentbox's again.
+  secrets openai_api_key llm_openai_caller
+  ab_run AB_AGENT=pi --
+  assert_rc 0
+  m="$(session_args | grep -- ':/home/node/.pi/agent/models.json:ro,z$' | cut -d: -f1)"
+  assert_eq "$(cat "$m")" "$(cat "$AB/pi/models.json")" "agentbox's models.json"
 }
 
 # --- review fixes (cr/2026-10-15) ---

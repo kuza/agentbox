@@ -1,0 +1,34 @@
+# nginx template, rendered by the official nginx image's envsubst entrypoint.
+# Sits between the session and a model server on the host
+# (AB_LLM_LOCAL_PORT, lib/sidecars.sh):
+#   - forwards only the OpenAI-compatible API under /v1/, with GET and
+#     POST. Other paths of a model server can pull or push models on the
+#     internet from the host, past the egress proxy (for example /api/push
+#     of Ollama). nginx refuses them with 403,
+#   - sends Host 127.0.0.1:<port>, as a client on the host does. Then a
+#     server with a check against DNS rebinding accepts the request.
+# Only variables defined in the environment are substituted:
+#   AB_LLM_LOCAL_PORT  the port
+# nginx's own variables are left untouched.
+server {
+    listen ${AB_LLM_LOCAL_PORT};
+
+    location /v1/ {
+        limit_except GET POST { deny all; }
+
+        # The relay's socket, forwarded to 127.0.0.1:<port> on the host.
+        # With a URI part, nginx sends the URI that it checked (decoded and
+        # normalized), not the URI of the request.
+        proxy_pass http://unix:/run/llm-local/llm.sock:/v1/;
+        proxy_set_header Host 127.0.0.1:${AB_LLM_LOCAL_PORT};
+
+        # Streaming responses, long generations, large prompts. A server
+        # that reads a long prompt on the CPU can send nothing for minutes.
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 1800s;
+        client_max_body_size 50m;
+    }
+
+    location / { return 403; }
+}
