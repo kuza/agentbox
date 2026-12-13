@@ -16,6 +16,7 @@
 acl allowed dstdomain .invalid
 acl allowed dstdomain mcp.context7.com
 == calls
+podman container inspect --format {{.Name}} {{index .Config.Labels "agentbox.module"}} ab-mcp-tabularis-relay ab-mcp-tabularis ab-egress
 podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-tabularis
 podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-tabularis-relay
 podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-tabularis

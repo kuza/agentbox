@@ -169,9 +169,17 @@ sidecar_current() {  # <hash> <state>
 
 # Sidecars with the module that owns them, "<name> <module>" per line; the
 # module is empty for ab-egress, ab-llm-* and sidecars made before the mark.
+# The labels come from inspect. In podman 6, ps has a method Labels that
+# returns a string, so index on .Labels fails; podman 4 has no .Label.
+# A sidecar removed between the two calls is left out: podman prints the
+# others, then "no such container" and status 125. Other errors stay on
+# stderr.
 sidecars_list() {
-  podman ps -a --format '{{.Names}} {{index .Labels "agentbox.module"}}' \
-    | awk '$1 == "ab-egress" || $1 ~ /^ab-mcp-/ || $1 ~ /^ab-llm-/ { print $1, $2 }'
+  local names=()
+  mapfile -t names < <(podman ps -a --format '{{.Names}}' \
+    | awk '$1 == "ab-egress" || $1 ~ /^ab-mcp-/ || $1 ~ /^ab-llm-/ { print $1 }')
+  (( ${#names[@]} )) || return 0
+  podman container inspect --format '{{.Name}} {{index .Config.Labels "agentbox.module"}}' "${names[@]}" || true
 }
 
 # Removes a sidecar now, with its copies in the cache: some hold passwords

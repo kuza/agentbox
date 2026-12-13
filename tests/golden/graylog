@@ -17,6 +17,7 @@ acl allowed dstdomain .invalid
 acl allowed dstdomain mcp.context7.com
 == calls
 graylog http://ab-mcp-graylog:8080/mcp
+podman container inspect --format {{.Name}} {{index .Config.Labels "agentbox.module"}} ab-mcp-graylog ab-egress
 podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-graylog
 podman inspect -f {{index .Config.Labels "agentbox.module"}} ab-mcp-graylog
 podman rm -f -v ab-mcp-graylog

@@ -6,6 +6,10 @@ the steps a release needs from you, such as a rebuild.
 
 ## v0.4.2
 
+- Fix: with podman 6, agentbox did not remove the sidecars of disabled
+  modules or of modules whose access went. `podman ps` showed a template
+  error. In podman 6, `.Labels` of `podman ps` is a string. agentbox now
+  reads the labels with `podman container inspect`.
 - New: pi can use a model server on your host, for example Strata,
   llama.cpp or LM Studio on `127.0.0.1`. Set `AB_LLM_LOCAL_PORT` to its
   port. Two new sidecars, `ab-llm-local-relay` and `ab-llm-local`, bring
