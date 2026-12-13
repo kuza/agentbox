@@ -23,6 +23,7 @@ acl allowed dstdomain mcp.context7.com
 github http://ab-mcp-github:8080/mcp
 github-myorg http://ab-mcp-github:8080/o/myorg/mcp
 github-other-org http://ab-mcp-github:8080/o/other-org/mcp
+podman container inspect --format {{.Name}} {{index .Config.Labels "agentbox.module"}} ab-mcp-github-srv ab-mcp-github ab-egress
 podman inspect -f {{.Id}} ab-mcp-github-srv
 podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-github
 podman inspect -f {{.State.Running}}|{{index .Config.Labels "agentbox.config"}}|{{.ImageName}}|{{.Image}}|{{index .Config.Labels "agentbox.module"}} ab-mcp-github-srv

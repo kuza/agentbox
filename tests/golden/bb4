@@ -23,6 +23,7 @@ http_access allow ab_host_1 ab_port_1
 == calls
 bb4 http://browser.example.internal:5101/u/octo-cat/mcp
 bb4-devtools http://ab-mcp-bb4:8080/mcp
+podman container inspect --format {{.Name}} {{index .Config.Labels "agentbox.module"}} ab-mcp-bb4-devtools ab-mcp-bb4 ab-egress
 podman image exists localhost/agentbox-bb4-devtools
 podman images -q --filter reference=localhost/agentbox-bb4-devtools --filter label=agentbox.build=<hash>
 podman inspect -f {{.Id}} ab-mcp-bb4-devtools
