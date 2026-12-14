@@ -83,7 +83,7 @@ flags_of() {
     "secret create") BOOL="--replace --help" ;;
     "secret rm"|"volume rm"|"network rm") ;;
     "volume ls"|"network ls") VALUE="--format" ;;
-    "volume inspect"|"network inspect") VALUE="-f --format" ;;
+    "volume inspect"|"network inspect"|"container inspect") VALUE="-f --format" ;;
     "network create") BOOL="--internal" ;;
     "volume exists"|"network exists"|"container exists"|"image exists"|"network connect"|"network disconnect") ;;
     *) return 1 ;;
