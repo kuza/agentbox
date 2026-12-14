@@ -90,5 +90,9 @@
 # name, here as db:5432; also per repo in env/<repo dir name>.toml. See
 # README "Test servers".
 #AB_FORWARD = ["db=db.test.example:5432", "mq=mq.test.example:5672"]
+# A model server on 127.0.0.1 of this computer (Strata, llama.cpp, LM Studio):
+# pi reaches it as http://ab-llm-local:8080/v1 with your pi-models.json. See
+# README "Setup: local model server".
+#AB_LLM_LOCAL_PORT = 8080
 # Per-project environment files, <repo dir name>.env, see README.
 #AB_ENV_DIR = "/path/to/env"

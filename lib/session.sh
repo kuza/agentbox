@@ -213,12 +213,24 @@ session_agent_args() {
       # openai provider at the ab-llm-openai sidecar. In subscription mode
       # pi's own providers must stay, or "Sign in with ChatGPT" requests would
       # go to the sidecar: a models.json without overrides.
+      # Your pi-models.json (for example a provider at ab-llm-local) comes in
+      # place of both, as a copy: podman relabels the files it mounts with
+      # ",z", and a copy leaves your file as it is. The caller token stays in
+      # the environment, for a file that has the openai provider of
+      # pi/models.json too. Your file can hold the key of the server: the copy
+      # has mode 600 (the session user is your user, USERNS), and it goes once
+      # your file is gone.
       models=""
       if secret_exists openai_api_key && secret_exists llm_openai_caller; then
         models="$SCRIPT_DIR/pi/models.json"
         AGENT_ARGS+=(--secret "llm_openai_caller,type=env,target=OPENAI_CALLER_TOKEN")
       fi
-      f="$(session_optional_file pi models.json "$models" '{ "providers": {} }')" || exit 1
+      if [[ -f "$USER_PI_MODELS" ]]; then
+        f="$(cache_write session/pi models.json 600 < "$USER_PI_MODELS")" || exit 1
+      else
+        rm -f -- "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/session/pi/models.json"
+        f="$(session_optional_file pi models.json "$models" '{ "providers": {} }')" || exit 1
+      fi
       AGENT_ARGS+=(-v "$f:/home/node/.pi/agent/models.json:ro,z")
       if [[ -n "$SKILLS_SRC" ]]; then
         AGENT_ARGS+=(-v "$SKILLS_SRC:/home/node/.pi/agent/skills:ro,z")
@@ -302,7 +314,7 @@ term_reset() {
 session_exec() {  # <agent arguments...>
   local venv_key no_proxy tty_flags rc=0 start name="ab-$AGENT-$$"
   venv_key="$(basename "$REPO")-$(printf '%s' "$REPO" | sha256sum | cut -c1-8)"
-  no_proxy="$(IFS=,; echo "${MCP_NO_PROXY[*]+${MCP_NO_PROXY[*]},}${FORWARD_NAMES[*]+${FORWARD_NAMES[*]},}${SERVICE_NAMES[*]+${SERVICE_NAMES[*]},}ab-llm-openai")"
+  no_proxy="$(IFS=,; echo "${MCP_NO_PROXY[*]+${MCP_NO_PROXY[*]},}${FORWARD_NAMES[*]+${FORWARD_NAMES[*]},}${SERVICE_NAMES[*]+${SERVICE_NAMES[*]},}ab-llm-openai${AB_LLM_LOCAL_PORT:+,ab-llm-local}")"
   # Allocate a TTY only when attached to a terminal (keeps piping/scripts working).
   tty_flags=(-i)
   [[ -t 0 && -t 1 ]] && tty_flags+=(-t)

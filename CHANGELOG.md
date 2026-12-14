@@ -4,6 +4,25 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## v0.4.2
+
+- Fix: with podman 6, agentbox did not remove the sidecars of disabled
+  modules or of modules whose access went. `podman ps` showed a template
+  error. In podman 6, `.Labels` of `podman ps` is a string. agentbox now
+  reads the labels with `podman container inspect`.
+- New: pi can use a model server on your host, for example Strata,
+  llama.cpp or LM Studio on `127.0.0.1`. Set `AB_LLM_LOCAL_PORT` to its
+  port. Two new sidecars, `ab-llm-local-relay` and `ab-llm-local`, bring
+  the server to the session as `http://ab-llm-local:<port>`. The server
+  stays on the loopback address of the host. `ab-llm-local` forwards
+  only the API under `/v1/`, with `GET` and `POST`. README, "Setup: local
+  model server", gives the steps and the risks.
+- New: `pi-models.json` in your files. If it is there, pi gets a copy of
+  it as `~/.pi/agent/models.json`, in place of the file of agentbox. Use
+  it to add a provider, such as the local model server. To keep the
+  OpenAI API-key mode, copy the `openai` provider of `pi/models.json`
+  into it.
+
 ## v0.4.1
 
 - Docs: many Go modules also need the egress group `gcs`. For these

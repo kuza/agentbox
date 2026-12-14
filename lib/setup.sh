@@ -37,6 +37,7 @@ SETUP_OTHER=(
   "AB_TRIVY flag Trivy in the box (rebuilds the image)"
   "AB_SERVICES value your dev containers the agent may reach, e.g. redis postgres"
   "AB_FORWARD value services outside the box, e.g. db=db.test.example:5432"
+  "AB_LLM_LOCAL_PORT value port of a model server on 127.0.0.1 of this computer, e.g. 8080"
   "AB_PYTHON_VERSIONS value Python versions in the image, e.g. 3.12 3.13"
   "AB_GO_VERSION value Go version in the image (empty: latest)"
   "AB_GOLANGCI_LINT_VERSION value golangci-lint version (empty: latest)"
@@ -599,6 +600,9 @@ setup_ask_value() {  # <key> <text> [required]: asks, records in SETUP_NEW
     if (( notutf8 )); then echo "  a value in UTF-8: this value has bytes that are not UTF-8"; continue; fi
     if [[ "$shown" != "$reply" ]]; then echo "  a value without control characters"; continue; fi
     if [[ "$key" == AB_UPDATE_EVERY && ! "$reply" =~ ^(0|[1-9][0-9]*)$ ]]; then echo "  a number of seconds"; continue; fi
+    if [[ "$key" == AB_LLM_LOCAL_PORT ]] && { [[ ! "$reply" =~ ^[1-9][0-9]{3,4}$ ]] || (( reply < 1024 || reply > 65535 )); }; then
+      echo "  a port from 1024 to 65535"; continue
+    fi
     setup_record "$key" "set $reply"; return 0
   done
 }

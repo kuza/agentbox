@@ -5,6 +5,7 @@
 #   env/               per-project environment and settings, <repo>.env/.toml
 #   skills/            personal and vendored skills
 #   AGENTS.md          personal instructions for both agents
+#   pi-models.json     your models.json for pi, in place of agentbox's
 #   mcp.local/         your MCP modules
 #   skills.local.d/    your skill sources
 #   egress.local.d/    your egress groups
@@ -33,6 +34,9 @@ USER_MCP_DIR="$AB_HOME_DIR/mcp.local"
 USER_SKILLS_SOURCES_DIR="$AB_HOME_DIR/skills.local.d"
 USER_EGRESS_DIR="$AB_HOME_DIR/egress.local.d"
 USER_PI_EXTENSIONS="$AB_HOME_DIR/pi-extensions"
+# Your models.json for pi (lib/session.sh): when it is there, pi gets a copy
+# of it in place of agentbox's.
+USER_PI_MODELS="$AB_HOME_DIR/pi-models.json"
 # The records of the extensions that sync-pi-extension.sh installed, and
 # your extension sources. The records are outside the extensions directory,
 # which sessions mount.

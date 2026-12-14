@@ -169,9 +169,17 @@ sidecar_current() {  # <hash> <state>
 
 # Sidecars with the module that owns them, "<name> <module>" per line; the
 # module is empty for ab-egress, ab-llm-* and sidecars made before the mark.
+# The labels come from inspect. In podman 6, ps has a method Labels that
+# returns a string, so index on .Labels fails; podman 4 has no .Label.
+# A sidecar removed between the two calls is left out: podman prints the
+# others, then "no such container" and status 125. Other errors stay on
+# stderr.
 sidecars_list() {
-  podman ps -a --format '{{.Names}} {{index .Labels "agentbox.module"}}' \
-    | awk '$1 == "ab-egress" || $1 ~ /^ab-mcp-/ || $1 ~ /^ab-llm-/ { print $1, $2 }'
+  local names=()
+  mapfile -t names < <(podman ps -a --format '{{.Names}}' \
+    | awk '$1 == "ab-egress" || $1 ~ /^ab-mcp-/ || $1 ~ /^ab-llm-/ { print $1 }')
+  (( ${#names[@]} )) || return 0
+  podman container inspect --format '{{.Name}} {{index .Config.Labels "agentbox.module"}}' "${names[@]}" || true
 }
 
 # Removes a sidecar now, with its copies in the cache: some hold passwords
@@ -484,4 +492,71 @@ openai_start() {
     --secret llm_openai_caller,type=env,target=OPENAI_CALLER_TOKEN \
     -v "$(sidecar_copy ab-llm-openai "$SCRIPT_DIR/pi/llm-openai.conf.template"):/etc/nginx/templates/default.conf.template:ro,Z" \
     "$IMG_NGINX"
+}
+
+# A model server on the host (optional): enabled when AB_LLM_LOCAL_PORT is
+# set, for example Strata, llama.cpp or LM Studio on 127.0.0.1:8080. The
+# server stays on the loopback address of the host; two sidecars bring it to
+# the session, as for the tabularis module:
+#   ab-llm-local-relay  socat on the host network: a unix socket in the
+#                       volume ab-llm-local-sock, forwarded to
+#                       127.0.0.1:AB_LLM_LOCAL_PORT. A container holds the
+#                       socket because SELinux stops containers from
+#                       connecting to one that a host process holds
+#   ab-llm-local        nginx on ab-internal only: listens on the same port
+#                       and forwards to the socket only the API under /v1/,
+#                       with GET and POST (pi/llm-local.conf.template). The
+#                       session reaches the server as http://ab-llm-local:<port>
+# No sidecar holds a secret. The server gets no token from agentbox: if it
+# wants a key, put the key into your pi-models.json (lib/paths.sh).
+
+# Checks AB_LLM_LOCAL_PORT. Run after the config passes, before anything
+# starts. A port from 1024: a model server that runs as your user cannot
+# listen on a lower port.
+llm_local_check() {
+  local port="${AB_LLM_LOCAL_PORT:-}"
+  [[ -n "$port" ]] || return 0
+  if [[ ! "$port" =~ ^[1-9][0-9]{3,4}$ ]] || (( port < 1024 || port > 65535 )); then
+    echo "error: AB_LLM_LOCAL_PORT must be a port from 1024 to 65535, got '$port'" >&2
+    exit 2
+  fi
+}
+
+# Starts the two sidecars. Run once the image exists. When the setting is
+# gone, sidecars_cleanup removes them (they are not in SIDECARS_WANTED).
+llm_local_start() {
+  local port="${AB_LLM_LOCAL_PORT:-}" image_id conf
+  [[ -n "$port" ]] || return 0
+  # The server may start later: the sidecars start all the same, and the
+  # requests of the agent fail until it listens.
+  if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    ab_warn "no program listens on 127.0.0.1:$port (AB_LLM_LOCAL_PORT);" \
+         "start the model server (README, Setup: local model server)"
+  fi
+  agentbox_image_id; image_id="$AGENTBOX_IMAGE_ID"
+  # Root inside the user namespace (your user on the host) to own the
+  # socket; no capability, read-only. The image ID label makes start_sidecar
+  # recreate it on a rebuilt image. socat connects to the server only when
+  # the agent opens a connection.
+  if ! start_sidecar ab-llm-local-relay \
+    --network host \
+    --label "agentbox.image=$image_id" \
+    --user=0 --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+    -v ab-llm-local-sock:/run/llm-local \
+    --entrypoint=socat "$IMAGE" \
+    "UNIX-LISTEN:/run/llm-local/llm.sock,fork,mode=666,unlink-early" "TCP:127.0.0.1:$port"; then
+    # socat came into the image with AB_FORWARD; an older image lacks it.
+    echo "error: could not start the sidecars of AB_LLM_LOCAL_PORT; if podman says socat is not found, rebuild the image: AB_UPGRADE=1 ./run.sh" >&2
+    exit 1
+  fi
+  conf="$(sidecar_copy ab-llm-local "$SCRIPT_DIR/pi/llm-local.conf.template")" || exit 1
+  if ! start_sidecar ab-llm-local \
+    --network ab-internal \
+    -e "AB_LLM_LOCAL_PORT=$port" \
+    -v ab-llm-local-sock:/run/llm-local \
+    -v "$conf:/etc/nginx/templates/default.conf.template:ro,Z" \
+    "$IMG_NGINX"; then
+    echo "error: could not start the sidecar ab-llm-local of AB_LLM_LOCAL_PORT" >&2
+    exit 1
+  fi
 }

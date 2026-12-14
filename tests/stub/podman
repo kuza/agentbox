@@ -275,6 +275,19 @@ case "$1 ${2:-}" in
       *RepoDigests*) awk -v i="${*: -1}" '$1 == i { print "x@" $2 }' "$S/digests" ;;
       *) image_id "${*: -1}" ;;
     esac ;;
+  "container inspect")
+    # container inspect --format '{{.Name}} {{index .Config.Labels "<key>"}}' <name>...
+    # As podman: a name that is gone is left out, with an error and 125.
+    [[ "$3" == --format && "$4" == '{{.Name}} '* ]] || { echo "stub: container inspect: $*" >&2; exit 125; }
+    f="${4#'{{.Name}} '}"; shift 4; rc=0
+    for n in "$@"; do
+      if grep -q "^$n " "$S/running"; then
+        echo "$n $(STUB_SELF=1 "$0" inspect -f "$f" "$n")"
+      else
+        echo "Error: no such container \"$n\"" >&2; rc=125
+      fi
+    done
+    exit "$rc" ;;
   "inspect -f"|"inspect --format")
     name="${*: -1}"
     # Several fields joined by |: each as asked alone.
@@ -308,12 +321,12 @@ case "$1 ${2:-}" in
     while (( $# )); do [[ "$1" == --filter ]] && filter="${2#label=}"; shift; done
     if [[ -n "$filter" ]]; then
       awk -v f="$filter" '$2 == f { print $1 }' "$S/labels" | sort -u
-    elif [[ "$all" == *agentbox.module* ]]; then
-      # --format '{{.Names}} {{index .Labels "agentbox.module"}}'
-      while read -r n _; do
-        m="$(awk -v n="$n" '$1 == n && $2 ~ /^agentbox.module=/ { sub(/^agentbox.module=/, "", $2); m = $2 } END { print m }' "$S/labels")"
-        echo "$n $m"
-      done < "$S/running"
+    elif [[ "$all" == *'index .Labels'* ]]; then
+      # As podman 6: .Labels is a string there, and index fails.
+      echo 'Error: template: ps:1:24: executing "ps" at <index .Labels "agentbox.module">: error calling index: cannot index slice/array with type string' >&2
+      exit 125
+    elif [[ "$all" == *' --format {{.Names}}' ]]; then
+      awk '{ print $1 }' "$S/running"
     else
       cat "$S/running"
     fi ;;
