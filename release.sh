@@ -10,15 +10,21 @@
 #
 # Checks first, and stops at the first problem:
 #   - the version is vX.Y.Z, new, and has a "## vX.Y.Z" section in CHANGELOG.md;
-#   - the archive gets the Go binary of the launcher (for now: never, thus
-#     release.sh refuses each version of a tree with the Go launcher);
+#   - the pin of the Go container is good, podman is there, and no local
+#     git setting changes the archive (release/build-archive.sh --check);
+#   - go is there: tests/run.sh builds the binary with the Go of the host;
 #   - you are on main, the tree is clean, and main is what origin has;
 #   - the signing key's public half is in release/allowed_signers;
 #   - tests/run.sh passes.
-# Then: a signed tag, the archive (git archive, so only what git tracks, with
-# the version in VERSION), its SSH signature, a check of that signature
-# against allowed_signers as `agentbox update` will do it, and, after you
-# confirm, the tag pushed and the GitHub release created with gh.
+# Then, in this order:
+#   - a signed tag;
+#   - the archive (release/build-archive.sh): the tree of git archive with
+#     the version in VERSION, and the Go binary from the pinned Go container;
+#   - a check that the archive has the binary;
+#   - the SSH signature of the archive;
+#   - a check of the signature against allowed_signers, as `agentbox update`
+#     does it;
+#   - after you confirm, the push of the tag and the GitHub release (gh).
 #
 # Environment:
 #   AB_RELEASE_KEY  the SSH key that signs, its private or its .pub file
@@ -54,14 +60,11 @@ fi
 
 v="${1:-}"
 [[ "$v" =~ $VERSION_RE ]] || die "usage: $0 vX.Y.Z"
-# The launcher of this tree starts bin/agentbox-linux-amd64, and git
-# archive gives no such file. Until release.sh builds the binary into the
-# archive, a release would not start, and its rollback would not start
-# either.
-if ! git cat-file -e "HEAD:bin/agentbox-linux-amd64" 2>/dev/null; then
-  die "the archive of this tree would have no Go binary (bin/agentbox-linux-amd64)," \
-      "and its launcher would not start; release.sh does not build the binary yet"
-fi
+# Before the tests and the tag: the archive needs the pinned Go container.
+release/build-archive.sh --check || exit 1
+command -v go > /dev/null \
+  || die "no go command: tests/run.sh builds the Go binary with the Go of the host" \
+         "(Go $(sed -n 's/^toolchain go//p' go.mod), README, Releases, Publishing)"
 key="${AB_RELEASE_KEY:-$(git config user.signingkey || true)}"
 key="${key:-$HOME/.ssh/agentbox-release}"
 key="${key/#\~/$HOME}"
@@ -100,7 +103,16 @@ git -c gpg.format=ssh -c user.signingkey="$signer" tag -s "$v" -m "agentbox $v"
 # it again.
 pushed=""
 trap '[[ -n "$pushed" ]] || { git tag -d "$v" >/dev/null 2>&1 && echo "release: tag $v deleted again" >&2; }' EXIT
-git archive --prefix="agentbox-$v/" -o "$tarball" "$v"
+# The tag is at HEAD: build-archive.sh makes the archive of HEAD.
+sum="$(release/build-archive.sh "$v" "$tarball")"
+echo "release: $tarball, sha256 $sum (CI, archive.yml, compares it with its own build)"
+# The launcher of the archive starts this binary. Without it, the release
+# and a rollback to it do not start.
+# grep reads a variable, not a pipe: with pipefail, grep -q that stops
+# early would fail the pipe.
+list="$(tar -tvzf "$tarball")"
+grep -qE -- "^-rwxr-xr-x .* agentbox-$v/bin/agentbox-linux-amd64\$" <<<"$list" \
+  || die "the archive has no executable bin/agentbox-linux-amd64"
 rm -f -- "$tarball.sig"
 ssh-keygen -q -Y sign -f "$signer" -n "$RELEASE_NAMESPACE" "$tarball"
 git show "$v:release/allowed_signers" > "$dist/allowed_signers"

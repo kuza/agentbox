@@ -40,6 +40,10 @@
 #   STUB_ERRORS     the file for the calls that the stand-in refuses
 #                   (default: $STUB_DIR/stub_errors); see "Strict" below
 # Volumes have a Mountpoint: volume-data/<name> under $STUB_DIR.
+# Some run --rm calls have an --entrypoint in a -v bind mount of a host
+# directory (release/build-archive.sh). The stand-in runs that program of
+# the host side, with the host paths of the mounts. A change of a :ro
+# mount by the program is a refused call.
 set -u
 S="${STUB_DIR:?}"
 touch "$S/secrets" "$S/running" "$S/labels" "$S/image_labels" "$S/image_pulled" "$S/digests" "$S/image_ids" "$S/container_images" "$S/ids" \
@@ -151,6 +155,23 @@ mount_src() {
     IFS=: read -r src dst _ <<< "$spec"
     [[ "$dst" == "$want" ]] && { printf '%s\n' "$src"; return; }
   done
+}
+
+# mount_path <container path> <run arguments...>: the host path of a path
+# in a -v mount. Status 1 when no mount has it.
+mount_path() {
+  local want="$1" prev="" a spec src dst
+  shift
+  for a in "$@"; do
+    spec=""
+    if [[ "$prev" == -v ]]; then spec="$a"; elif [[ "$a" == -v=* ]]; then spec="${a#-v=}"; fi
+    prev="$a"
+    [[ -n "$spec" ]] || continue
+    IFS=: read -r src dst _ <<< "$spec"
+    if [[ "$want" == "$dst" ]]; then printf '%s\n' "$src"; return 0; fi
+    if [[ "$want" == "$dst"/* ]]; then printf '%s\n' "$src${want#"$dst"}"; return 0; fi
+  done
+  return 1
 }
 
 image_id() {  # <image>
@@ -365,6 +386,38 @@ case "$1 ${2:-}" in
     seq=$(( $(cat "$S/idseq" 2>/dev/null || echo 0) + 1 )); echo "$seq" > "$S/idseq"
     echo "$name $name-$seq" >> "$S/ids" ;;
   "run --rm")
+    # An entrypoint in a -v mount (release/build-archive.sh of the /src
+    # mount): the program of the host side runs here. Each argument in a
+    # mount gets its host path. Thus a program of the tests runs with the
+    # tools of the host, in place of the tools of the image.
+    ep="${FLAGV[--entrypoint]:-}"
+    # Only for a bind mount of a host directory, not for a volume.
+    if [[ "$ep" == /* ]] && host_ep="$(mount_path "$ep" "${@:1:IMAGE_AT}")" \
+       && [[ "$host_ep" == /* && -f "$host_ep" && -x "$host_ep" ]]; then
+      args=()
+      for a in "${@:IMAGE_AT+1}"; do
+        if m="$(mount_path "$a" "${@:1:IMAGE_AT}")"; then args+=("$m"); else args+=("$a"); fi
+      done
+      # In podman, the program cannot change a :ro mount. The stand-in
+      # compares each :ro mount before and after the program. A change is
+      # a refused call.
+      prev=""; ro=()
+      for a in "${@:1:IMAGE_AT}"; do
+        spec=""
+        if [[ "$prev" == -v ]]; then spec="$a"; elif [[ "$a" == -v=* ]]; then spec="${a#-v=}"; fi
+        prev="$a"
+        IFS=: read -r src _ opts <<< "$spec"
+        if [[ "$src" == /* && ",$opts," == *,ro,* ]]; then ro+=("$src"); fi
+      done
+      ro_state() { local d; for d in ${ro[@]+"${ro[@]}"}; do find "$d" -printf '%p %y %m %s %T@\n'; done | LC_ALL=C sort; }
+      before="$(ro_state)"
+      "$host_ep" "${args[@]}"
+      rc=$?
+      if [[ "$(ro_state)" != "$before" ]]; then
+        REASON="the program changed a :ro mount (${ro[*]})"; refuse "$@"
+      fi
+      exit "$rc"
+    fi
     if [[ -n "${STUB_HOOK:-}" ]]; then
       out="$(mount_src /out "${@:1:IMAGE_AT}")"
       [[ -z "$out" ]] || OUT="$out" exec "$STUB_HOOK" "${@:IMAGE_AT+1}"

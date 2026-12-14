@@ -7423,24 +7423,6 @@ test_command_release_never_builds() {
   return 0
 }
 
-# release.sh refuses a release while the archive gets no Go binary.
-test_command_release_sh_needs_the_binary() {
-  setup "${FUNCNAME[0]}"
-  local r="$T/rel"
-  mkdir -p "$r"
-  (cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$r")
-  # Not a binary of a clone from an older build.sh.
-  rm -rf -- "$r/bin"
-  git -C "$r" init -q
-  git -C "$r" add -A
-  git -C "$r" -c user.name=t -c user.email=t@t commit -q -m all
-  ab_cmd env AB_RELEASE_KEY="$T/no-key" bash "$r/release.sh" v9.9.9
-  assert_rc 1
-  assert_out "^error: the archive of this tree would have no Go binary \\(bin/agentbox-linux-amd64\\)"
-  [[ -z "$(git -C "$r" tag -l)" ]] || fail "a tag was made"
-  return 0
-}
-
 # --- releases: install, update with real SSH signatures, rollback --------
 
 # KEY signs releases; $T/rel holds them; $T/api is a fake GitHub API.
@@ -7480,6 +7462,245 @@ ab_cmd() {
   RC=$?
 }
 current_version() { basename "$(readlink "$T/home/.local/share/agentbox/current")"; }
+
+# archive_repo <version> [notag]: R, a git repository with one commit on
+# main. The commit has the files of this clone that git tracks or could
+# track, with KEY in release/allowed_signers. The commit has the tag
+# <version>, except with notag.
+archive_repo() {
+  R="$T/repo-$1"
+  mkdir -p "$R"
+  (cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$R")
+  # Not a binary of a clone from an older build.sh.
+  rm -rf -- "$R/bin"
+  printf 'test namespaces="agentbox-release" %s\n' "$(cut -d' ' -f1,2 "$KEY.pub")" > "$R/release/allowed_signers"
+  printf '## %s\n\n- changes of %s\n\n' "$1" "$1" > "$R/CHANGELOG.md"
+  git -C "$R" init -q -b main
+  git -C "$R" add -A
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -m all
+  [[ "${2:-}" == notag ]] || git -C "$R" tag "$1"
+}
+# build_archive <args...>: release/build-archive.sh of R, with the podman
+# stand-in. The stand-in builds the binary with the Go of the host.
+build_archive() {
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" bash "$R/release/build-archive.sh" "$@" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+}
+
+# Two builds of one commit give the same bytes, also with another umask,
+# time zone and temporary directory. The archive has the files that older
+# versions read, the binary, and a fixed form.
+test_release_archive_same_bytes() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.1.0
+  local a="$T/a/agentbox-v1.1.0.tar.gz" b="$T/b/agentbox-v1.1.0.tar.gz" list mtime pin
+  build_archive v1.1.0 "$a"
+  assert_rc 0
+  assert_eq "$(tail -n1 "$T/out")" "$(sha256sum < "$a" | cut -d' ' -f1)" "the printed checksum"
+  pin="$(sed -n 's/^GO_IMAGE=//p' "$R/release/build-archive.sh")"
+  # The one podman call, flag by flag: no network, the tree read-only, no
+  # proxy for Go, the user and the cache fixed, the pinned image.
+  local stage call
+  stage="$(sed -n 's#^podman run .* -v \([^ ]*\)/tree:/src:ro,Z .*#\1#p' "$STUB_DIR/calls")"
+  call="podman run --rm --network=none --userns=host --user 0:0 -e GOPROXY=off -e GOCACHE=/tmp/go-build"
+  call+=" -v $stage/tree:/src:ro,Z -v $stage/out:/out:Z --entrypoint /src/agentbox-v1.1.0/release/build-archive.sh"
+  call+=" $pin --in-container /src/agentbox-v1.1.0 /out $(git -C "$R" log -1 --format=%ct)"
+  [[ -n "$stage" ]] || fail "no read-only /src mount in the podman call"
+  assert_eq "$(cat "$STUB_DIR/calls")" "$call" "the podman call"
+  mkdir -p "$T/tmp2"
+  : > "$STUB_DIR/calls"
+  # The second build: another umask, time zone, temporary directory and
+  # locale, and a git config that converts line ends.
+  git -C "$R" config core.autocrlf true
+  git -C "$R" config core.eol crlf
+  # And a global attributes file that removes a file and converts line ends.
+  mkdir -p "$T/home/.config/git"
+  printf '%s\n' 'README.md export-ignore' '* text eol=crlf' > "$T/home/.config/git/attributes"
+  env HOME="$T/home" PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" TZ=Pacific/Kiritimati TMPDIR="$T/tmp2" LC_ALL=C.UTF-8 \
+    bash -c 'umask 077; exec bash "$@"' _ "$R/release/build-archive.sh" v1.1.0 "$b" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  cmp -s "$a" "$b" || fail "two builds differ"
+  # The form of the entries.
+  mtime="$(TZ=UTC date -d "@$(git -C "$R" log -1 --format=%ct)" '+%Y-%m-%d %H:%M')"
+  list="$(TZ=UTC tar -tvzf "$a")"
+  # Into a variable first: with pipefail, a pipe into head can hide a fail.
+  local bad names
+  bad="$(grep -vE "^[-d]rw[-x]r-[-x]r-[-x] 0/0 +[0-9]+ $mtime agentbox-v1\\.1\\.0/" <<<"$list" || true)"
+  [[ -z "$bad" ]] || fail "entries with another form: $(head -n3 <<<"$bad")"
+  # Name order in each directory: the order of the full names when "/"
+  # comes before each other character.
+  names="$(tar -tzf "$a" | sed 's#/$##')"
+  assert_eq "$names" "$(tr '/' '\001' <<<"$names" | LC_ALL=C sort | tr '\001' '/')" "the order of the entries"
+  assert_eq "$(sed -n 's/.* \(agentbox-v1\.1\.0\/bin\/.*\)/\1/p' <<<"$list" | paste -sd' ')" \
+    "agentbox-v1.1.0/bin/ agentbox-v1.1.0/bin/agentbox-linux-amd64" "bin/"
+  grep -qE '^-rwxr-xr-x .* agentbox-v1\.1\.0/bin/agentbox-linux-amd64$' <<<"$list" || fail "the binary is not executable"
+  grep -qE '^-rwxr-xr-x .* agentbox-v1\.1\.0/agentbox$' <<<"$list" || fail "the launcher is not executable"
+  grep -qE '^-rw-r--r-- .* agentbox-v1\.1\.0/VERSION$' <<<"$list" || fail "VERSION"
+  # The tree of git archive: each file that git tracks, and no other.
+  assert_eq "$(sed -n 's/^-.* agentbox-v1\.1\.0\///p' <<<"$list" | grep -vx 'bin/agentbox-linux-amd64' | LC_ALL=C sort)" \
+    "$(git -C "$R" ls-files | LC_ALL=C sort)" "the files"
+  assert_eq "$(tar -xzOf "$a" agentbox-v1.1.0/VERSION)" v1.1.0 "VERSION (export-subst)"
+  # The binary of the archive is the build of its tree.
+  "$ROOT/build.sh" "$T/ref" > /dev/null 2>&1
+  tar -xzOf "$a" agentbox-v1.1.0/bin/agentbox-linux-amd64 | cmp -s - "$T/ref" || fail "the binary is not the build of the tree"
+  # gzip: no file name (FLG 0) and no time (MTIME 0).
+  assert_eq "$(head -c8 "$a" | od -An -tx1 | tr -d ' \n')" 1f8b080000000000 "the gzip header"
+}
+
+# An older agentbox updates to the new archive, starts its binary, and
+# rolls back. The update code of the older version is lib/release.sh,
+# which the Go core does not change.
+test_release_archive_update_and_rollback() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  assert_rc 0
+  archive_repo v1.1.0
+  build_archive v1.1.0 "$T/rel/agentbox-v1.1.0.tar.gz"
+  assert_rc 0
+  ssh-keygen -q -Y sign -f "$KEY" -n agentbox-release "$T/rel/agentbox-v1.1.0.tar.gz"
+  mkdir -p "$T/api/repos/kuza/agentbox/releases"
+  printf '{"tag_name": "%s", "assets": [{"browser_download_url": "file://%s"}, {"browser_download_url": "file://%s"}]}\n' \
+    v1.1.0 "$T/rel/agentbox-v1.1.0.tar.gz" "$T/rel/agentbox-v1.1.0.tar.gz.sig" > "$T/api/repos/kuza/agentbox/releases/latest"
+  ab_cmd agentbox update --yes
+  assert_rc 0
+  assert_out "v1.0.0 -> v1.1.0 \(signature verified\)"
+  ab_cmd agentbox version
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" v1.1.0 "version after the update"
+  [[ -x "$T/home/.local/share/agentbox/versions/v1.1.0/bin/agentbox-linux-amd64" ]] || fail "no binary in the installed version"
+  ab_cmd agentbox rollback
+  assert_rc 0
+  ab_cmd agentbox version
+  assert_eq "$(cat "$T/out")" v1.0.0 "version after the rollback"
+}
+
+# release.sh makes the archive with build-archive.sh, checks the binary in
+# it, signs it, and publishes it. The archive is the one that another
+# build of the tag gives (CI, archive.yml).
+# release_sh_repo: R for release.sh, with no tag, pushed to a bare origin,
+# and with tests that pass at once. A gh stand-in writes its calls into
+# $T/gh.calls.
+release_sh_repo() {
+  archive_repo v1.1.0 notag
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$R/tests/run.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am "no tests"
+  git init -q --bare "$T/origin.git"
+  git -C "$R" remote add origin "$T/origin.git"
+  git -C "$R" push -q origin main
+  printf '%s\n' '#!/bin/sh' "echo \"gh \$*\" >> '$T/gh.calls'" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+}
+# release_sh <version>: release.sh of R, with KEY and no question.
+release_sh() {
+  ab_cmd env PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 \
+    GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t bash "$R/release.sh" "$1"
+}
+
+test_release_sh_publishes_the_archive() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  release_sh v1.1.0
+  assert_rc 0
+  assert_out "^release: v1\\.1\\.0 published$"
+  local tarball="$R/dist/agentbox-v1.1.0.tar.gz"
+  assert_out "^release: $tarball, sha256 $(sha256sum < "$tarball" | cut -d' ' -f1) "
+  assert_eq "$(cat "$T/gh.calls")" \
+    "gh release create v1.1.0 $tarball $tarball.sig --title agentbox v1.1.0 --notes-file $R/dist/notes-v1.1.0.md" "gh"
+  ssh-keygen -Y verify -f "$R/release/allowed_signers" -I test -n agentbox-release -s "$tarball.sig" < "$tarball" > /dev/null 2>&1 \
+    || fail "the signature does not verify"
+  git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null || fail "the tag is not pushed"
+  grep -qE '^-rwxr-xr-x .* agentbox-v1\.1\.0/bin/agentbox-linux-amd64$' <<<"$(tar -tvzf "$tarball")" || fail "no binary"
+  # Another build of the tag gives the same bytes.
+  build_archive v1.1.0 "$T/again.tar.gz"
+  assert_rc 0
+  cmp -s "$tarball" "$T/again.tar.gz" || fail "another build of the tag differs"
+}
+
+# A failed build after the tag: release.sh deletes the tag again, and
+# leaves no archive. Thus a second run can make the tag.
+test_release_sh_failed_build_deletes_the_tag() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  printf '%s\n' '#!/bin/sh' 'echo "build fails" >&2' 'exit 1' > "$R/build.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am "a build that fails"
+  git -C "$R" push -q origin main
+  release_sh v1.1.0
+  assert_rc 1
+  assert_out "build fails"
+  assert_out "^error: the build in .* failed$"
+  assert_out "^release: tag v1\\.1\\.0 deleted again$"
+  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag"
+  assert_eq "$(ls -A "$R/dist" 2>/dev/null | grep -v '^notes-' || true)" "" "files in dist/"
+  [[ -e "$T/gh.calls" ]] && fail "gh ran"
+  git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null && fail "the tag is pushed"
+  return 0
+}
+
+# release.sh runs tests/run.sh, which needs Go: with no go command, it
+# stops before the tests and the tag.
+test_release_sh_needs_go() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  local d p="$T/bin"
+  local -a dirs
+  IFS=: read -ra dirs <<< "$PATH"
+  for d in "${dirs[@]}"; do
+    [[ -x "$d/go" ]] || p+=":$d"
+  done
+  if [[ -n "$(PATH="$p" command -v go)" || -z "$(PATH="$p" command -v git)" ]]; then
+    skip "go is in a directory of PATH with git: no test with no go"; return 0
+  fi
+  ab_cmd env PATH="$p" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 bash "$R/release.sh" v1.1.0
+  assert_rc 1
+  assert_out "^error: no go command: tests/run\\.sh builds the Go binary with the Go of the host"
+  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag"
+  [[ -e "$T/gh.calls" ]] && fail "gh ran"
+  return 0
+}
+
+# Local attributes of git (.git/info/attributes) can change the archive:
+# the build stops.
+test_release_archive_refuses_local_attributes() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.1.0
+  echo 'README.md export-ignore' > "$R/.git/info/attributes"
+  build_archive v1.1.0 "$T/a.tar.gz"
+  assert_rc 1
+  assert_out "^error: $R/\\.git/info/attributes exists: it changes the archive"
+  [[ -e "$T/a.tar.gz" ]] && fail "an archive"
+  grep -q '^podman' "$STUB_DIR/calls" && fail "podman ran"
+  return 0
+}
+
+# A pin that is not a digest, or not the Go of the toolchain line, stops
+# the build and release.sh, before release.sh makes a tag.
+test_release_archive_refuses_bad_pin() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.1.0
+  build_archive --check
+  assert_rc 0
+  sed -i 's/^GO_IMAGE=.*/GO_IMAGE=docker.io\/library\/golang:1.26.12@sha256:REPLACE-ME/' "$R/release/build-archive.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am placeholder
+  build_archive v1.1.0 "$T/a.tar.gz"
+  assert_rc 1
+  assert_out "^error: GO_IMAGE in release/build-archive.sh is not a pin of the form"
+  [[ -e "$T/a.tar.gz" ]] && fail "an archive with a bad pin"
+  grep -q '^podman' "$STUB_DIR/calls" && fail "podman ran with a bad pin"
+  ab_cmd env PATH="$T/bin:$PATH" AB_RELEASE_KEY="$T/no-key" bash "$R/release.sh" v9.9.9
+  assert_rc 1
+  assert_out "^error: GO_IMAGE in release/build-archive.sh is not a pin"
+  [[ -z "$(git -C "$R" tag -l v9.9.9)" ]] || fail "a tag was made"
+  # Another Go than the toolchain line of go.mod.
+  git -C "$R" checkout -q HEAD~1 -- release/build-archive.sh
+  sed -i 's/^toolchain go.*/toolchain go1.26.99/' "$R/go.mod"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am toolchain
+  build_archive --check
+  assert_rc 1
+  assert_out "^error: GO_IMAGE in release/build-archive.sh has Go 1\\.26\\.[0-9]+, but the toolchain line of go.mod has go1\\.26\\.99$"
+}
 
 test_release_install() {
   rel_setup "${FUNCNAME[0]}"

@@ -1639,7 +1639,7 @@ AMQP_URI=amqp://dev:dev@rabbitmq:5672/%2f
 
 ### Releases
 
-Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release on GitHub contains `agentbox-vX.Y.Z.tar.gz` and `agentbox-vX.Y.Z.tar.gz.sig`. `git archive` makes the archive, so it contains exactly what git tracks, with the version written into `VERSION`. The `.sig` file is an SSH signature (`ssh-keygen -Y sign`, namespace `agentbox-release`).
+Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release on GitHub contains `agentbox-vX.Y.Z.tar.gz` and `agentbox-vX.Y.Z.tar.gz.sig`. `release/build-archive.sh` makes the archive. It contains exactly what git tracks (`git archive`), with the version written into `VERSION`, and the Go binary `bin/agentbox-linux-amd64`. The `.sig` file is an SSH signature (`ssh-keygen -Y sign`, namespace `agentbox-release`).
 
 | Command | What it does |
 |---|---|
@@ -1676,7 +1676,28 @@ The build needs Go, at least the version of the `go` line in `go.mod`. It uses o
 ./release.sh vX.Y.Z
 ```
 
-It checks the version, the clean and pushed `main`, the CHANGELOG section and the tests. For now, it refuses each version: `git archive` gives no Go binary, and a release with no binary does not start. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
+It checks the version, the pin of the Go image, podman, Go, the clean and pushed `main`, the CHANGELOG section and the tests. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
+
+**The archive.** `release/build-archive.sh <version> <file>` makes the archive of the commit `HEAD`. `release.sh` and CI use it. It needs git, tar and podman on the host, and no Go. `release.sh` needs Go too, because it runs the tests, and the tests build the binary with the Go of the host. The script does these steps:
+
+1. It puts the tree of `git archive HEAD` into the directory `agentbox-<version>/`. It disables the settings of your host that can change the tree: the line-end conversion of your git config, the global and the system attributes files, and replace refs. If `.git/info/attributes` exists, it stops, because no setting disables that file.
+2. In one run of the pinned Go container `GO_IMAGE`, with no network, it builds the binary with `build.sh` of that tree.
+3. In the same run, the GNU tar and gzip of the image pack the tree and the binary in a fixed form:
+   - The entries are in name order.
+   - Each entry has the owner `0:0` and the mode 644 or 755.
+   - Each entry has the commit time as its time.
+   - gzip writes no name and no time.
+
+   Thus the bytes do not depend on the tar and gzip of the host.
+
+Thus two builds of one commit give the same bytes. The CI workflow `archive.yml` builds each commit two times and compares the checksums. For a published release, it also compares its build with the release asset.
+
+`GO_IMAGE` (at the top of `release/build-archive.sh`) is the official `golang` image for linux/amd64, pinned by its digest. Its tag must be the Go of the `toolchain` line of `go.mod`; the script stops if they differ. When you change the `toolchain` line, change `GO_IMAGE` in the same commit. To get the digest of the linux/amd64 image of Go `<version>`, run this on the host:
+
+```bash
+podman manifest inspect docker.io/library/golang:<version> \
+  | jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest'
+```
 
 ### Updates
 
@@ -1945,7 +1966,7 @@ AB_RESTART=1 agentbox .
 | `lib/command.sh` | The bash part of the `agentbox` command: the Go binary runs it with the command |
 | `go.mod`, `cmd/agentbox/`, `internal/` | The Go code of the binary. `agentbox internal <command>` runs the commands that the bash scripts call; `lib/internal.sh` reads their records |
 | `build.sh` | Builds the Go binary from the sources of a clone: `./build.sh <file>`. The launcher of a clone runs it at each start |
-| `install.sh`, `release.sh` | `install.sh` installs an unpacked release; `release.sh` publishes a release (for maintainers). See [Releases](#releases) |
+| `install.sh`, `release.sh`, `release/build-archive.sh` | `install.sh` installs an unpacked release; `release.sh` publishes a release (for maintainers); `release/build-archive.sh` makes the release archive with the Go binary. See [Releases](#releases) |
 | `VERSION`, `CHANGELOG.md`, `release/allowed_signers` | The release version (`git archive` writes it), the changes per release, the keys that updates must be signed with |
 | `run.sh` | The entry point: the steps in order (config, image, updates, sidecars, session). The steps themselves are in `lib/` |
 | `lib/*.sh` | The steps of `run.sh`: settings, agent, sidecars, MCP modules, modules from git (`lib/mcp-git.sh`), local services, skills, session |
@@ -2113,7 +2134,7 @@ Run it after you change networks, squid, sidecars or the session's mounts. Also 
 
 #### CI
 
-GitHub Actions runs both on every push to `main` and on every pull request:
+GitHub Actions runs these workflows on every push to `main` and on every pull request (`archive.yml` also for each published release):
 
 - `.github/workflows/checks.yml`: four jobs that run at the same time. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
   - `tests` runs `tests/run.sh`.
@@ -2121,6 +2142,7 @@ GitHub Actions runs both on every push to `main` and on every pull request:
   - `shellcheck` checks the shell scripts.
   - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It checks that `vendor/` matches `go.mod`, and runs `govulncheck`.
   - The jobs that need Go use the Go of the `toolchain` line of `go.mod`, with `GOTOOLCHAIN=local`.
+- `.github/workflows/archive.yml`: builds the release archive two times on the runner's rootless podman and compares the checksums. For a published release, it also compares the archive with the release asset ([Releases](#releases), The archive).
 - `.github/workflows/box.yml`: a real box on the runner's rootless podman. It builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner).
 
 The workflows have read-only access to the repo and no secrets. The actions are pinned to a commit, not a tag.

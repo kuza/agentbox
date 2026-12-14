@@ -1,0 +1,79 @@
+# The release archive is reproducible. release/build-archive.sh builds the
+# archive of the commit two times on the rootless podman of the runner, and
+# the two checksums must be the same. The second build uses another umask,
+# time zone and temporary directory. For a published release, the job also
+# compares the archive with the release asset. release.sh built that asset
+# on the host of the maintainer: it is an independent build.
+name: Archive
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproducible:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Only for a release: the tag of the release.
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # All history and tags: VERSION gets the tag of the commit
+          # (export-subst, git describe).
+          fetch-depth: 0
+
+      - name: Podman
+        run: podman version
+
+      - name: Two builds of the archive
+        run: |
+          set -eu
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+            v="$TAG"
+          else
+            v=ci
+          fi
+          echo "v=$v" >> "$GITHUB_ENV"
+          release/build-archive.sh "$v" "$RUNNER_TEMP/a/agentbox-$v.tar.gz"
+          mkdir -p "$RUNNER_TEMP/tmp2"
+          (umask 077; TZ=Pacific/Kiritimati TMPDIR="$RUNNER_TEMP/tmp2" \
+            release/build-archive.sh "$v" "$RUNNER_TEMP/b/agentbox-$v.tar.gz")
+          sha256sum "$RUNNER_TEMP/a/agentbox-$v.tar.gz" "$RUNNER_TEMP/b/agentbox-$v.tar.gz"
+          if ! cmp "$RUNNER_TEMP/a/agentbox-$v.tar.gz" "$RUNNER_TEMP/b/agentbox-$v.tar.gz"; then
+            echo "two builds of the archive of one commit differ"
+            exit 1
+          fi
+
+      - name: The same bytes as the release asset
+        if: github.event_name == 'release'
+        run: |
+          set -eu
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$v/agentbox-$v.tar.gz"
+          # The release can be public before gh uploads its assets: a 404
+          # is tried again, for 10 minutes at most.
+          for i in $(seq 1 20); do
+            code="$(curl -sSL --retry 3 -o "$RUNNER_TEMP/release.tar.gz" -w '%{http_code}' "$url" || true)"
+            [[ "$code" != 200 ]] || break
+            echo "try $i: HTTP $code for $url"
+            if [[ "$i" == 20 ]]; then echo "the release asset is not there"; exit 1; fi
+            sleep 30
+          done
+          sha256sum "$RUNNER_TEMP/release.tar.gz" "$RUNNER_TEMP/a/agentbox-$v.tar.gz"
+          if ! cmp "$RUNNER_TEMP/release.tar.gz" "$RUNNER_TEMP/a/agentbox-$v.tar.gz"; then
+            echo "the release asset differs from the archive that CI built for $v"
+            exit 1
+          fi
