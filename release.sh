@@ -10,6 +10,8 @@
 #
 # Checks first, and stops at the first problem:
 #   - the version is vX.Y.Z, new, and has a "## vX.Y.Z" section in CHANGELOG.md;
+#   - the archive gets the Go binary of the launcher (for now: never, thus
+#     release.sh refuses each version of a tree with the Go launcher);
 #   - you are on main, the tree is clean, and main is what origin has;
 #   - the signing key's public half is in release/allowed_signers;
 #   - tests/run.sh passes.
@@ -52,6 +54,14 @@ fi
 
 v="${1:-}"
 [[ "$v" =~ $VERSION_RE ]] || die "usage: $0 vX.Y.Z"
+# The launcher of this tree starts bin/agentbox-linux-amd64, and git
+# archive gives no such file. Until release.sh builds the binary into the
+# archive, a release would not start, and its rollback would not start
+# either.
+if ! git cat-file -e "HEAD:bin/agentbox-linux-amd64" 2>/dev/null; then
+  die "the archive of this tree would have no Go binary (bin/agentbox-linux-amd64)," \
+      "and its launcher would not start; release.sh does not build the binary yet"
+fi
 key="${AB_RELEASE_KEY:-$(git config user.signingkey || true)}"
 key="${key:-$HOME/.ssh/agentbox-release}"
 key="${key/#\~/$HOME}"

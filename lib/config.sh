@@ -89,7 +89,7 @@ RESERVED_NAMES=(
   # bash reads or sets these outside "Shell Variables".
   TEXTDOMAIN TEXTDOMAINDIR 'COPROC_*'
   # The families of the globals of agentbox.
-  'AGENT_*' 'CONFIG_*' 'CONVERT_*' 'EGRESS_*' 'ENVIRONMENT_*' 'FORWARD_*' 'FWD_*' 'GRAPHIFY_*' 'HOST_*'
+  'AGENT_*' 'AGENTBOX_*' 'CONFIG_*' 'CONVERT_*' 'EGRESS_*' 'ENVIRONMENT_*' 'FORWARD_*' 'FWD_*' 'GRAPHIFY_*' 'HOST_*'
   'IMG_*' 'OLD_*' 'PI_*' 'RELEASE_*' 'SECRET_*' 'SERVICE_*' 'SETUP_*' 'SKILLS_*' 'TOML_*' 'TRIVY_*' 'USER_*'
   # The other names of the code of agentbox.
   AGENT AGENTBOX_IMAGE_ID BUILD_ARGS CLAUDE_CODE_DISABLE_ARTIFACT COMPLETION_LINK

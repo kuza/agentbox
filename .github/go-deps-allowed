@@ -1,0 +1,5 @@
+# The modules that go.mod can require directly, one module path on each
+# line. The go job of checks.yml compares the list with go.mod. Keep it
+# short: the code of each module and of its dependencies runs on your host.
+# Add a module only with a reason in the pull request, and vendor its code
+# (go mod vendor).

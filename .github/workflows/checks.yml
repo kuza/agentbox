@@ -1,5 +1,7 @@
-# Fast checks on every change: the tests with the podman stand-in, and
-# shellcheck. No podman, no network beyond the checkout.
+# Fast checks on every change: the tests with the podman stand-in,
+# shellcheck, and the checks of the Go code. No podman. Network only for
+# the checkout, the pinned Go, and the go job (the module proxy and the
+# vulnerability database).
 name: Checks
 
 on:
@@ -21,6 +23,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          # The toolchain line of go.mod: the pinned Go.
+          go-version-file: go.mod
+          cache: false
       - name: Tests (podman stand-in)
         run: ./tests/run.sh
 
@@ -33,6 +40,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          # The toolchain line of go.mod: the pinned Go.
+          go-version-file: go.mod
+          cache: false
       - name: Tests on a host with git-guard installed
         run: |
           mkdir -p ~/.local/bin ~/.config/agentbox
@@ -53,6 +65,77 @@ jobs:
         run: |
           shellcheck --version
           shellcheck -s bash -x -S warning -e SC2034,SC2148,SC1091 \
-            run.sh pi.sh agentbox install.sh release.sh check-updates.sh sync-skills.sh sync-pi-extension.sh git-guard lib/*.sh mcp/*/mcp.sh \
+            run.sh pi.sh install.sh release.sh build.sh check-updates.sh sync-skills.sh sync-pi-extension.sh git-guard lib/*.sh mcp/*/mcp.sh \
             completions/agentbox.bash \
             tests/escape.sh tests/stub/podman tests/stub/systemctl
+          # The launcher is POSIX sh: no bash in it.
+          shellcheck -s sh -S warning agentbox
+
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Each step sets GOTOOLCHAIN=local: go uses only the pinned Go of
+    # setup-go. Not in env of the job: with GOTOOLCHAIN=local, setup-go
+    # reads the go line of go.mod, not the toolchain line.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          # The toolchain line of go.mod: the pinned Go.
+          go-version-file: go.mod
+          cache: false
+      - name: gofmt, go vet, go test, the build
+        run: |
+          export GOTOOLCHAIN=local
+          go version
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt: these files are not formatted:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+          go test ./...
+          ./build.sh "$RUNNER_TEMP/agentbox-linux-amd64"
+      - name: The direct dependencies against the allowlist
+        # Each module that go.mod requires directly must be in
+        # .github/go-deps-allowed. A new dependency needs a change of
+        # that file in the same pull request, and vendor/ holds its code.
+        # No replace directive and no go.work file.
+        run: |
+          export GOTOOLCHAIN=local
+          # A replace directive or a go.work file can point an allowed
+          # module path at other code. Both are refused.
+          if ! go mod edit -json | grep -q '"Replace": null'; then
+            echo "go.mod has a replace directive: agentbox allows none" >&2
+            exit 1
+          fi
+          work="$(find . -path ./.git -prune -o \( -name go.work -o -name go.work.sum \) -print)"
+          if [ -n "$work" ]; then
+            echo "go.work files: agentbox allows none:" >&2
+            echo "$work" >&2
+            exit 1
+          fi
+          go mod verify
+          # vendor/ is what go mod vendor makes from go.mod and go.sum.
+          go mod vendor
+          if [ -n "$(git status --porcelain -- vendor)" ]; then
+            echo "vendor/ differs from go.mod: run go mod vendor and commit vendor/" >&2
+            git status --short -- vendor >&2
+            exit 1
+          fi
+          go list -mod=mod -m -f '{{if not (or .Main .Indirect)}}{{.Path}}{{end}}' all | sed '/^$/d' | sort -u > "$RUNNER_TEMP/direct"
+          sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .github/go-deps-allowed | sort -u > "$RUNNER_TEMP/allowed"
+          extra="$(comm -23 "$RUNNER_TEMP/direct" "$RUNNER_TEMP/allowed")"
+          if [ -n "$extra" ]; then
+            echo "go.mod requires modules that .github/go-deps-allowed does not allow:" >&2
+            echo "$extra" >&2
+            exit 1
+          fi
+          echo "direct dependencies: $(wc -l < "$RUNNER_TEMP/direct")"
+      - name: govulncheck
+        run: |
+          export GOTOOLCHAIN=local
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

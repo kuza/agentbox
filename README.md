@@ -87,7 +87,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
 
 #### 1. Install and configure
 
-Install a release (below). To work on agentbox itself, clone the repository and run `./run.sh` from the clone. That clone must not be the copy that you open in the box; [Releases](#releases) tells why.
+Install a release (below). To work on agentbox itself, clone the repository and run `./run.sh` or `./agentbox` from the clone. In a clone, `./agentbox` first builds its Go binary, and thus needs Go (see [Releases](#releases), The command and the Go binary). That clone must not be the copy that you open in the box; [Releases](#releases) tells why.
 
 ```bash
 # The latest release (https://github.com/kuza/agentbox/releases); or set v=vX.Y.Z
@@ -247,9 +247,9 @@ agentbox --dangerously-skip-permissions          # current directory + claude fl
 agentbox ~/src/myrepo -p "say ok"                # explicit repo + claude args
 ```
 
-agentbox resolves relative paths against **your** current directory. If the first argument is the name of a directory in your current directory, agentbox uses that directory as the repo. If a claude subcommand has such a name, give the repo explicitly: `agentbox . <subcommand>`. The words `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback` and `uninstall` are agentbox's own commands. To open a directory with such a name, give it as a path, for example `./pi`.
+agentbox resolves relative paths against **your** current directory. If the first argument is the name of a directory in your current directory, agentbox uses that directory as the repo. If a claude subcommand has such a name, give the repo explicitly: `agentbox . <subcommand>`. The words `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall` and `internal` are agentbox's own commands. `internal` is for the scripts of agentbox, not for you. To open a directory with such a name, give it as a path, for example `./pi` or `./internal`.
 
-`agentbox` runs `run.sh` from the installed version. This README uses the name `run.sh` where it describes what occurs at a start. Put settings in the environment in front of the command, as in `AB_UPGRADE=1 agentbox`.
+`agentbox` runs `run.sh` from the installed version, through the Go binary of that version. This README uses the name `run.sh` where it describes what occurs at a start. Put settings in the environment in front of the command, as in `AB_UPGRADE=1 agentbox`.
 
 In bash, the Tab key completes agentbox's commands, the repo directory and the options of `update` and `uninstall`. The installed version links its completion file as `~/.local/share/bash-completion/completions/agentbox`. The `bash-completion` package loads this file. If you have your own file there, agentbox does not change it.
 
@@ -1029,7 +1029,7 @@ agentbox sets the settings of a module as shell variables (not for a module with
 - the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. Exception: a module with `rules = "git"` can use the full names with its own prefix (`GITMOD_<MODULE>__*`);
 - the shell names `HOME`, `PATH`, `IFS`, `PWD`, `OLDPWD`, `SHELL`, `USER`, `LOGNAME`, `TERM`, `TZ`, `LANG` and `TMPDIR`;
 - the special variables of bash 5.3, for example `FUNCNEST`, `POSIXLY_CORRECT`, `RANDOM` and `REPLY`, and the families `COMP_*`, `READLINE_*` and `COPROC_*`;
-- the families of the globals of agentbox: `AGENT_*`, `CONFIG_*`, `CONVERT_*`, `EGRESS_*`, `ENVIRONMENT_*`, `FORWARD_*`, `FWD_*`, `GRAPHIFY_*`, `HOST_*`, `IMG_*`, `OLD_*`, `PI_*`, `RELEASE_*`, `SECRET_*`, `SERVICE_*`, `SETUP_*`, `SKILLS_*`, `TOML_*`, `TRIVY_*` and `USER_*`;
+- the families of the globals of agentbox: `AGENT_*`, `AGENTBOX_*`, `CONFIG_*`, `CONVERT_*`, `EGRESS_*`, `ENVIRONMENT_*`, `FORWARD_*`, `FWD_*`, `GRAPHIFY_*`, `HOST_*`, `IMG_*`, `OLD_*`, `PI_*`, `RELEASE_*`, `SECRET_*`, `SERVICE_*`, `SETUP_*`, `SKILLS_*`, `TOML_*`, `TRIVY_*` and `USER_*`;
 - the other upper-case names of the code of agentbox, for example `REPO`, `IMAGE`, `SOURCE` and `NO_PROXY`.
 
 If a setting of an enabled module has a reserved name, the start leaves the module out with `MCP module '<name>' left out of this session: <KEY> is a reserved name: rename this setting`. The warning names the first such setting of the manifest. What the module runs stays for open sessions. `agentbox setup` shows the module as "NOT USABLE" with the same reason. The menu does not set, show or save such a setting. The rule does not apply to the names of secrets.
@@ -1660,13 +1660,23 @@ Fingerprint `SHA256:KESk+phlkaooJLO6Kk6vP2qWGmGrYrFmU66JIcJ3YBY` (ED25519). To c
 
 **Development.** Work in a clone, and open that clone in the box like any repository. For your daily work, run agentbox from an installed release or from a second clone. `run.sh` refuses to mount the copy that it runs from, because a session could change code that runs on the host.
 
+**The command and the Go binary.** The file `agentbox` is a small POSIX shell launcher. It checks the system and starts the Go binary. Only Linux on x86_64 has a build. On another system, the launcher stops and names the system.
+
+The binary gives each command to the bash scripts (`lib/command.sh`, then `run.sh` and `lib/`). It replaces its own process with bash. Thus bash gets the arguments, the environment, the terminal and the signals. The exit status of bash is the status of the command.
+
+A release has the binary `bin/agentbox-linux-amd64`. A clone has no binary in git, and the launcher never runs a binary in the clone. A session that has the clone open could write such a file, and hide it from `git status` (`.git/info/exclude`). Thus, at each start, the launcher of a clone runs `build.sh`. It builds the binary into `${XDG_CACHE_HOME:-~/.cache}/agentbox/build/<hash of the path of the clone>/`, with modes for you only, and runs it.
+
+Each build there has the name `agentbox-linux-amd64.<sha256 of the binary>`. Thus a new build does not replace the binary of a session that runs. A build that no start used for 7 days goes. The Go build cache makes a build with no change short.
+
+The build needs Go, at least the version of the `go` line in `go.mod`. It uses only that Go (`GOTOOLCHAIN=local`) and only the modules in `vendor/`. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release. `./run.sh` needs no binary.
+
 **Publishing** (maintainers): add a `## vX.Y.Z` section to `CHANGELOG.md`, then commit and push. Then, on the host, run:
 
 ```bash
 ./release.sh vX.Y.Z
 ```
 
-It checks the version, the clean and pushed `main`, the CHANGELOG section and the tests. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
+It checks the version, the clean and pushed `main`, the CHANGELOG section and the tests. For now, it refuses each version: `git archive` gives no Go binary, and a release with no binary does not start. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
 
 ### Updates
 
@@ -1931,7 +1941,10 @@ AB_RESTART=1 agentbox .
 
 | File | Purpose |
 |---|---|
-| `agentbox` | The command that `install.sh` links into `~/.local/bin`: `agentbox [repo]`, `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall`. See [Releases](#releases) |
+| `agentbox` | The command that `install.sh` links into `~/.local/bin`: `agentbox [repo]`, `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall`. A POSIX shell launcher that starts the Go binary. See [Releases](#releases) |
+| `lib/command.sh` | The bash part of the `agentbox` command: the Go binary runs it with the command |
+| `go.mod`, `cmd/agentbox/`, `internal/` | The Go code of the binary. `agentbox internal <command>` runs the commands that the bash scripts call; `lib/internal.sh` reads their records |
+| `build.sh` | Builds the Go binary from the sources of a clone: `./build.sh <file>`. The launcher of a clone runs it at each start |
 | `install.sh`, `release.sh` | `install.sh` installs an unpacked release; `release.sh` publishes a release (for maintainers). See [Releases](#releases) |
 | `VERSION`, `CHANGELOG.md`, `release/allowed_signers` | The release version (`git archive` writes it), the changes per release, the keys that updates must be signed with |
 | `run.sh` | The entry point: the steps in order (config, image, updates, sidecars, session). The steps themselves are in `lib/` |
@@ -2069,9 +2082,9 @@ The tests run at the same time, each in its own directory. Two settings in the e
 
 `AB_TEST_DIR` must also be outside each git repository. The code under test and git look for a `.git` in a directory and in each parent. Thus a repository above `AB_TEST_DIR`, for example dotfiles in `~/.git`, changes the results. If a `.git` is in `AB_TEST_DIR` or in a parent, the tests stop and name it. Then set `AB_TEST_DIR` to a directory outside the repository, for example `$XDG_RUNTIME_DIR/agentbox-tests`. A run needs about 600 MB there. `XDG_RUNTIME_DIR` is in memory and can be small: check its free space with `df -h "$XDG_RUNTIME_DIR"`.
 
-The tests need bash 4.3+, git, `flock` and Python 3.11 or newer. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
+The tests need bash 4.3+, git, `flock`, Go (the version of the `go` line in `go.mod` or newer) and Python 3.11 or newer. Each run builds the Go binary one time into its work directory with `build.sh`. Thus the next run has each change of the Go sources. The tests that run the `agentbox` command copy the binary. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
 
-Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh` or `sync-skills.sh`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
+Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh`, `sync-skills.sh`, the launcher `agentbox` or the Go code. For the Go code, also run `go vet ./...` and `go test ./...`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
 
 #### Escape checks
 
@@ -2102,7 +2115,12 @@ Run it after you change networks, squid, sidecars or the session's mounts. Also 
 
 GitHub Actions runs both on every push to `main` and on every pull request:
 
-- `.github/workflows/checks.yml`: three jobs that run at the same time. `tests` runs `tests/run.sh`. `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer. `shellcheck` checks the shell scripts. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
+- `.github/workflows/checks.yml`: four jobs that run at the same time. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
+  - `tests` runs `tests/run.sh`.
+  - `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer.
+  - `shellcheck` checks the shell scripts.
+  - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It checks that `vendor/` matches `go.mod`, and runs `govulncheck`.
+  - The jobs that need Go use the Go of the `toolchain` line of `go.mod`, with `GOTOOLCHAIN=local`.
 - `.github/workflows/box.yml`: a real box on the runner's rootless podman. It builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner).
 
 The workflows have read-only access to the repo and no secrets. The actions are pinned to a commit, not a tag.
