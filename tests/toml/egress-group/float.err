@@ -1,1 +1,1 @@
-float.toml:2: float
+float.toml:2: float: 'hosts': a float is not allowed; use quotes

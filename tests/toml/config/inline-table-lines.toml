@@ -1,0 +1,5 @@
+# TOML 1.1: a line in a multi-line inline table is not a key of the file.
+# The error of AB_TRIVY names line 5, not line 4.
+X = { a = 1,
+  AB_TRIVY = 2 }
+AB_TRIVY = 1.5

@@ -1,5 +1,5 @@
-bad-name.toml:3: bad-name
-bad-name.toml:5: bad-name
-bad-name.toml:7: bad-name
-bad-name.toml:10: bad-name
-bad-name.toml:12: bad-name
+bad-name.toml:3: bad-name: 'settings.A-B': the name must match ^[A-Z][A-Z0-9_]*$
+bad-name.toml:5: bad-name: 'settings.{X}': the name must match ^[A-Z][A-Z0-9_]*$
+bad-name.toml:7: bad-name: 'images.a b': the name must match ^[a-z0-9][a-z0-9_-]*$
+bad-name.toml:10: bad-name: 'secrets.{item}': the name must match ^[a-z0-9_]+(\{item\}[a-z0-9_]*)?$
+bad-name.toml:12: bad-name: 'secrets.Sa': the name must match ^[a-z0-9_]+(\{item\}[a-z0-9_]*)?$

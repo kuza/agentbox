@@ -1,1 +1,1 @@
-control-character-bidi.toml:3: control-character
+control-character-bidi.toml:3: control-character: 'description': the control character <U+202E> in a value is not allowed

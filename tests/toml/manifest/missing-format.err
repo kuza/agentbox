@@ -1,1 +1,1 @@
-missing-format.toml:1: missing-key
+missing-format.toml:1: missing-key: the key 'format' is missing

@@ -24,7 +24,7 @@ func TestRunInternalNoCommandFails(t *testing.T) {
 	if rc := runInternal(nil, &out, &errOut); rc != 2 {
 		t.Fatalf("exit status %d, want 2", rc)
 	}
-	if !strings.Contains(errOut.String(), "the commands are: echo") {
+	if !strings.Contains(errOut.String(), "the commands are: binary, echo, toml-convert, toml-read, toml-set") {
 		t.Fatalf("stderr %q lacks the list of commands", errOut.String())
 	}
 }

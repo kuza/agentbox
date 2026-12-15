@@ -1,1 +1,1 @@
-dot-in-key.toml:3: dot-in-key
+dot-in-key.toml:3: dot-in-key: 'settings.X.Y': a key with a dot is not allowed

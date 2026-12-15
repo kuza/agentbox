@@ -55,9 +55,10 @@ uninstall_names() {  # <MCP_ variable>
 }
 
 # The values in config.toml into the array <values>: the file only, not
-# the environment. Status 1 when it cannot read the file (no Python 3.11,
-# or an error): then it says so on stderr. UNINSTALL_CONFIG is the file.
-# SETTING_AT gets the place of each value, for the message of a failed check.
+# the environment. Status 1 when it cannot read the file (an error, also
+# in the conversion of config.env): then it says so on stderr.
+# UNINSTALL_CONFIG is the file. SETTING_AT gets the place of each value,
+# for the message of a failed check.
 uninstall_config() {  # <values>
   local -n _uc_values="$1"
   local path tmp="" msgs rc=0 k
@@ -69,13 +70,11 @@ uninstall_config() {  # <values>
   path="$UNINSTALL_CONFIG"
   if [[ ! -f "$path" ]]; then
     return 0
-  elif ! toml_python; then
-    toml_no_python "read $path" warning
-    return 1
   elif [[ "$path" == "$CONFIG_OLD_FILE" ]]; then
+    internal_binary || return 1
     # The messages of the writer name lines of config.env: shown only when
     # it cannot convert the file.
-    if tmp="$(mktemp)" && msgs="$("$TOML_PYTHON" -I "$SCRIPT_DIR/lib/toml-writer.py" "$SCRIPT_DIR/lib/toml-schema/config.toml" keys "$path" 2>&1 > "$tmp")"; then
+    if tmp="$(mktemp)" && msgs="$("$AGENTBOX_BINARY" internal toml-convert "$SCRIPT_DIR/lib/toml-schema/config.toml" keys "$path" 2>&1 > "$tmp")"; then
       path="$tmp"
     else
       [[ -n "${msgs:-}" ]] && printf '%s\n' "$msgs" >&2

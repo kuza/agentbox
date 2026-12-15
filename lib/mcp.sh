@@ -138,8 +138,8 @@ mcp_load_again() {  # <name>
 # Reads module <name> into the MCP_* variables, reset first. It never
 # exits. Status: 0 usable, 1 a setting fails or is missing (MCP_MISSING;
 # for a manifest, MCP_FAILED too),
-# 2 broken, 3 no Python, 4 no such module. MCP_PROBLEM gives the reason.
-# With --declared, it checks no setting values (status 0, 2, 3 or 4).
+# 2 broken, 4 no such module. MCP_PROBLEM gives the reason.
+# With --declared, it checks no setting values (status 0, 2 or 4).
 # A module with module.toml goes to mcp_load_manifest, which runs no module
 # code (MCP_FORMAT=manifest). A module with only mcp.sh (an old-format
 # module) gives 2, and MCP_PROBLEM is the text of mcp_old_format.
@@ -325,7 +325,7 @@ declare -gA MCP_CHECKS=([url]="scheme host port hostport base" [url-base]="schem
   [port]="" [name]="" [file]="")
 
 # Puts the visible form of <text> into the variable <var>, by the rule of
-# lib/terminal_text.py. A terminal control character becomes \x1b (C0,
+# internal/toml/termtext.go. A terminal control character becomes \x1b (C0,
 # DEL, C1) or <U+202E> (a bidirectional mark), also a newline and a tab. A
 # byte that is not part of valid UTF-8 becomes \x<2 hex digits> too. With
 # <max>, it keeps the first <max> characters of <text> and returns 1 if it
@@ -666,12 +666,9 @@ mcp_load_manifest() {  # <name> [--declared]
   MCP_FORMAT=manifest
   [[ ! -f "$MCP_DIR/mcp.sh" ]] || MCP_HAS_CODE=1
   toml_load manifest "$f" v l 2>/dev/null || rc=$?
-  if (( rc == 3 )); then
-    MCP_PROBLEM="agentbox needs Python 3.11 or newer to read $f"
-    return 3
-  elif (( rc )); then
-    # Read again for the message, the first error only. A failed read is
-    # not in the cache, and $(...) loses the values (they are not needed).
+  if (( rc )); then
+    # Read again for the message, the first error only. $(...) loses the
+    # values (they are not needed).
     MCP_PROBLEM="$(toml_load manifest "$f" v 2>&1 >/dev/null | head -1)" || true
     MCP_PROBLEM="${MCP_PROBLEM#error: }"
     return 2
@@ -1060,15 +1057,9 @@ mcp_config_keys_text() {  # <mcp.sh>
 # The sync of this start removed module <name> (MCP_GIT_REMOVED): its
 # warning came then. If no other module has the name, the start leaves it
 # out with no second warning.
-#
-# No Python: the start stops.
 mcp_init_git() {  # <name>
   local rc=0 key from why src="$USER_MCP_SOURCES_DIR/$1.toml"
   mcp_git_state "$1" || rc=$?
-  if (( rc == 3 )); then
-    toml_no_python "read $src"
-    exit 2
-  fi
   if (( rc )); then
     # The sync of this start removed the module, and gave the warning. No
     # other module has the name: no second warning.
@@ -1191,7 +1182,6 @@ mcp_init() {
                  "take it out of AB_MCP to have them removed"
          MCP_UNKNOWN+=("$(mcp_owner_key "$name")")
          continue ;;
-      3) toml_no_python "read $MCP_DIR/module.toml"; exit 2 ;;
       *) ab_warn "MCP module '$name' left out of this session: $MCP_PROBLEM"
          # Its settings are not read. They get no warning (MCP_QUIET_KEYS)
          # only for a manifest that loads. An old-format module does not
@@ -1240,8 +1230,9 @@ mcp_init() {
   done
 }
 
-# The index of a manifest module: a snapshot of its declared part, so that
-# agentbox uninstall finds its images and secrets without Python. It is a
+# The index of a manifest module: a snapshot of its declared part. Thus
+# agentbox uninstall finds the images and secrets of a module that is gone,
+# or of a module whose manifest it cannot read. It is a
 # data contract (also for a later Go core). Format 1: pairs of fields, each
 # field ends with a NUL ("<key>\0<value>\0"), the keys in this order:
 #   index.format      1
@@ -1448,12 +1439,12 @@ mcp_index_tree() {  # <tree> [--check]
 }
 
 # The images or the secrets of the manifest modules, for agentbox
-# uninstall: names on stdout, what it cannot find on stderr. Without
-# Python, the names come from the index files: mcp/<name>/module.index of
-# this release and the cache files, also the file of a module that is gone.
-# With Python, also from each manifest, and the for_each secrets of the
-# settings in <values> (the values of config.toml; no <values>: agentbox
-# cannot read UNINSTALL_CONFIG). A module of the old format is not here (uninstall reads
+# uninstall: names on stdout, what it cannot find on stderr. The names
+# come from the index files: mcp/<name>/module.index of this release and
+# the cache files, also the file of a module that is gone. They also come
+# from each manifest that agentbox can read. The for_each secrets come from
+# the settings in <values>: the values of config.toml. No <values>: agentbox
+# cannot read UNINSTALL_CONFIG. A module of the old format is not here (uninstall reads
 # its mcp.sh as text). Needs lib/egress.sh (egress_host_ok). The kinds:
 #   images      the images of the shared modules and of the modules in
 #               mcp.local/
@@ -1738,7 +1729,7 @@ write_file() {  # <path> <content>: replace atomically (new inode)
 
 # 0 if module <name> has the git rules: a module of the kind git, or a
 # module of yours with rules = "git" in its manifest. It reads only the
-# manifest (toml_load, with its cache), so it does not change the MCP_*
+# manifest (toml_load), so it does not change the MCP_*
 # variables of mcp_load. It keeps TOML_SHA too. mcp_load_manifest makes the
 # same decision from its own read (bad-rules, rules-in-shared). A module
 # from git with only a pending version has the git rules too: agentbox

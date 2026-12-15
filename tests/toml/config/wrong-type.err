@@ -1,1 +1,1 @@
-wrong-type.toml:1: type
+wrong-type.toml:1: type: 'AB_TRIVY' must be true or false

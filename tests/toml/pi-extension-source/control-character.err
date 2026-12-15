@@ -1,1 +1,1 @@
-control-character.toml:3: control-character
+control-character.toml:3: control-character: 'ref': the control character <U+061C> in a value is not allowed

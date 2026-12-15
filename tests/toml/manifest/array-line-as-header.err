@@ -1,2 +1,2 @@
-array-line-as-header.toml:2: type
-array-line-as-header.toml:6: type
+array-line-as-header.toml:2: type: 'egress': an item of the list must be a string or an integer
+array-line-as-header.toml:6: type: 'description' must be a string

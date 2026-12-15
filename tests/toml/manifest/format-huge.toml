@@ -1,0 +1,2 @@
+# An integer above int64 is not valid TOML. Python (v0.5.0) read it.
+format = 99999999999999999999

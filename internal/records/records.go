@@ -1,9 +1,9 @@
 // Package records writes the record stream that the bash scripts read.
 //
 // Each field ends with a NUL byte. A record is a fixed number of fields,
-// which the reader knows. The TOML reader (lib/toml-reader.py) writes the
-// same form. The bash function internal_records (lib/internal.sh) reads
-// it.
+// which the reader knows. The TOML reader (internal/toml, agentbox internal
+// toml-read) writes this form. The bash function internal_records
+// (lib/internal.sh) reads it.
 package records
 
 import (

@@ -1,0 +1,1 @@
+escape-e.toml:2: control-character: 'hosts': the control character \x1b in a value is not allowed

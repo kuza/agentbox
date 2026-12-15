@@ -1,0 +1,2 @@
+# TOML 1.1: \x1b is ESC, a terminal control character.
+hosts = ["a.example\x1b[31m"]

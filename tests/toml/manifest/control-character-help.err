@@ -1,1 +1,1 @@
-control-character-help.toml:4: control-character
+control-character-help.toml:4: control-character: 'settings.A.help': the control character \x80 in a value is not allowed

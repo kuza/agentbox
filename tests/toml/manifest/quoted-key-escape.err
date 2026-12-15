@@ -1,1 +1,1 @@
-quoted-key-escape.toml:4: unknown-key
+quoted-key-escape.toml:4: unknown-key: unknown key 'servers.0.\x1b[31m'

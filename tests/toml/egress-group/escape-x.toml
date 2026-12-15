@@ -1,0 +1,2 @@
+# TOML 1.1: \xHH in a string. TOML 1.0 (agentbox v0.5.0) refuses it.
+hosts = ["a\x2eexample"]

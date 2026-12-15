@@ -1,1 +1,1 @@
-quoted-key.toml:1: quoted-key
+quoted-key.toml:1: quoted-key: a key in quotes is not allowed

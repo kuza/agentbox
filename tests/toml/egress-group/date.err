@@ -1,1 +1,1 @@
-date.toml:1: date
+date.toml:1: date: 'hosts': a date or time is not allowed; use quotes

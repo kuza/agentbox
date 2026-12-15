@@ -1,1 +1,1 @@
-control-character.toml:2: control-character
+control-character.toml:2: control-character: 'url': the control character <U+2069> in a value is not allowed

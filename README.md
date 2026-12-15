@@ -29,7 +29,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 
 ### Quick start
 
-You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription and Python 3.11 or newer ([Requirements](#requirements)).
+You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription. agentbox needs no Python on the host ([Requirements](#requirements)).
 
 **1. Install a release** and check its signature (the key is in [Releases](#releases)):
 
@@ -74,7 +74,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
   podman --version
   podman info --format '{{.Host.NetworkBackend}}'   # must print: netavark
   ```
-- Python **3.11 or newer** on the host. agentbox reads your settings and its TOML files with it. `install.sh` checks for it. Without it, a start and `agentbox setup` stop, but `agentbox update`, `rollback` and `uninstall` work. agentbox uses the first of `python3`, `python3.13`, `python3.12` and `python3.11` that is 3.11 or newer.
+- No Python on the host. The Go binary reads and writes your settings and the other TOML files, and converts the files of agentbox v0.1.x ([Conversion to TOML](#conversion-to-toml)). Only a rollback to v0.5.0 or older needs Python **3.11 or newer** on the host. These versions need it for each start and for `agentbox setup`. They use the first of `python3`, `python3.13`, `python3.12` and `python3.11` that is 3.11 or newer.
   - Fedora: `python3` is new enough.
   - RHEL 9: `sudo dnf install python3.11`.
   - Ubuntu 22.04: `sudo apt install python3.11` (a release candidate build from `jammy-updates`), or `python3.11` from the deadsnakes PPA.
@@ -109,7 +109,6 @@ agentbox-$v/install.sh
 - It puts the release into `~/.local/share/agentbox/versions/`.
 - It links `~/.local/bin/agentbox` to the release.
 - It creates `~/.config/agentbox/config.toml` from `config.toml.example`. If a `config.env` of v0.1.x is there, it does not: the first start converts that file ([Conversion to TOML](#conversion-to-toml)).
-- It checks for Python 3.11 or newer. If it does not find it, it tells you how to install it ([Requirements](#requirements)).
 - It offers to install [git-guard](#git-on-the-host). It never installs git-guard over a `~/.local/bin/git` of your own.
 
 After that, `agentbox update` installs newer releases and verifies their signatures itself.
@@ -131,6 +130,8 @@ cp ~/.local/share/agentbox/current/agents/AGENTS.md.example ~/.config/agentbox/A
 - A number has no quotes: `AB_UPDATE_EVERY = 21600`.
 - agentbox refuses a float, a date, a table, a quoted key and a multi-line string. Put a version in quotes: `AB_PYTHON_VERSIONS = ["3.12", "3.13"]`, `AB_GO_VERSION = "1.26"`.
 - agentbox refuses a terminal control character in a value, with the code `control-character`. These characters are C0 (U+0000 to U+001F), DEL (U+007F), C1 (U+0080 to U+009F) and the bidirectional marks (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). A copy from a web page can add an invisible U+200E. The message shows such a character in a visible form: `\x1b` for C0, DEL and C1, `<U+202E>` for a bidirectional mark. The same rule applies to each TOML file of agentbox, also to `module.toml`, where a help text can have a newline.
+
+agentbox reads TOML 1.1 (from v0.6.0). TOML 1.1 allows an inline table on more than one line, a comma after the last pair of an inline table, `\xHH` and `\e` in a string, and a time with no seconds. agentbox v0.5.0 and older read only TOML 1.0, and refuse these forms as a syntax error. If you can roll back to such a version, do not use these forms in your files and modules. An integer outside the range of a 64-bit signed integer is a syntax error. v0.5.0 accepted it.
 
 If the file is not valid TOML, the start stops and names the file and the line. A key that agentbox and the enabled modules do not know gets a warning with its line. The settings of a module that is not enabled get no warning.
 
@@ -314,7 +315,7 @@ The menu edits `config.toml` line by line, and keeps your comments and the order
 
 The menu does not change a key whose value is on more than one line, and it says why. Edit that key yourself.
 
-If `config.toml` has an error, the menu shows the error and opens anyway. It cannot save changes to settings until you correct the file. The menu works before the first start too. If there is no `config.toml`, the menu makes it from the example when it saves. Before it opens, the menu converts the files of v0.1.x, as the first start does ([Conversion to TOML](#conversion-to-toml)). It does not change `config.env`, which agentbox v0.1.x reads, and it tells you so one time. The menu needs Python 3.11 or newer ([Requirements](#requirements)).
+If `config.toml` has an error, the menu shows the error and opens anyway. It cannot save changes to settings until you correct the file. The menu works before the first start too. If there is no `config.toml`, the menu makes it from the example when it saves. Before it opens, the menu converts the files of v0.1.x, as the first start does ([Conversion to TOML](#conversion-to-toml)). It does not change `config.env`, which agentbox v0.1.x reads, and it tells you so one time.
 
 Tokens never go into `config.toml`. The menu only edits the file. The next `agentbox` start applies the changes: it starts or removes sidecars, changes the squid list, installs skills, and rebuilds the image. Sessions that are open keep the configuration that they started with. If your environment also sets a setting, the environment value overrides the file. The menu shows the names of such settings.
 
@@ -1022,7 +1023,7 @@ With `rules = "git"`, an egress `.domain` must have two labels or more. `.exampl
 
 A short name cannot have `__` (`bad-short-name`). A short name also cannot match a name of a fixed list (`reserved-short-name`). The list is `MCP_RESERVED_SHORT` in `lib/mcp.sh`. It has the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. It also has the shell names `HOME` to `TMPDIR` and the special variables of bash 5.3 (see [Reserved names](#reserved-names)). This list does not grow after v0.4.0, so that a new version of agentbox does not refuse a published module. The code of the module gets the values by the short names, only in arrays (see [The code: `mcp.sh`](#the-code-mcpsh)).
 
-A shared module also has `module.index`, the names of its images and secrets for `agentbox uninstall` without Python ([Uninstall](#uninstall)). After a change of `module.toml`, run `./release.sh --index`. The tests fail if a `module.index` is not the index of its manifest.
+A shared module also has `module.index`, the names of its images and secrets for `agentbox uninstall` when it cannot read the manifest ([Uninstall](#uninstall)). After a change of `module.toml`, run `./release.sh --index`. The tests fail if a `module.index` is not the index of its manifest.
 
 ###### Reserved names
 
@@ -1641,13 +1642,13 @@ AMQP_URI=amqp://dev:dev@rabbitmq:5672/%2f
 
 ### Releases
 
-Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release on GitHub contains `agentbox-vX.Y.Z.tar.gz` and `agentbox-vX.Y.Z.tar.gz.sig`. `release/build-archive.sh` makes the archive. It contains exactly what git tracks (`git archive`), with the version written into `VERSION`, and the Go binary `bin/agentbox-linux-amd64`. The `.sig` file is an SSH signature (`ssh-keygen -Y sign`, namespace `agentbox-release`).
+Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release on GitHub contains `agentbox-vX.Y.Z.tar.gz` and `agentbox-vX.Y.Z.tar.gz.sig`. `release/build-archive.sh` makes the archive. It contains exactly what git tracks (`git archive`), with the version written into `VERSION`, and the Go binary `bin/agentbox-linux-amd64`. The archive includes `THIRD_PARTY_NOTICES` with the licenses of the third-party code in the binary: the Go runtime, the Go standard library and the Go modules. The `.sig` file is an SSH signature (`ssh-keygen -Y sign`, namespace `agentbox-release`).
 
 | Command | What it does |
 |---|---|
 | `agentbox version` | Shows the version that you run; `dev` in a clone |
 | `agentbox update` | Finds the latest release and downloads it. Verifies the signature against `release/allowed_signers` of the version that you run now. Shows its CHANGELOG section. After you confirm, installs it next to the old one (`--yes`: no question) |
-| `agentbox rollback` | Goes back to the version before the last switch. It also works on a system with no build (see below) |
+| `agentbox rollback` | Goes back to the version before the last switch. It also works on a system with no build (see below). A rollback to v0.5.0 or older needs Python 3.11 or newer on the host ([Requirements](#requirements)) |
 | `agentbox uninstall` | Removes agentbox from the host; see [Uninstall](#uninstall) |
 
 `check-updates.sh` tells you about a newer release, at most every 6 hours; it never installs one. Installed versions are read-only; `agentbox uninstall` removes them with the rest.
@@ -1672,7 +1673,9 @@ A release has the binary `bin/agentbox-linux-amd64`. A clone has no binary in gi
 
 Each build there has the name `agentbox-linux-amd64.<sha256 of the binary>`. Thus a new build does not replace the binary of a session that runs. A build that no start used for 7 days goes. The Go build cache makes a build with no change short.
 
-The build needs Go, at least the version of the `go` line in `go.mod`. It uses only that Go (`GOTOOLCHAIN=local`) and only the modules in `vendor/`. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release. `./run.sh` needs no binary.
+The build needs Go, at least the version of the `go` line in `go.mod`. It uses the local Go toolchain (`GOTOOLCHAIN=local`). Go downloads modules that are not in its cache and checks them against `go.sum`. A build with an empty module cache needs network access. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release.
+
+A script that you start directly gets the binary through the launcher in the same directory (`./agentbox`). These scripts are `./run.sh`, `./pi.sh`, `./check-updates.sh` and `./release.sh --index`. In a clone, the launcher builds the binary first, so these scripts need Go too.
 
 **Publishing** (maintainers): add a `## vX.Y.Z` section to `CHANGELOG.md`, then commit and push. Then, on the host, run:
 
@@ -1680,23 +1683,20 @@ The build needs Go, at least the version of the `go` line in `go.mod`. It uses o
 ./release.sh vX.Y.Z
 ```
 
-It checks the version, the pin of the Go image, podman, Go, `gh`, the clean and pushed `main`, the CHANGELOG section and the tests. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Before the tests, it checks the runs of `box.yml` on `main` for the commit (see [CI](#ci)):
+The script checks the version, the Go image, Podman, `gh`, the CHANGELOG section and the state of `main`. It checks that your signing key is in `release/allowed_signers`. It uses `AB_RELEASE_KEY`, then `git config user.signingkey`, then `~/.ssh/agentbox-release`.
 
-- If one of the listed runs is not complete, `release.sh` waits. It queries again every 30 seconds (`AB_RELEASE_POLL`). Ctrl-C stops the wait.
-- When each listed run is complete, the newest run decides. If the newest run passed, the release continues.
-- If the newest run failed, was cancelled or has another result, `release.sh` stops.
-- If there is no run, `release.sh` stops. To start a run, use `gh workflow run box.yml --ref main`.
+The script checks `checks.yml`, `box.yml` and `archive.yml` on `main` for the exact commit (see [CI](#ci)). It does not run the tests on your host.
 
-To see the runs that the gate sees, use `./release.sh --box-runs <commit>`.
+- If a run is incomplete, the script waits. It checks again every 30 seconds (`AB_RELEASE_POLL`). Ctrl-C stops the wait.
+- For each workflow, the newest run must pass. If a run is missing, the script shows the command to start it.
+- Review the three results at the links that the script shows. Confirm that you want to create the signed tag. Without confirmation, the script stops before it creates the tag.
 
-`release.sh` itself runs no update test with real podman.
+After confirmation, `release.sh` checks the commit again. `HEAD` must be the commit that the gate accepted, on `main`, and the same as `origin/main`. The tree must be clean, and the tag must not exist in the clone or in origin. If not, it stops before the tag. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. It asks for a second confirmation before it pushes the tag and creates the GitHub release with `gh`. `AB_RELEASE_YES=1` skips only this second confirmation. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
 
-After the gate and the tests, `release.sh` checks the commit again. `HEAD` must be the commit that the gate accepted, on `main`, and the same as `origin/main`. The tree must be clean, and the tag must not exist in the clone or in origin. If not, it stops before the tag. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
+**The archive.** `release/build-archive.sh <version> <file> [expected-commit]` reads `HEAD` one time. If you give `expected-commit` and `HEAD` is another commit, the script stops. `release.sh` gives the commit that passed the CI checks. `release.sh` and CI use the script. It needs git, tar and podman on the host, and no Go. The publication command `./release.sh vX.Y.Z` also needs no Go on the host. The script does these steps:
 
-**The archive.** `release/build-archive.sh <version> <file>` makes the archive of the commit `HEAD`. `release.sh` and CI use it. It needs git, tar and podman on the host, and no Go. `release.sh` needs Go too, because it runs the tests, and the tests build the binary with the Go of the host. The script does these steps:
-
-1. It puts the tree of `git archive HEAD` into the directory `agentbox-<version>/`. It disables the settings of your host that can change the tree: the line-end conversion of your git config, the global and the system attributes files, and replace refs. If `.git/info/attributes` exists, it stops, because no setting disables that file.
-2. In one run of the pinned Go container `GO_IMAGE`, with no network, it builds the binary with `build.sh` of that tree.
+1. It puts the tree of `git archive <commit>` into the directory `agentbox-<version>/`. It disables the settings of your host that can change the tree: the line-end conversion of your git config, the global and the system attributes files, and replace refs. If `.git/info/attributes` exists, it stops, because no setting disables that file.
+2. In the pinned Go container `GO_IMAGE`, it builds the binary with `build.sh` of that tree. The container needs access to `https://proxy.golang.org` for Go modules. Go checks the downloads against `go.sum`.
 3. In the same run, the GNU tar and gzip of the image pack the tree and the binary in a fixed form:
    - The entries are in name order.
    - Each entry has the owner `0:0` and the mode 644 or 755.
@@ -1782,6 +1782,8 @@ The cleanup does not touch images and volumes from before it existed, or from ot
 
 The cache volumes grow on purpose, so that sessions do not download the same dependencies again: `ab-cache` (uv cache, Go build cache, npm cache, per-repo virtualenvs) and `ab-go` (Go modules). If no session runs, `podman volume rm ab-cache ab-go` empties them; the next sessions fill them again.
 
+agentbox v0.5.0 and older keep a cache of the TOML reader in `${XDG_CACHE_HOME:-~/.cache}/agentbox/toml`. From v0.6.0, agentbox does not use it, and it does not remove it, so that a rollback to v0.5.0 can use it again. If you do not roll back, you can remove it: `rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/toml"`. `agentbox uninstall` removes it with the rest of the cache.
+
 ### Uninstall
 
 ```bash
@@ -1812,11 +1814,11 @@ To find the images and secrets of the MCP modules, uninstall reads an index of e
 - `mcp/<name>/module.index` of the installed release, for each shared module;
 - `~/.cache/agentbox/modules/<name>`, which each start writes. For a module from git, the file is `~/.cache/agentbox/modules/git/<name>`. It stays after the removal of the module. `agentbox setup` adds to it the `for_each` secrets that it stores. Thus the file has each secret that agentbox made with `for_each`, for example `github_pat_<owner>` for each owner that a start or `agentbox setup` used. A file of a module that is gone still counts.
 
-With Python 3.11 or newer, uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest (for example, without Python), it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`. For an old-format module in `mcp.local/`, uninstall reads its `mcp.sh` as text, as before. Thus it still finds the secrets and images of that module.
+Uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest, it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`. For an old-format module in `mcp.local/`, uninstall reads its `mcp.sh` as text, as before. Thus it still finds the secrets and images of that module.
 
 If uninstall cannot find a name, it says so, and keeps what it cannot name. Remove those items yourself (`podman secret ls`, `podman images`). This happens in these cases:
 
-- Without Python, for a module of yours with a manifest and no index (it never started). Uninstall keeps its images and secrets.
+- For a module of yours with a manifest that uninstall cannot read, and no index (it never started). Uninstall keeps its images and secrets.
 - When uninstall cannot read the manifest of a module or `config.toml`, or a list setting fails its check. Then it removes only the `for_each` secrets of that module that its index has.
 
 If you keep the secrets, uninstall keeps `~/.cache/agentbox/modules` too. Then an `agentbox uninstall --all` of a new install or of a clone finds the names.
@@ -1837,7 +1839,7 @@ podman stop ab-egress ab-mcp-grafana ab-mcp-graylog ab-mcp-github ab-mcp-github-
 |---|---|
 | The session cannot read some files of the repo, or all of it (`Permission denied`); `git status` in the box lists files as modified that nobody changed, or `git add` fails | Another podman container mounted them with `:Z`, which gives them an SELinux label private to that container. A typical cause: your own `podman run -v .:/dst:Z ...` in the repo. For code that you also open in the box, use lowercase `:z` (shared label). If the whole repo got a new label, the next session start restores it. Single files stay private, because podman does not relabel a volume that it already relabeled with `:z`. Restore them on the host: `chcon -R -t container_file_t -l s0 <path>`. The sidecars and sessions of agentbox mount copies of the agentbox files from the cache, so they do not cause this. Also, the files of an installed version are read-only, so podman cannot relabel them |
 | `agentbox: error: no build for this system (<system>)` | agentbox runs only on Linux on x86_64 (amd64). If an update from a bash release brought this error, run `agentbox rollback` to go back to that release ([Releases](#releases), The command and the Go binary). After the rollback, do not update: the next releases also run only on Linux on x86_64. To remove agentbox from such a system, run `agentbox rollback` first, then `agentbox uninstall`. |
-| `agentbox needs Python 3.11 or newer` | Install it ([Requirements](#requirements)). `agentbox update`, `rollback` and `uninstall` work without it. |
+| `agentbox needs Python 3.11 or newer` | agentbox v0.5.0 and older give this message, for example after `agentbox rollback`. Install Python ([Requirements](#requirements)), or update again. |
 | `... was not converted to TOML` | agentbox could not read that old file. The warning above names the line. Correct the old file. Then start again. You can also write its `.toml` file yourself. See [Conversion to TOML](#conversion-to-toml). |
 | `missing podman secrets` | No Claude Code token yet: `agentbox login`. |
 | `MCP module '...' left out of this session` | The reason follows. A missing setting or secret: `agentbox setup` adds them. A failed start: the error above shows the cause. No such module in this version: it is from another version, or `AB_MCP` has a typo. Its `mcp.sh` does not parse: `bash -n` on it shows where. A setting that is not correct: the reason names it, with its place and the check (`config.toml:12: GRAFANA_URL: ... (url)`); `agentbox setup` shows it too. `... the value gives no port for servers.<n>.url (empty-field)`: the URL of the server is empty, because the value of the setting has no port; give a value with a port. An error in its `module.toml`: the reason gives `module.toml:<line>: <reason> (<code>)`; if it says that the file needs a newer agentbox, update agentbox. A server name that another module also has: rename one of the servers. `old format: see README, Converting a module`: the module has an `mcp.sh` and no `module.toml`; convert it ([Converting a module](#converting-a-module)). `<KEY> is a reserved name: rename this setting`: rename the setting ([Reserved names](#reserved-names)). The session starts without the module. |
@@ -1988,7 +1990,7 @@ AB_RESTART=1 agentbox .
 | `lib/*.sh` | The steps of `run.sh`: settings, agent, sidecars, MCP modules, modules from git (`lib/mcp-git.sh`), local services, skills, session |
 | `mcp/<name>/` | MCP server modules, which you enable with `AB_MCP`: the manifest `module.toml`, its `module.index`, and the code `mcp.sh` with files such as nginx templates. See [MCP servers](#mcp-servers) |
 | `config.toml.example` | The settings template. `install.sh` copies it to `~/.config/agentbox/config.toml` |
-| `lib/toml-reader.py`, `lib/toml-writer.py`, `lib/terminal_text.py`, `lib/toml-schema/` | The TOML reader of the settings, the sources and the egress groups, the writer of the [conversion](#conversion-to-toml), the rule for terminal control characters that both use, and the keys and types of each kind of file |
+| `internal/toml/`, `lib/toml-schema/` | The TOML code (Go): the reader of the settings, the sources, the egress groups and the manifests; the line edit of the settings; the writer of the [conversion](#conversion-to-toml); and the rule for terminal control characters. Also the keys and types of each kind of file |
 | `pi.sh` | The same as `run.sh`, with pi as the agent (`AB_AGENT=pi`) |
 | `pi/models.json` | The pi configuration: the model endpoint for API-key mode. Each start makes a copy in `~/.cache/agentbox/session/pi/` and mounts the copy read-only |
 | `pi/llm-openai.conf.template` | The nginx config for the OpenAI sidecar (pi with an API key): it checks the caller and injects the API key |
@@ -2104,7 +2106,7 @@ While at least one old file can go, a start shows `agentbox: <N> old files of v0
 ./tests/run.sh test_mcp_  # tests whose name starts with test_mcp_
 ```
 
-The tests need no podman, network or registry: `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `sync-skills.sh` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
+The tests need no podman or registry. The first run with an empty Go module cache needs access to the Go module proxy. `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `sync-skills.sh` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
 
 The podman stand-in is strict. It refuses a command or a flag that it does not know, as podman does, and the test fails. If you add a podman call to the code, teach the stand-in the call (`flags_of` in `tests/stub/podman`).
 
@@ -2119,7 +2121,9 @@ The tests run at the same time, each in its own directory. Two settings in the e
 
 `AB_TEST_DIR` must also be outside each git repository. The code under test and git look for a `.git` in a directory and in each parent. Thus a repository above `AB_TEST_DIR`, for example dotfiles in `~/.git`, changes the results. If a `.git` is in `AB_TEST_DIR` or in a parent, the tests stop and name it. Then set `AB_TEST_DIR` to a directory outside the repository, for example `$XDG_RUNTIME_DIR/agentbox-tests`. A run needs about 600 MB there. `XDG_RUNTIME_DIR` is in memory and can be small: check its free space with `df -h "$XDG_RUNTIME_DIR"`.
 
-The tests need bash 4.3+, git, `flock`, Go (the version of the `go` line in `go.mod` or newer) and Python 3.11 or newer. Each run builds the Go binary one time into its work directory with `build.sh`. Thus the next run has each change of the Go sources. The tests that run the `agentbox` command copy the binary. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
+The tests need bash 4.3+, git, `flock`, Go (the version of the `go` line in `go.mod` or newer) and Python 3.11 or newer. The tests use Python only for some of their own checks: agentbox itself needs no Python.
+
+Each run builds the Go binary one time into its work directory with `build.sh`. Thus the next run has each change of the Go sources. The tests that run the `agentbox` command copy the binary. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
 
 Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh`, `sync-skills.sh`, the launcher `agentbox` or the Go code. For the Go code, also run `go vet ./...` and `go test ./...`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
 
@@ -2154,14 +2158,14 @@ GitHub Actions runs these workflows on every push to `main` and on every pull re
 
 - `.github/workflows/checks.yml`: five jobs that run at the same time. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
   - `tests` runs `tests/run.sh`.
-  - `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer.
+  - `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`.
   - `shellcheck` checks the shell scripts.
-  - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It checks that `vendor/` matches `go.mod`, and runs `govulncheck`.
+  - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It runs `go mod verify`, `go mod tidy -diff` and `govulncheck`.
   - `workflows` runs actionlint on the workflow files. The version of actionlint is pinned in the job (`go install ...@vX.Y.Z`). This job also runs `./release.sh --box-runs <commit>` with the real `gh` and the token of the workflow (`actions: read`). That is the same `gh` query as the gate of `release.sh`. Thus a `gh` that does not know a flag or a JSON field of the query fails the job. An empty result is not an error: the commit of a pull request has no `box.yml` run on `main`.
   - The jobs that need Go use the Go of the `toolchain` line of `go.mod`, with `GOTOOLCHAIN=local`.
 - `.github/workflows/archive.yml`: builds the release archive two times on the runner's rootless podman and compares the checksums. For a published release, it also compares the archive with the release asset ([Releases](#releases), The archive).
 - `.github/workflows/box.yml`: a real box on the runner's rootless podman. It has two jobs. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner). `release.sh` makes a release only of a commit with a passed run of this workflow on `main` ([Releases](#releases), Publishing).
-  - `escape` builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. Each start goes through the launcher `./agentbox` and the Go binary, as on the host of a user, not through `./run.sh`.
+  - `escape` builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. Each start uses the launcher and the Go binary from the archive of the commit under test.
   - `transition` runs `tests/transition.sh`: the update from the previous release to the archive of this commit, and back. See below.
 
 **The transition job.** `tests/transition.sh` does these steps:

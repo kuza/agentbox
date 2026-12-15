@@ -1,1 +1,1 @@
-list-item-empty.toml:1: type
+list-item-empty.toml:1: type: 'hosts': an item of the list cannot be empty

@@ -1,0 +1,3 @@
+# TOML 1.1: a time with no seconds.
+hosts = ["a.example"]
+at = 07:32

@@ -299,9 +299,6 @@ setup_file_value() {  # <key>
 # are. Run at the start and after a save.
 setup_prime() {
   local n info keys=("${CONFIG_KEYS[@]}") more=() k line err
-  # Once here, not in each setup_describe, which runs in a subshell. (Setup
-  # stops before this without Python: TOML_PYTHON is already set.)
-  toml_version
   # Made again from the modules: a list setting that a module dropped goes.
   SETUP_LISTS=" "
   setup_git_prime
@@ -595,7 +592,7 @@ setup_ask_value() {  # <key> <text> [required]: asks, records in SETUP_NEW
       setup_record "$key" unset; return 0
     fi
     # config.toml refuses a terminal control character in a value
-    # (lib/terminal_text.py), and bytes that are not UTF-8.
+    # (internal/toml/termtext.go), and bytes that are not UTF-8.
     mcp_shown_into shown "$reply" "" notutf8
     if (( notutf8 )); then echo "  a value in UTF-8: this value has bytes that are not UTF-8"; continue; fi
     if [[ "$shown" != "$reply" ]]; then echo "  a value without control characters"; continue; fi

@@ -1,1 +1,1 @@
-table.toml:3: table
+table.toml:3: table: 'extra': a table is not allowed

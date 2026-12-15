@@ -1,0 +1,2 @@
+hosts = ["a.example"]
+# a byte that is not UTF-8: ÿ

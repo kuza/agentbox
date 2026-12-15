@@ -1,2 +1,2 @@
-control-character.toml:2: control-character
-control-character.toml:3: control-character
+control-character.toml:2: control-character: 'GH_OWNERS': the control character <U+200E> in a value is not allowed
+control-character.toml:3: control-character: 'AB_GO_VERSION': the control character \x85 in a value is not allowed

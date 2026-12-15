@@ -1,2 +1,2 @@
-control-character.toml:2: control-character
-control-character.toml:4: control-character
+control-character.toml:2: control-character: 'description': the control character \x09 in a value is not allowed
+control-character.toml:4: control-character: 'servers.0.name': the control character \x0a in a value is not allowed

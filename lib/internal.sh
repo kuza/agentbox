@@ -5,7 +5,7 @@
 #
 # Runs "agentbox internal <command> [args...]" and reads its output as
 # records of <fields> fields, each field with a NUL at its end: the form of
-# the TOML reader (lib/toml.sh, lib/toml-reader.py). It calls <handler>
+# the TOML reader (lib/toml.sh, agentbox internal toml-read). It calls <handler>
 # with the fields of each record as its arguments, in the order of the
 # records. The handler keeps the stdin of the caller. The stderr of the
 # command goes to stderr.
@@ -22,19 +22,20 @@
 # not 0 for each error, for example with "cmd || return 1". A handler can
 # also exit; the records leave no file behind.
 #
-# The binary: AGENTBOX_BINARY, which the Go binary sets for bash. A script
-# that the agentbox command did not start (./run.sh in a clone) has no
-# binary.
+# The binary: AGENTBOX_BINARY, which the Go binary sets for bash. See
+# internal_binary for a script that the agentbox command did not start.
 
 internal_records() {  # <fields> <handler> <command> [args...]
-  local _ir_n="$1" _ir_handler="$2" _ir_bin="${AGENTBOX_BINARY:-}" _ir_tmp _ir_w _ir_r _ir_rc=0 _ir_f
+  local _ir_n="$1" _ir_handler="$2" _ir_bin _ir_tmp _ir_w _ir_r _ir_rc=0 _ir_f
   local -a _ir_rec=()
   shift 2
   if [[ ! "$_ir_n" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: internal_records: the number of fields must be 1 or more, not '$_ir_n'" >&2
     return 2
   fi
-  if [[ -z "$_ir_bin" || ! -x "$_ir_bin" ]]; then
+  internal_binary || return 2
+  _ir_bin="$AGENTBOX_BINARY"
+  if [[ ! -x "$_ir_bin" ]]; then
     echo "error: no agentbox binary (AGENTBOX_BINARY='$_ir_bin'); start this through the agentbox command" >&2
     return 2
   fi
@@ -67,4 +68,25 @@ internal_records() {  # <fields> <handler> <command> [args...]
     echo "error: agentbox internal $1: the output ends inside a record (${#_ir_rec[@]} of $_ir_n fields)" >&2
     return 2
   fi
+}
+
+# internal_binary: sets AGENTBOX_BINARY (exported) when it is empty. A
+# script that the agentbox command did not start (./check-updates.sh of a
+# release, ./run.sh or ./release.sh --index of a clone) has no
+# AGENTBOX_BINARY. Then the launcher next to the scripts
+# ($SCRIPT_DIR/agentbox) gives the path of its binary. The launcher of a
+# clone builds the binary first (build.sh). The export stays in the shell
+# that calls internal_binary, and its subshells get it. Thus each such
+# script calls it one time in its main shell, before the first read. An
+# internal_records in a subshell does not change the main shell. Returns
+# 1, with the reason on stderr, when there is no binary.
+internal_binary() {
+  local bin launcher="${SCRIPT_DIR:-}/agentbox"
+  [[ -z "${AGENTBOX_BINARY:-}" ]] || return 0
+  if [[ -z "${SCRIPT_DIR:-}" || ! -x "$launcher" ]]; then
+    echo "error: no agentbox binary (AGENTBOX_BINARY=''); start this through the agentbox command" >&2
+    return 1
+  fi
+  bin="$("$launcher" internal binary)" || return 1
+  export AGENTBOX_BINARY="$bin"
 }

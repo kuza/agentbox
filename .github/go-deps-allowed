@@ -1,5 +1,8 @@
 # The modules that go.mod can require directly, one module path on each
 # line. The go job of checks.yml compares the list with go.mod. Keep it
 # short: the code of each module and of its dependencies runs on your host.
-# Add a module only with a reason in the pull request, and vendor its code
-# (go mod vendor).
+# Add a module only with a reason in the pull request.
+
+# The TOML parser of the reader (internal/toml): TOML 1.1, no dependencies.
+# The reader also uses its unstable package for the order of the keys.
+github.com/pelletier/go-toml/v2

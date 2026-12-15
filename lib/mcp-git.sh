@@ -64,8 +64,7 @@ mcp_git_url_ok() {  # <url>
 # Reads the source file of module <name> and checks it. Sets MCP_GIT_URL,
 # MCP_GIT_REF and MCP_GIT_SUBDIR (the normal form of git_source_subdir).
 # Status 0: the source is good. 2: the source fails a rule, and
-# MCP_GIT_REASON gives the reason, with the file and the line. 3: no
-# Python 3.11 (MCP_GIT_REASON names the file).
+# MCP_GIT_REASON gives the reason, with the file and the line.
 mcp_git_source_read() {  # <name>
   local f="$USER_MCP_SOURCES_DIR/$1.toml" rc=0
   local -A v=() l=()
@@ -79,10 +78,7 @@ mcp_git_source_read() {  # <name>
     return 2
   fi
   toml_load mcp-module-source "$f" v l 2>/dev/null || rc=$?
-  if (( rc == 3 )); then
-    MCP_GIT_REASON="agentbox needs Python 3.11 or newer to read $f"
-    return 3
-  elif (( rc )); then
+  if (( rc )); then
     # Read again for the message, the first error only (as
     # mcp_load_manifest does).
     MCP_GIT_REASON="$(toml_load mcp-module-source "$f" v 2>&1 >/dev/null | head -1)" || true
@@ -284,7 +280,7 @@ mcp_git_has_data() {  # <name>
 
 # The state of name <name> as a module from git (the state table of the
 # spec). Status 1: <name> is not a module from git: it has no source file
-# and no data on disk. Status 3: no Python (MCP_GIT_REASON). Status 0 sets
+# and no data on disk. Status 0 sets
 # MCP_GIT_STATE:
 #
 #   bad source       the source fails a rule; MCP_GIT_REASON gives the
@@ -330,9 +326,7 @@ mcp_git_state() {  # <name>
     return 0
   fi
   mcp_git_source_read "$1" || rc=$?
-  if (( rc == 3 )); then
-    return 3
-  elif (( rc )); then
+  if (( rc )); then
     MCP_GIT_STATE="bad source"
   elif [[ -n "$MCP_GIT_CLASH" ]]; then
     MCP_GIT_STATE="name clash"
@@ -444,10 +438,7 @@ mcp_git_add() {  # <name> <url> <subdir>
     rc=0
     declare -A v=()
     toml_load mcp-module-source "$tmp" v >/dev/null 2>&1 || rc=$?
-    if (( rc == 3 )); then
-      echo "agentbox needs Python 3.11 or newer to read a source file"
-      exit 2
-    elif (( rc )); then
+    if (( rc )); then
       # The reason of the reader, with no path: for example a format
       # character (U+202E), or a byte that is not UTF-8.
       err="$(toml_load mcp-module-source "$tmp" v 2>&1 >/dev/null | head -1)" || true
@@ -940,7 +931,7 @@ mcp_git_fetch() {  # <name> [commit] [update|check]
 # with a warning. Status 2 of mcp_load means that the manifest fails a
 # check, for example a literal one-label .domain. Then agentbox refuses the
 # module: the pending version goes, and the next start fetches again. For
-# each other failure (no Python, no module.toml), the pending version
+# each other failure (for example no module.toml), the pending version
 # stays. After a signal (MCP_GIT_SIGNAL), the load can fail with status 2
 # too: then there is no warning, and the pending version stays. The caller
 # holds the write lock.
@@ -1446,7 +1437,7 @@ mcp_git_dir_tree() {  # <repo> <dir>
 # After a signal (MCP_GIT_SIGNAL), the install starts no new step up to
 # step 4, and the pending version stays. From step 4 on, it does not look
 # at the signal. But Ctrl-C goes to the whole foreground process group, so
-# it can stop a command of a step (mv, ln, the Python of mcp_load). Then
+# it can stop a command of a step (mv, ln, the TOML reader of mcp_load). Then
 # the step fails. A failure before step 4 keeps the old version, and the
 # pending version stays. A failure after step 4 and before step 6 keeps
 # the old version, but loses the pending version: the pending record has
@@ -1731,9 +1722,9 @@ mcp_git_removal_names() {
 
 # The Podman secrets of module <name> that are on this host go into
 # MCP_GIT_SECRETS. The names come from its cache index (modules/git/<name>,
-# also the for_each names) and from the manifest of its link. Without
-# Python, only the index gives names. If podman cannot list the secrets,
-# each name stays in the list.
+# also the for_each names) and from the manifest of its link. If agentbox
+# cannot read the manifest, only the index gives names. If podman cannot
+# list the secrets, each name stays in the list.
 mcp_git_removal_secrets() {  # <name>
   local f k i out listed=""
   local -a pairs=() w=() names=() MCP_DIRS=("$USER_MCP_GIT_DIR")

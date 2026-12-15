@@ -9,14 +9,14 @@
 #   old_files_remind    the reminder of the start, at most one time a day
 #
 # Each old file <name>.conf or <name>.env becomes <name>.toml next to it
-# (lib/toml-writer.py), and toml_load reads it back before it is used.
+# (agentbox internal toml-convert, internal/toml/convert.go), and
+# toml_load reads it back before it is used.
 # CONVERT_LIST has the path of each converted old file, one on each line,
 # or "kept <path>" when a TOML file of yours was there first. A file in the list is not
 # converted again, even when you remove its TOML file. To convert a file
 # again, remove its line from the list. A file that cannot be converted
 # gets a warning and stays out of the list: the start goes on, and the
-# next start tries again. A start with nothing to
-# convert runs no Python. A flock on CONVERT_LOCK lets one process convert
+# next start tries again. A flock on CONVERT_LOCK lets one process convert
 # or remove at a time; the kernel releases it when the process stops.
 #
 # An old file can go only when all of these are true:
@@ -32,8 +32,9 @@
 #
 # To add a kind of file, add a convert_find call to convert_old_files. Give
 # it the kind of the schema (lib/toml-schema/), the form of the old file
-# (lib/toml-writer.py) and the old files. If a step must read a converted
-# file, call convert_run first, then convert_find again.
+# (hosts, keys or source: internal/toml/convert.go) and the old files. If
+# a step must read a converted file, call convert_run first, then
+# convert_find again.
 #
 # Needs SCRIPT_DIR, lib/paths.sh, lib/config.sh (ab_warn, CONFIG_FILE,
 # CONFIG_OLD_FILE) and lib/toml.sh.
@@ -152,10 +153,7 @@ convert_find() {  # <kind> <form> <old files...>
 convert_run() {
   local entry kind form old new lock converted=()
   (( ${#CONVERT_TODO[@]} )) || return 0
-  if ! toml_python; then
-    toml_no_python "convert your files to TOML"
-    exit 2
-  fi
+  internal_binary || exit 2
   mkdir -p "$AB_HOME_DIR"
   exec {lock}>> "$CONVERT_LOCK"
   flock "$lock"
@@ -193,7 +191,7 @@ convert_file() {  # <kind> <form> <old> <new>
   local kind="$1" form="$2" old="$3" new="$4" tmp="$4.new" msgs line rc=0
   local -A values=()
   # A fixed name is safe under the lock.
-  msgs="$("$TOML_PYTHON" -I "$SCRIPT_DIR/lib/toml-writer.py" "$SCRIPT_DIR/lib/toml-schema/$kind.toml" "$form" "$old" 2>&1 > "$tmp")" || rc=$?
+  msgs="$("$AGENTBOX_BINARY" internal toml-convert "$SCRIPT_DIR/lib/toml-schema/$kind.toml" "$form" "$old" 2>&1 > "$tmp")" || rc=$?
   if (( rc == 0 )); then
     while IFS= read -r line; do
       if [[ -n "$line" ]]; then ab_warn "$line"; fi

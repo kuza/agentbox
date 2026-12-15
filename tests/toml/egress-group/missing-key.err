@@ -1,1 +1,1 @@
-missing-key.toml:1: missing-key
+missing-key.toml:1: missing-key: the key 'hosts' is missing

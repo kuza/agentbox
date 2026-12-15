@@ -45,4 +45,5 @@ and the lock protocol. Thus a rollback to a bash version works.
 - The parts that depend on the operating system are behind small
   interfaces. Only Linux has an implementation; macOS is a later project.
 - This record replaces the part of ADR 0001 that needs Python on the
-  host, when step 1 is released.
+  host, when step 1 is released. ADR 0001 has a "Changed in step 1 of
+  the Go core" section for it.
