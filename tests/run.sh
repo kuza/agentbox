@@ -7778,8 +7778,11 @@ test_release_sh_needs_go() {
   for d in "${dirs[@]}"; do
     [[ -x "$d/go" ]] || p+=":$d"
   done
-  if [[ -n "$(PATH="$p" command -v go)" || -z "$(PATH="$p" command -v git)" ]]; then
-    skip "go is in a directory of PATH with git: no test with no go"; return 0
+  # On some hosts (the GitHub runner), go is in the directory of bash or
+  # git. Then no PATH has these tools without go.
+  if [[ -n "$(PATH="$p" command -v go)" || -z "$(PATH="$p" command -v git)" \
+        || -z "$(PATH="$p" command -v bash)" ]]; then
+    skip "go is in a directory of PATH with git or bash: no test with no go"; return 0
   fi
   ab_cmd env PATH="$p" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 bash "$R/release.sh" v1.1.0
   assert_rc 1
