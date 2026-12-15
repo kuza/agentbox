@@ -1,75 +1,85 @@
-#!/usr/bin/env bash
-# agentbox: the command install.sh puts in ~/.local/bin (a link to the
-# current installed version). Also works from a clone.
+#!/bin/sh
+# agentbox: the command that install.sh links into ~/.local/bin (a link to
+# the launcher of the current installed version). It also works from a
+# clone. lib/command.sh lists the commands.
 #
-#   agentbox [repo-dir] [agent args...]   Claude Code in the box (run.sh)
-#   agentbox pi [repo-dir] [args...]      pi
-#   agentbox shell [repo-dir] [args...]   bash in the box instead of an agent
-#   agentbox login                        a Claude Code token (browser sign-in),
-#                                         stored as the claude_oauth secret
-#   agentbox version                      this version
-#   agentbox update [--yes]               the newest signed release, after
-#                                         showing its changes
-#   agentbox rollback                     back to the version before
-#   agentbox setup                        a menu to edit config.toml: MCP
-#                                         modules, skills, egress, settings
-#                                         (lib/setup.sh)
-#   agentbox uninstall [--yes] [--all]    remove agentbox from this host
-#                                         (lib/uninstall.sh)
+# This launcher checks the system and starts the Go binary with exec. Only
+# Linux on x86_64 has a build. The binary gives the command to the bash
+# scripts of the directory of this launcher.
 #
-# The words above are commands; a repository directory with such a name is
-# opened as ./pi, ./update and so on.
-set -euo pipefail
+# A release has the binary bin/agentbox-linux-amd64 next to this file. A
+# clone (go.mod is there, and VERSION holds no release version) never runs
+# a binary in the clone. A session that has the clone open could write
+# such a file, and hide it from git status (.git/info/exclude). At each
+# start, the launcher of a clone builds the binary with build.sh into
+# <cache>/agentbox/build/<hash of the path of the clone>/, and runs that
+# build. The Go build cache makes a build with no change short. With no
+# Go, it stops and tells you what to do.
+#
+# Each build has the name agentbox-linux-amd64.<sha256 of the binary>.
+# Thus a new build does not replace the binary that a running session
+# calls (AGENTBOX_BINARY). Each start gives its build a new time. A build
+# that no start used for 7 days goes.
+#
+# POSIX sh: ~/.local/bin/agentbox of each installed version links to this
+# file, and it must start on each system, also to give the error below. On
+# another system, only rollback works: bash runs it, with no binary.
+set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
-# shellcheck source=lib/release.sh
-source "$SCRIPT_DIR/lib/release.sh"
-
-# Tab completion and the environment.d file: an update from an older
-# version did not make them. Not before an uninstall, which removes them.
-if release_installed && [[ "${1:-}" != uninstall ]]; then
-  release_sync_completion 2>/dev/null || true
-  release_sync_environment || true
+# First: on another system, the commands below can be missing.
+os=$(uname -s)
+arch=$(uname -m)
+if [ "$os" != Linux ] || [ "$arch" != x86_64 ]; then
+  # An update from an older bash release (for example on aarch64) can
+  # install this version. rollback goes back to that release: bash runs it
+  # with no binary, as the bash releases did.
+  if [ "${1:-}" = rollback ]; then
+    self=$(realpath -- "$0")
+    # As the binary does (withoutVars in cmd/agentbox/main.go): bash never
+    # gets the variables of the launcher.
+    unset AGENTBOX_BINARY AGENTBOX_LAUNCHER_ROOT AGENTBOX_LAUNCHER_SIGIGN
+    exec bash "${self%/*}/lib/command.sh" rollback
+  fi
+  echo "agentbox: error: no build for this system ($os $arch). agentbox runs only on Linux on x86_64 (amd64)." >&2
+  echo "agentbox: if an update installed this version, run: agentbox rollback" >&2
+  echo "agentbox: after the rollback, do not update: the next releases also run only on Linux on x86_64." >&2
+  exit 2
 fi
 
-case "${1:-}" in
-  pi)       shift; exec env AB_AGENT=pi "$SCRIPT_DIR/run.sh" "$@" ;;
-  shell)    shift; exec env AB_AGENT=shell "$SCRIPT_DIR/run.sh" "$@" ;;
-  login)    shift; exec env AB_LOGIN=1 "$SCRIPT_DIR/run.sh" "$@" ;;
-  version)  agentbox_version ;;
-  update)   shift; release_update "$@" ;;
-  rollback) release_rollback ;;
-  setup)
-    shift
-    # shellcheck source=lib/paths.sh
-    source "$SCRIPT_DIR/lib/paths.sh"
-    # shellcheck source=lib/config.sh
-    source "$SCRIPT_DIR/lib/config.sh"
-    for lib in toml convert sidecars mcp mcp-git git-source egress skills pi-extensions setup; do
-      # shellcheck source=/dev/null
-      source "$SCRIPT_DIR/lib/$lib.sh"
-    done
-    toml_python || { toml_no_python "run agentbox setup"; exit 2; }
-    convert_old_files
-    agentbox_setup "$@" ;;
-  uninstall)
-    shift
-    # shellcheck source=lib/paths.sh
-    source "$SCRIPT_DIR/lib/paths.sh"
-    # shellcheck source=lib/config.sh
-    source "$SCRIPT_DIR/lib/config.sh"
-    # shellcheck source=lib/toml.sh
-    source "$SCRIPT_DIR/lib/toml.sh"
-    # shellcheck source=lib/sidecars.sh
-    source "$SCRIPT_DIR/lib/sidecars.sh"
-    # shellcheck source=lib/egress.sh
-    source "$SCRIPT_DIR/lib/egress.sh"
-    # shellcheck source=lib/mcp.sh
-    source "$SCRIPT_DIR/lib/mcp.sh"
-    # shellcheck source=lib/mcp-git.sh
-    source "$SCRIPT_DIR/lib/mcp-git.sh"
-    # shellcheck source=lib/uninstall.sh
-    source "$SCRIPT_DIR/lib/uninstall.sh"
-    agentbox_uninstall "$@" ;;
-  *)        exec "$SCRIPT_DIR/run.sh" "$@" ;;
-esac
+self=$(realpath -- "$0")
+dir=${self%/*}
+
+version=$(head -n1 -- "$dir/VERSION" 2>/dev/null || true)
+if [ -f "$dir/go.mod" ] && ! printf '%s\n' "$version" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+  case ${XDG_CACHE_HOME:-} in
+    /*) cache=$XDG_CACHE_HOME ;;
+    *) cache=$HOME/.cache ;;
+  esac
+  hash=$(printf '%s' "$dir" | sha256sum)
+  build=$cache/agentbox/build/${hash%% *}
+  (umask 077 && mkdir -p -- "$build") && chmod 700 -- "$build"
+  new=$build/new.$$
+  "$dir/build.sh" "$new" || exit
+  sum=$(sha256sum < "$new")
+  bin=$build/agentbox-linux-amd64.${sum%% *}
+  mv -f -- "$new" "$bin"
+  find "$build" -maxdepth 1 -type f -name 'agentbox-linux-amd64.*' -mtime +7 -exec rm -f -- {} + 2>/dev/null || true
+else
+  bin=$dir/bin/agentbox-linux-amd64
+  if [ ! -x "$bin" ]; then
+    echo "agentbox: error: $bin is missing. Install the release again (README, Quick start)." >&2
+    exit 2
+  fi
+fi
+
+# The directory of the bash scripts: the binary of a clone is not in it.
+AGENTBOX_LAUNCHER_ROOT=$dir
+export AGENTBOX_LAUNCHER_ROOT
+# The signals that this process ignores now. The binary ignores them
+# again before it starts bash (cmd/agentbox/main.go, sigIgnEnv).
+AGENTBOX_LAUNCHER_SIGIGN=
+while read -r key value; do
+  if [ "$key" = SigIgn: ]; then AGENTBOX_LAUNCHER_SIGIGN=$value; fi
+done 2>/dev/null < "/proc/$$/status" || true
+export AGENTBOX_LAUNCHER_SIGIGN
+exec "$bin" "$@"

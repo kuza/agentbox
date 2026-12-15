@@ -7,9 +7,51 @@
 #   tests/run.sh mcp_       tests whose name starts with "mcp_"
 #
 # Each test runs in its own scratch directory with a copy of agentbox's code,
-# never the real config.toml or skills/. Needs bash 4+, git, and Python
-# 3.11+ (tomllib) for the TOML reader (lib/toml.sh).
+# never the real config.toml or skills/. Needs bash 4.3+ (wait -n), git,
+# flock, Go (build.sh builds the binary one time for each run), and Python
+# 3.11+ (tomllib) for the TOML reader (lib/toml.sh). Perl
+# is optional: without it, the runner does not reap orphan processes.
 set -uo pipefail
+
+# Some tests leave orphan processes. The kernel gives an orphan to the
+# nearest subreaper, else to PID 1. In a container, PID 1 often does not
+# reap, and the zombies can fill the process table. Thus the runner makes
+# itself a subreaper (prctl PR_SET_CHILD_SUBREAPER), through one re-exec
+# with perl. The flag stays across execve, and bash reaps each child that
+# ends. AB_TESTS_REAPER prevents a second re-exec; the loop below removes
+# it, so a run inside a test does the same for itself.
+if [[ -z "${AB_TESTS_REAPER:-}" ]]; then
+  export AB_TESTS_REAPER=1
+  case "$(uname -m)" in
+    x86_64) prctl_nr=157 ;;
+    aarch64) prctl_nr=167 ;;
+    *) prctl_nr="" ;;
+  esac
+  if [[ -n "$prctl_nr" ]] && command -v perl > /dev/null 2>&1; then
+    exec perl -e '
+      my $nr = 0 + shift;
+      syscall($nr, 36, 1, 0, 0, 0) == 0
+        or print STDERR "tests/run.sh: prctl failed ($!): the runner does not reap orphans.\n";
+      exec { $ARGV[0] } @ARGV or die "tests/run.sh: cannot start $ARGV[0]: $!\n";
+    ' "$prctl_nr" "$BASH" "${BASH_SOURCE[0]}" "$@"
+  fi
+  echo "tests/run.sh: no perl or no prctl number for $(uname -m): the runner does not reap orphans." >&2
+  unset prctl_nr
+fi
+
+# The parent directory of the work directories: AB_TEST_DIR, else
+# agentbox-tests in the cache directory of the user. It must not be in a
+# git repository (see git_part below). AB_TEST_JOBS: the
+# number of tests that run at the same time (default: the number of CPUs).
+# Read both before the loop below removes AB_* and XDG_*.
+TEST_DIR="${AB_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/agentbox-tests}"
+TEST_DIR_NAME="AB_TEST_DIR"
+[[ -n "${AB_TEST_DIR:-}" ]] || TEST_DIR_NAME="AB_TEST_DIR (the default)"
+JOBS="${AB_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "tests/run.sh: AB_TEST_JOBS must be a number of 1 or more, not '$JOBS'." >&2
+  exit 2
+fi
 
 # Nothing from the caller's environment may point the scripts at real files:
 # agentbox's settings, sync-skills.sh's, and the XDG directories (with
@@ -23,9 +65,127 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Nor the settings of the MCP modules: an exported TABULARIS_PORT or
 # GH_OWNERS would change what the tests of that module get.
 while IFS= read -r v; do unset "$v"; done < <(sed -n 's/^\[settings\.\([A-Za-z0-9_]*\)\].*/\1/p' "$ROOT"/mcp/*/module.toml)
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/agentbox-tests.XXXXXX")"
+
+# unsafe_part <dir>: the first part of <dir> (from / to <dir> itself) that
+# fails the owner and mode rule, with the reason. Empty when all parts that
+# exist pass. The rule for each part:
+# - It belongs to the user or to root.
+# - Other users cannot write it.
+# - Its group can write it only when the group is the private group of the
+#   user: the primary group, with the name of the user and no other member.
+private_group() {
+  local user gid name members
+  user="$(id -un)"; gid="$(id -g)"
+  IFS=: read -r name _ _ members < <(getent group "$gid" 2>/dev/null) || return 1
+  [[ "$name" == "$user" && ( -z "$members" || "$members" == "$user" ) ]] || return 1
+  # No other user has the group as the primary group.
+  ! getent passwd 2>/dev/null | awk -F: -v g="$gid" -v u="$user" '$4 == g && $1 != u { f = 1 } END { exit !f }'
+}
+unsafe_part() {
+  local p="" part uid gid mode me my_gid private=0
+  me="$(id -u)"; my_gid="$(id -g)"
+  private_group && private=1
+  local -a parts
+  IFS=/ read -ra parts <<< "$1"
+  for part in / "${parts[@]}"; do
+    [[ -n "$part" ]] || continue
+    p="${p%/}/${part#/}"
+    [[ -e "$p" ]] || return 0
+    [[ -d "$p" ]] || { echo "$p: not a directory"; return 0; }
+    read -r uid gid mode < <(stat -c '%u %g %a' -- "$p")
+    if [[ "$uid" != "$me" && "$uid" != 0 ]]; then
+      echo "$p: it belongs to the user with the id $uid, not to you or root"; return 0
+    fi
+    if (( 8#$mode & 8#002 )); then
+      echo "$p: other users can write it (mode $mode)"; return 0
+    fi
+    if (( 8#$mode & 8#020 )) && ! (( private && gid == my_gid )); then
+      echo "$p: its group can write it (mode $mode), and the group is not your private group"; return 0
+    fi
+  done
+}
+[[ "$TEST_DIR" == /* ]] || TEST_DIR="$PWD/$TEST_DIR"
+TEST_DIR="$(realpath -m -- "$TEST_DIR")"
+# The code under test, and git itself, look for a .git in a directory and
+# in each parent. A repository above TEST_DIR (for example dotfiles in
+# ~/.git) thus changes the results of the tests. Stop before the first test.
+git_part() {  # <dir>: the first .git (directory, file or link) in <dir> or a parent
+  local p="$1"
+  while :; do
+    if [[ -e "${p%/}/.git" || -L "${p%/}/.git" ]]; then echo "${p%/}/.git"; return 0; fi
+    [[ "$p" == / ]] && return 0
+    p="$(dirname -- "$p")"
+  done
+}
+reason="$(git_part "$TEST_DIR")"
+if [[ -n "$reason" ]]; then
+  echo "tests/run.sh: $TEST_DIR_NAME $TEST_DIR is in a git repository: $reason exists." >&2
+  echo "Set AB_TEST_DIR to a directory that has no .git in it and no .git in a parent." >&2
+  exit 2
+fi
+unset reason
+# The check before and after mkdir: mkdir must not write below an unsafe
+# part, and the parts that mkdir makes must pass too.
+for when in before after; do
+  if [[ "$when" == after ]]; then
+    (umask 077 && mkdir -p -- "$TEST_DIR") || { echo "tests/run.sh: cannot make $TEST_DIR_NAME $TEST_DIR" >&2; exit 2; }
+  fi
+  reason="$(unsafe_part "$TEST_DIR")"
+  if [[ -n "$reason" ]]; then
+    echo "tests/run.sh: $TEST_DIR_NAME $TEST_DIR is not safe: $reason." >&2
+    echo "Set AB_TEST_DIR to a directory where each parent belongs to you or root, and no other user can write it." >&2
+    exit 2
+  fi
+done
+unset when reason
+
+# Remove the work directories of old runs that stopped before their end.
+# Only directories that a run of these tests made: each has its lock file,
+# and the run holds the lock until it ends. A run that still goes on keeps
+# its directory.
+for d in "$TEST_DIR"/agentbox-tests.*; do
+  [[ "$d" =~ /agentbox-tests\.[A-Za-z0-9]{6}$ && -d "$d" && ! -L "$d" && -O "$d" && -f "$d/.lock" && ! -L "$d/.lock" ]] || continue
+  flock -n "$d/.lock" true || continue
+  chmod -R u+w -- "$d" 2>/dev/null
+  rm -rf -- "$d"
+done
+WORK="$(mktemp -d "$TEST_DIR/agentbox-tests.XXXXXX")"
+# stop_leftovers: kill each process below this shell, and wait until the
+# kernel removes it. These are the processes that the tests left behind.
+# As the subreaper, this shell is their parent and reaps them. Without
+# this, they go to PID 1 when the runner ends. A process can start a child
+# between the scan and the kill. Thus the scan runs again until no process
+# is left, up to 50 times (about 5 seconds).
+stop_leftovers() {
+  local s line pid ppid p c round
+  local -A kids
+  local -a todo left
+  for (( round = 0; round < 50; round++ )); do
+    kids=(); todo=("$$"); left=()
+    for s in /proc/[0-9]*/stat; do
+      { IFS= read -r line < "$s"; } 2>/dev/null || continue
+      pid="${s#/proc/}"; pid="${pid%/stat}"
+      # The fields after the name: state, then parent id.
+      read -r _ ppid _ <<< "${line##*) }"
+      kids[$ppid]+=" $pid"
+    done
+    while (( ${#todo[@]} )); do
+      p="${todo[0]}"; todo=("${todo[@]:1}")
+      for c in ${kids[$p]-}; do left+=("$c"); todo+=("$c"); done
+    done
+    (( ${#left[@]} )) || return 0
+    kill -KILL "${left[@]}" 2>/dev/null
+    # Bash reaps its children when they end.
+    sleep 0.1
+  done
+}
 # Installed versions are read-only (releases tests): writable again first.
-trap 'chmod -R u+w -- "${WORK:?}" 2>/dev/null; rm -rf -- "${WORK:?}"' EXIT
+trap 'stop_leftovers; chmod -R u+w -- "${WORK:?}" 2>/dev/null; rm -rf -- "${WORK:?}"' EXIT
+# The lock of this run: lock the file first, then give it its name. Thus no
+# other run sees the name without the lock.
+exec {WORK_LOCK}> "$WORK/.lock.new"
+flock -n "$WORK_LOCK" && mv -- "$WORK/.lock.new" "$WORK/.lock" || { echo "tests/run.sh: cannot lock $WORK" >&2; exit 2; }
+mkdir -p "$WORK/logs"
 # The host may have git-guard installed as its git: the tests run the real
 # git, and put git-guard in front only where they test it.
 mkdir -p "$WORK/realgit"
@@ -39,6 +199,17 @@ done
 [[ -e "$WORK/realgit/git" ]] || { echo "tests need git (besides git-guard) in PATH" >&2; exit 1; }
 PATH="$WORK/realgit:$PATH"
 FILTER="${1:-}"
+# The Go binary, built one time for this run from the sources of this
+# clone. Thus a change of the Go sources is in the next run. copy_command
+# copies it into a test. GO_CACHE: the build cache of Go for the builds of
+# the tests, which have their own HOME.
+BIN="$WORK/bin/agentbox-linux-amd64"
+GO_CACHE="$(GOTOOLCHAIN=local go env GOCACHE 2>/dev/null)"
+if ! "$ROOT/build.sh" "$BIN" > "$WORK/logs/build.log" 2>&1; then
+  echo "tests/run.sh: cannot build the Go binary (build.sh):" >&2
+  sed 's/^/  /' "$WORK/logs/build.log" >&2
+  exit 2
+fi
 # The Python of the tests themselves: the first that agentbox would use
 # (lib/toml.sh, toml_python). Ubuntu 22.04 can have python3.11 and no
 # python3. Empty when there is none.
@@ -120,6 +291,13 @@ config() {
   done >> "$CFG/config.toml"
 }
 secrets() { printf '%s\n' "$@" >> "$STUB_DIR/secrets"; }
+# copy_command: the agentbox command in the copy AB: the launcher and the
+# Go binary of this run. setup copies lib/, thus also lib/command.sh.
+copy_command() {
+  cp "$ROOT/agentbox" "$AB/"
+  mkdir -p "$AB/bin"
+  cp "$BIN" "$AB/bin/"
+}
 
 # ab_run [env...] -- [run.sh args...]: run.sh with the stub; output in $T/out,
 # exit status in RC.
@@ -177,20 +355,58 @@ json_keys() {  # <file>: mcpServers keys, space-separated
   "$TEST_PYTHON" -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["mcpServers"]))' "$1"
 }
 
+# run_test <name>: the test in a subshell, in the background of the main
+# loop. Its output goes to logs/<name>.log, and logs/<name>.done marks its
+# end. A call that the podman stand-in refuses (STUB_ERRORS) fails the test,
+# also when the code hides the error of podman.
 run_test() {
-  local name="$1"
-  [[ -n "$FILTER" && "${name#test_}" != "${FILTER#test_}"* ]] && return
-  CURRENT_OK=1
-  echo "  $name"
-  ( "$name" ) > "$WORK/$name.log" 2>&1
-  cat "$WORK/$name.log"
-  if grep -q '^    FAIL' "$WORK/$name.log"; then
-    FAILED=$((FAILED + 1)); FAILURES+=("$name")
-  elif grep -q '^    SKIP: ' "$WORK/$name.log"; then
-    SKIPPED=$((SKIPPED + 1)); SKIPS+=("$name: $(sed -n 's/^    SKIP: //p' "$WORK/$name.log" | head -n1)")
-  else
-    PASSED=$((PASSED + 1))
-  fi
+  local name="$1" log="$WORK/logs/$1"
+  (
+    export STUB_ERRORS="$log.stub"
+    CURRENT_OK=1
+    "$name"
+  ) > "$log.log" 2>&1 < /dev/null
+  if [[ -s "$log.stub" ]]; then
+    echo "    FAIL: the podman stand-in refused these calls:"
+    sed 's/^/      | /' "$log.stub"
+  fi >> "$log.log"
+  : > "$log.done"
+}
+
+# report_done [final]: the output of each test that ended, in the order of
+# the tests. It stops at the first test that has not ended yet. With
+# "final", a test with no end mark is a failure. Its job was killed, or its
+# directory went away. Thus the counts add up to the number of tests. The
+# output of such a test shows where it stopped. A test that did not start
+# (after an interrupt) counts in NOT_RUN.
+report_done() {
+  local name log
+  while (( NEXT < ${#TESTS[@]} )); do
+    name="${TESTS[NEXT]}"; log="$WORK/logs/$name"
+    if [[ ! -e "$log.done" ]]; then
+      [[ "${1:-}" == final ]] || return 0
+      if [[ ! -e "$log.log" ]]; then
+        NOT_RUN=$((NOT_RUN + 1)); NEXT=$((NEXT + 1))
+        continue
+      fi
+      echo "  $name"
+      cat "$log.log" 2>/dev/null
+      echo "    FAIL: no result: the test did not end"
+      FAILED=$((FAILED + 1)); FAILURES+=("$name")
+      NEXT=$((NEXT + 1))
+      continue
+    fi
+    echo "  $name"
+    cat "$log.log"
+    if grep -q '^    FAIL' "$log.log"; then
+      FAILED=$((FAILED + 1)); FAILURES+=("$name")
+    elif grep -q '^    SKIP: ' "$log.log"; then
+      SKIPPED=$((SKIPPED + 1)); SKIPS+=("$name: $(sed -n 's/^    SKIP: //p' "$log.log" | head -n1)")
+    else
+      PASSED=$((PASSED + 1))
+    fi
+    NEXT=$((NEXT + 1))
+  done
 }
 
 # --- run.sh: MCP modules ----------------------------------------------------
@@ -1242,10 +1458,10 @@ test_mcp_git_fetch_no_terminal() {
 }
 
 # slow_ssh: the module jira in AB_MCP, from an ssh:// URL, and a fake ssh
-# (core.sshCommand) that waits 30 seconds. It writes its pid to
+# (core.sshCommand) that waits 120 seconds. It writes its pid to
 # $T/ssh.pid.
 slow_ssh() {
-  printf '%s\n' '#!/bin/sh' "echo \$\$ > '$T/ssh.pid'" 'exec sleep 30' > "$T/bin/slow-ssh"
+  printf '%s\n' '#!/bin/sh' "echo \$\$ > '$T/ssh.pid'" 'exec sleep 120' > "$T/bin/slow-ssh"
   chmod +x "$T/bin/slow-ssh"
   git config --file "$T/home/.gitconfig" core.sshCommand "$T/bin/slow-ssh"
   git_source jira 'url = "ssh://git.ssh.test/jira"'
@@ -1265,7 +1481,8 @@ assert_fetch_stopped() {
     kill "$pid"
     fail "ssh still runs after the signal"
   fi
-  (( $2 < 20 )) || fail "the start waited $2 seconds"
+  # Far below the 120 seconds of the fake ssh: a slow box is no failure.
+  (( $2 < 60 )) || fail "the start waited $2 seconds"
   assert_rc "$1"
   last="$(tr -d '\r' < "$T/out" | grep -v '^ *$' | tail -n1)"
   [[ "$last" == *"agentbox: stopped" ]] || fail "the last line: $last"
@@ -1299,8 +1516,8 @@ test_mcp_git_fetch_slow_stop() {
   printf '%s\n' '#!/bin/bash' \
     'case " $* " in' \
     "  *' clone '*) echo \$\$ > '$T/ssh.pid'" \
-    "    trap 'sleep 2; echo git-end >> \"$T/order\"; exit 143' TERM" \
-    '    sleep 30 & wait; exit 1 ;;' \
+    "    trap 'kill \$!; sleep 2; echo git-end >> \"$T/order\"; exit 143' TERM" \
+    '    sleep 120 & wait; exit 1 ;;' \
     'esac' \
     "exec '$real' \"\$@\"" > "$T/bin/git"
   chmod +x "$T/bin/git"
@@ -3351,7 +3568,7 @@ test_mcp_git_no_consent_mark() {
 # top level of its mcp.sh, not mcp_check. It reads the manifest.
 test_setup_git_no_consent_runs_no_code() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   git_module jira 'format = 1' '[settings.URL]' 'check = "url"' '[[servers]]' 'url = "https://jira.example/mcp"'
   printf '%s\n' "touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; }" > "$GIT_VDIR/mcp.sh"
   rm -f -- "$CFG/mcp.git.d/records/jira.$GIT_TREE.consent"
@@ -3930,11 +4147,15 @@ test_mcp_manifest_module_author_messages() {
 test_mcp_manifest_module_code_starts_a_program() {
   setup "${FUNCNAME[0]}"
   manifest_module a 'format = 1' '[[servers]]' 'name = "a"' 'url = "http://ab-mcp-a:8080/mcp"'
-  printf '%s\n' 'sleep 5 &' 'mcp_check() { echo "A is bad"; }' > "$CFG/mcp.local/a/mcp.sh"
+  # The program waits for a release file, up to 60 seconds. If the check
+  # waits for the program, the program gives up and leaves a mark.
+  printf '%s\n' "( : > '$T/started'; i=0; while [ ! -e '$T/release' ]; do i=\$((i + 1)); [ \$i -lt 600 ] || { : > '$T/gave-up'; exit 0; }; sleep 0.1; done ) &" \
+    'mcp_check() { echo "A is bad"; }' > "$CFG/mcp.local/a/mcp.sh"
   config "AB_MCP=a"
-  SECONDS=0
   ab_run --
-  (( SECONDS < 4 )) || fail "the check waited ${SECONDS}s for a program of the top level of mcp.sh"
+  [[ -e "$T/started" ]] || fail "the program of the top level of mcp.sh did not start"
+  [[ -e "$T/gave-up" ]] && fail "the check waited for a program of the top level of mcp.sh"
+  : > "$T/release"
   assert_skipped a
   assert_out "a' left out of this session: A is bad$"
 }
@@ -4249,10 +4470,11 @@ EOF
   out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
     set -euo pipefail
     source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"
-    # The module "local" has no git rules.
+    # The module "local" has no git rules. The launcher agentbox is not
+    # scanned: it is sh, and its variable does not reach bash.
     while IFS= read -r name; do
       setting_name_reserved "$name" local || echo "not reserved: $name"
-    done < <(code_scan_names "$ROOT/agentbox" "$ROOT/run.sh" "$ROOT"/lib/*.sh; printf '%s\n' "${probes[@]}")
+    done < <(code_scan_names "$ROOT/run.sh" "$ROOT"/lib/*.sh; printf '%s\n' "${probes[@]}")
     local m
     for m in "$ROOT"/mcp/*/module.toml; do
       m="${m%/module.toml}"; m="${m##*/}"
@@ -4656,7 +4878,7 @@ test_convert_broken_old_file_warns() {
   assert_out "bad.conf was not converted to TOML \\(see the warning above\\)"
   grep -q '^podman run' "$STUB_DIR/calls" && fail "containers started without the group"
   # agentbox setup converts too, and shows the corrected file.
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   printf '%s\n' '# a group' 'ok.example' > "$CFG/egress.local.d/bad.conf"
   setup_run "q\n"
   assert_out "egress.local.d/bad.conf -> bad.toml"
@@ -4789,7 +5011,7 @@ setup_numbers() { awk '$1 ~ /^[0-9]+$/ { print $1, $3 }' "$T/out"; }
 # the numbers of the entries do not change.
 test_old_files_item_shows_with_count() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   setup_run "o\nq\n"
   assert_no_out "Remove the old files"
   assert_no_out "o: remove"
@@ -4822,7 +5044,7 @@ test_old_files_item_shows_with_count() {
 # removal acts at once, and the lines of converted.list after it.
 test_old_files_list_and_remove() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   cd "$T" || return
   local e="$CFG/egress.local.d" env="$CFG/env" dot="$T/dotfiles"
   mkdir -p "$e" "$env" "$dot"
@@ -4892,7 +5114,7 @@ $env/repo.env" "converted.list"
 # its old files stay with this reason.
 test_old_files_settings_file_cannot_be_read() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   mkdir -p "$CFG/env"
   printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' > "$CFG/env/repo.conf"
   old_pypi_group
@@ -4908,7 +5130,7 @@ test_old_files_settings_file_cannot_be_read() {
 # Two reasons apply: the first one in the order of the spec shows.
 test_old_files_reason_order() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   cd "$T" || return
   mkdir -p "$T/dot" "$T/rel"
   old_pypi_group
@@ -4931,7 +5153,7 @@ test_old_files_reason_order() {
 # (AB_CONFIG names its .toml file, or AB_ENV_DIR is the settings directory).
 test_old_files_env_file_of_a_repo_stays() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   old_pypi_group
   mkdir -p "$CFG/env"
   printf '%s\n' 'AB_EGRESS=anthropic' > "$CFG/env/repo.env"
@@ -4958,7 +5180,7 @@ test_old_files_env_file_of_a_repo_stays() {
 test_old_files_failed_rm_keeps_the_line() {
   (( EUID )) || { skip "root can remove each file"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   old_pypi_group
   setup_run "q\n"
   chmod a-w "$CFG/egress.local.d"
@@ -5017,7 +5239,7 @@ fifo_setup_end() {
 # output is in $T/out.
 old_files_race() {
   setup "$1"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   old_pypi_group
   setup_run "q\n"
   local old="$CFG/egress.local.d/pypi.conf" holder i
@@ -5408,7 +5630,7 @@ test_llm_local_port_errors() {
 # agentbox setup asks for a port and keeps it as a number in config.toml.
 test_llm_local_port_in_setup() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local e
   e="$(setup_entry AB_LLM_LOCAL_PORT)"
   [[ -n "$e" ]] || { fail "AB_LLM_LOCAL_PORT not in the menu"; return 0; }
@@ -5968,8 +6190,8 @@ test_github_toolsets() {
 # listens on, not the default one, where a real bridge may run.
 tab_setup() {
   setup "$1"
-  TAB_PORT="$(free_port 47900)"
-  TAB_PORT2="$(free_port $((TAB_PORT + 1)))"
+  TAB_PORT="$(free_port)"
+  TAB_PORT2="$(free_port)"
   config "AB_MCP=tabularis" "TABULARIS_PORT=$TAB_PORT"
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/node"
   # npm ci: records the call and installs a stand-in supergateway, or fails
@@ -5990,10 +6212,37 @@ tab_port() {  # <port>: TABULARIS_PORT in config.toml, replacing the one there
   sed -i '/^TABULARIS_PORT =/d' "$CFG/config.toml"
   config "TABULARIS_PORT=$1"
 }
-free_port() {  # <first>: the first port from <first> on that nobody listens on
-  local p="$1"
-  while (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; do p=$((p + 1)); done
-  echo "$p"
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }  # <port>: a program listens on it
+# free_port: a port that nobody listens on, and that no other test of this
+# run gets. The tests run at the same time, thus a counter in $WORK, under
+# a lock, gives each call the next port from 29900 on. Each test that
+# needs a port, also for a listener, gets it here: no test binds port 0.
+free_port() {
+  (
+    flock 9 || exit 1
+    local n p
+    n="$(cat "$WORK/ports.next" 2>/dev/null)"; n="${n:-29900}"
+    p="$n"
+    while port_in_use "$p"; do p=$((p + 1)); done
+    echo "$((p + 1))" > "$WORK/ports.next"
+    echo "$p"
+  ) 9>> "$WORK/ports.lock"
+}
+# hold_port <port>: a listener on 127.0.0.1:<port> for 30 seconds, in the
+# background, with TEST_PYTHON. HOLD_PID is its pid. It returns when the
+# listener is ready, or 1 after 5 seconds.
+hold_port() {
+  "$TEST_PYTHON" -I -c '
+import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen()
+print("ready", flush=True); time.sleep(30)' "$1" > "$T/hold.$1" 2>&1 &
+  HOLD_PID=$!
+  local i
+  for (( i = 0; i < 50; i++ )); do
+    [[ "$(cat "$T/hold.$1")" == ready ]] && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 test_tabularis_wiring() {
@@ -6042,7 +6291,7 @@ test_tabularis_wiring() {
 test_tabularis_defaults() {
   tab_setup "${FUNCNAME[0]}"
   sed -i '/^TABULARIS_PORT =/d' "$CFG/config.toml"
-  if [[ "$(free_port 47821)" != 47821 ]]; then
+  if port_in_use 47821; then
     ab_run AB_TABULARIS_WAIT=0 --
     assert_out "TABULARIS_PORT 47821 on 127.0.0.1 is in use by another program"
     skip "port 47821 is in use, so the test does not start with the default port"
@@ -6163,9 +6412,9 @@ test_tabularis_host_unit_failures() {
 test_tabularis_dead_bridge_not_waited_for() {
   tab_setup "${FUNCNAME[0]}"
   local t0=$SECONDS
-  ab_run AB_TABULARIS_WAIT=30 STUB_RUN_DIES=1 --
+  ab_run AB_TABULARIS_WAIT=120 STUB_RUN_DIES=1 --
   assert_rc 0
-  (( SECONDS - t0 < 10 )) || fail "waited $((SECONDS - t0)) s for a dead bridge"
+  (( SECONDS - t0 < 60 )) || fail "waited $((SECONDS - t0)) s for a dead bridge"
   assert_out "the tabularis bridge does not answer"
 }
 
@@ -6196,19 +6445,17 @@ test_tabularis_key_file_mode() {
 test_tabularis_port_taken() {
   [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11 or newer to hold a port"; return 0; }
   tab_setup "${FUNCNAME[0]}"
-  "$TEST_PYTHON" -I -c '
-import socket, sys, time
-s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
-print(s.getsockname()[1], flush=True); time.sleep(30)' > "$T/port" &
-  local pid=$! i
-  for (( i = 0; i < 50; i++ )); do [[ -s "$T/port" ]] && break; sleep 0.1; done
-  tab_port "$(cat "$T/port")"
+  local port pid
+  port="$(free_port)"
+  hold_port "$port" || fail "no listener on port $port: $(cat "$T/hold.$port")"
+  pid="$HOLD_PID"
+  tab_port "$port"
   # Running from an earlier start, for open sessions.
   printf '%s\n' "ab-mcp-tabularis x" "ab-mcp-tabularis-relay y" >> "$STUB_DIR/running"
   ab_run AB_TABULARIS_WAIT=0 --
   kill "$pid" 2>/dev/null
   assert_skipped tabularis
-  assert_out "TABULARIS_PORT $(cat "$T/port") on 127.0.0.1 is in use by another program"
+  assert_out "TABULARIS_PORT $port on 127.0.0.1 is in use by another program"
   grep -q '^systemd-run' "$STUB_DIR/calls" && fail "bridge started on a taken port"
   grep -qx 'podman rm -f -v ab-mcp-tabularis-relay' "$STUB_DIR/calls" || fail "relay left sending to the other program"
   assert_eq "$(started)" "ab-egress" "sidecars"
@@ -6618,6 +6865,156 @@ test_session_protects_git_dir() {
   assert_eq "$(grep -c . "$CFG/mounted-repos")" 1 "repo recorded once"
 }
 
+# The start records the repository before it checks the modules: a start
+# that stops at the check of AB_MCP has the record.
+test_session_records_repo_before_module_check() {
+  setup "${FUNCNAME[0]}"
+  config 'AB_MCP = ["bad!"]'
+  ab_run --
+  assert_rc 2
+  assert_out "invalid module name 'bad!'"
+  assert_file_has "$CFG/mounted-repos" "^$REPO	$REPO/.git\$"
+}
+
+# A list that the start cannot read stays as it is, and the start stops:
+# a write would lose the other lines.
+test_session_records_unreadable_list() {
+  setup "${FUNCNAME[0]}"
+  local list="$CFG/mounted-repos"
+  printf '%s\t%s\n' "$T/other" none > "$list"
+  chmod 000 "$list"
+  if cat "$list" >/dev/null 2>&1; then chmod 600 "$list"; skip "root reads a file with mode 000"; return 0; fi
+  ab_run --
+  chmod 600 "$list"
+  assert_rc 1
+  assert_out "cannot record $REPO in $list"
+  assert_eq "$(cat "$list")" "$T/other	none" "the list"
+  assert_eq "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.*' ! -name '*.lock')" "" "temporary files"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started"
+}
+
+# A start that refuses the repository does not record it.
+test_session_records_no_refused_repo() {
+  setup "${FUNCNAME[0]}"
+  REPO="$CFG"; ab_run --
+  assert_rc 2
+  assert_out "refusing to mount $CFG"
+  [[ ! -e "$CFG/mounted-repos" ]] || fail "the refused repository is in the list: $(cat "$CFG/mounted-repos")"
+}
+
+# records_pause_awk: a wrapper awk in $T/bin. For a start with
+# TEST_ROLE=a, the awk that reads the list of mounted repositories reads it,
+# writes the PID of its caller to $T/paused, and waits for $T/go. Then it
+# gives what it read.
+records_pause_awk() {
+  local real_awk
+  real_awk="$(command -v awk)"
+  printf '%s\n' '#!/bin/bash' \
+    "if [[ \"\${TEST_ROLE:-}\" == a && \"\$*\" == *mounted-repos* ]]; then" \
+    "  out=\"\$('$real_awk' \"\$@\")\"; rc=\$?" \
+    "  echo \"\$PPID\" > '$T/paused.new'; mv '$T/paused.new' '$T/paused'" \
+    "  while [[ ! -e '$T/go' ]]; do sleep 0.1; done" \
+    "  [[ -n \"\$out\" ]] && printf '%s\n' \"\$out\"; exit \$rc" \
+    "fi" \
+    "exec '$real_awk' \"\$@\"" > "$T/bin/awk"
+  chmod +x "$T/bin/awk"
+}
+
+# records_start <role> <repo>: run.sh for <repo> in the background, with
+# TEST_ROLE=<role>. The output goes to $T/out-<role>, the status to
+# $T/rc-<role>. Sets REC_PID.
+records_start() {
+  ( env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 TEST_ROLE="$1" \
+      timeout 60 bash "$AB/run.sh" "$2" > "$T/out-$1" 2>&1 < /dev/null
+    echo "$?" > "$T/rc-$1" ) &
+  REC_PID=$!
+}
+
+# records_wait_paused: waits until start A reads the list (records_pause_awk).
+records_wait_paused() {
+  local i
+  for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] && return 0
+  fail "start A did not read the list"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  return 1
+}
+
+# Two starts at the same time both add their repository to the list of
+# mounted repositories. Start A reads the list under the lock and waits.
+# Then start B comes to the lock, or, with no lock, writes the list. When
+# A writes, B reads the list again or loses its line. The bad module name
+# stops both starts after the record, before podman: the two starts do not
+# share the state of the podman stand-in.
+test_session_records_two_starts() {
+  setup "${FUNCNAME[0]}"
+  local list="$CFG/mounted-repos" r2="$T/repo2" real_flock a b i
+  mkdir -p "$r2/.git/hooks"
+  touch "$r2/.git/config"
+  config 'AB_MCP = ["bad!"]'
+  # The list has a line of another directory and an old line of $REPO.
+  printf '%s\t%s\n' "$T/other" none "$REPO" none > "$list"
+  records_pause_awk
+  real_flock="$(command -v flock)"
+  printf '%s\n' '#!/bin/bash' \
+    "if [[ \"\${TEST_ROLE:-}\" == b && \"\$(readlink \"/proc/\$\$/fd/\${*: -1}\" 2>/dev/null)\" == */mounted-repos.lock ]]; then touch '$T/b-waits'; fi" \
+    "exec '$real_flock' \"\$@\"" > "$T/bin/flock"
+  chmod +x "$T/bin/flock"
+  records_start a "$REPO"; a=$REC_PID
+  records_wait_paused || { touch "$T/go"; wait "$a"; return 0; }
+  records_start b "$r2"; b=$REC_PID
+  for i in $(seq 300); do [[ -e "$T/b-waits" || -e "$T/rc-b" ]] && break; sleep 0.1; done
+  [[ -e "$T/b-waits" || -e "$T/rc-b" ]] || fail "start B did not come to the lock"$'\n'"$(sed 's/^/      | /' "$T/out-b")"
+  touch "$T/go"
+  wait "$a" "$b"
+  assert_eq "$(cat "$T/rc-a" 2>/dev/null)" 2 "the status of start A"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  assert_eq "$(cat "$T/rc-b" 2>/dev/null)" 2 "the status of start B"$'\n'"$(sed 's/^/      | /' "$T/out-b")"
+  grep -q "invalid module name 'bad!'" "$T/out-b" || fail "start B did not stop at the module name"$'\n'"$(sed 's/^/      | /' "$T/out-b")"
+  assert_eq "$(sort "$list")" "$(printf '%s\t%s\n' "$T/other" none "$REPO" "$REPO/.git" "$r2" "$r2/.git" | sort)" "the list"
+}
+
+# A signal while the start holds the lock stops the start. The list stays
+# as it was, and the temporary file goes.
+test_session_records_signal_leaves_no_temp_file() {
+  setup "${FUNCNAME[0]}"
+  local list="$CFG/mounted-repos" a
+  printf '%s\t%s\n' "$T/other" none > "$list"
+  records_pause_awk
+  records_start a "$REPO"; a=$REC_PID
+  records_wait_paused || { touch "$T/go"; wait "$a"; return 0; }
+  [[ -n "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.??????')" ]] || fail "setup: no temporary file while the start holds the lock"
+  kill -TERM "$(cat "$T/paused")"
+  touch "$T/go"
+  wait "$a"
+  assert_eq "$(cat "$T/rc-a" 2>/dev/null)" 1 "the status of the start"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  grep -q "cannot record $REPO in $list" "$T/out-a" || fail "no error about the record"$'\n'"$(sed 's/^/      | /' "$T/out-a")"
+  assert_eq "$(cat "$list")" "$T/other	none" "the list"
+  assert_eq "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.*' ! -name '*.lock')" "" "temporary files"
+}
+
+# The start records the repository before the sync of the modules from git:
+# each git command of the sync sees the line of the repository.
+test_session_records_repo_before_git_sync() {
+  setup "${FUNCNAME[0]}"
+  local real_git
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config 'AB_MCP = ["bad!"]'
+  real_git="$(command -v git)"
+  printf '%s\n' '#!/bin/bash' \
+    "if [[ \"\$*\" == *git.test* ]]; then" \
+    "  if grep -qs \"^$REPO	\" '$CFG/mounted-repos'; then r=yes; else r=no; fi" \
+    "  echo \"\$r \$*\" >> '$T/git-calls'" \
+    "fi" \
+    "exec '$real_git' \"\$@\"" > "$T/bin/git"
+  chmod +x "$T/bin/git"
+  ab_run --
+  assert_rc 2
+  assert_out "invalid module name 'bad!'"
+  [[ -s "$T/git-calls" ]] || fail "setup: the sync ran no git command for git.test"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  grep -q '^no ' "$T/git-calls" && fail "a git command of the sync ran before the record:"$'\n'"$(sed 's/^/      | /' "$T/git-calls")"
+  assert_file_has "$CFG/mounted-repos" "^$REPO	$REPO/.git\$"
+}
+
 # --- review 2: smaller fixes ---
 
 test_config_trailing_comments() {
@@ -6701,6 +7098,331 @@ test_updates_read_records_like_run_sh() {
   assert_no_out "update available: skills"
 }
 
+# --- the agentbox command: the launcher, the Go binary, lib/command.sh ---
+
+# fake_run_sh: a run.sh that shows what it got: its process id, the
+# arguments, the settings that the command gives, an exported variable,
+# stdin, and a line on stderr. It ends with exit status 7.
+fake_run_sh() {
+  cat > "$AB/run.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "pid $$"
+printf 'arg <%s>\n' "$@"
+echo "agent ${AB_AGENT:-none} login ${AB_LOGIN:-none} probe ${PROBE_VAR:-none}"
+echo "stdin $(cat)"
+echo "on stderr" >&2
+exit 7
+EOF
+  chmod +x "$AB/run.sh"
+}
+
+# The command gives each start to run.sh with exec, through the launcher,
+# the binary and lib/command.sh: run.sh has the process of the command
+# (thus also its signals), the arguments, the environment, stdin, stdout
+# and stderr, and its exit status is the status of the command.
+test_command_gives_all_to_run_sh() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  fake_run_sh
+  local word agent login pid
+  for word in "" pi shell login; do
+    case "$word" in
+      pi|shell) agent="$word" login=none ;;
+      login) agent=none login=1 ;;
+      *) agent=none login=none ;;
+    esac
+    env HOME="$T/home" PATH="$T/bin:$PATH" PROBE_VAR='a  b' \
+      "$AB/agentbox" ${word:+"$word"} "$REPO" "x y" "" $'l1\nl2' <<< "in data" > "$T/out" 2> "$T/err" &
+    pid=$!
+    wait "$pid"
+    RC=$?
+    assert_rc 7
+    assert_eq "$(sed -n 1p "$T/out")" "pid $pid" "the process of '$word' (exec, not a child)"
+    assert_eq "$(sed -n '2,6p' "$T/out")" "arg <$REPO>"$'\n'"arg <x y>"$'\n'"arg <>"$'\n'"arg <l1"$'\n'"l2>" "the arguments of '$word'"
+    assert_out "^agent $agent login $login probe a  b$"
+    assert_out "^stdin in data$"
+    assert_eq "$(cat "$T/err")" "on stderr" "stderr of '$word'"
+    assert_no_out AGENTBOX_LAUNCHER_SIGIGN
+  done
+  # The variables of the launcher do not reach bash. Bash gets the path of
+  # the binary, not a value from the caller.
+  printf '%s\n' '#!/usr/bin/env bash' 'env' > "$AB/run.sh"
+  printf '%s\n' 'echo "the run.sh of AB"' >> "$AB/run.sh"
+  env HOME="$T/home" PATH="$T/bin:$PATH" AGENTBOX_BINARY=/wrong AGENTBOX_LAUNCHER_ROOT=/wrong "$AB/agentbox" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  assert_no_out '^AGENTBOX_LAUNCHER_'
+  assert_out '^the run.sh of AB$'
+  assert_eq "$(grep '^AGENTBOX_BINARY=' "$T/out")" "AGENTBOX_BINARY=$AB/bin/agentbox-linux-amd64" "the binary for bash"
+}
+
+# The other commands of today, through the binary, in a copy with the
+# VERSION of a clone.
+test_command_version_update_rollback_in_a_copy() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  cp "$ROOT/VERSION" "$AB/"
+  ab_cmd "$AB/agentbox" version
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" dev "version"
+  ab_cmd "$AB/agentbox" update --yes
+  assert_rc 2
+  assert_out "is a clone \\($AB\\), not an installed version"
+  # With no file "previous", the rollback of today stops with status 1
+  # and no message (set -e on the cat in release_rollback).
+  ab_cmd "$AB/agentbox" rollback
+  assert_rc 1
+  # bash on the launcher, as tests and old notes do it.
+  ab_cmd bash "$AB/agentbox" version
+  assert_eq "$(cat "$T/out")" dev "version with bash"
+}
+
+# A signal to the command reaches run.sh. A signal that the caller ignores
+# stays ignored in run.sh, as with no binary between them. The Go runtime
+# would catch it, and execve would set it back to the default.
+test_command_passes_signals() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  cat > "$AB/run.sh" <<EOF
+#!/usr/bin/env bash
+sed -n 's/^SigIgn:[[:space:]]*//p' /proc/\$\$/status
+trap 'echo "got TERM"; exit 0' TERM
+touch "$T/ready"
+while :; do sleep 0.1; done
+EOF
+  local pid i direct
+  # USR2 and QUIT ignored by the caller.
+  ( trap '' USR2 QUIT; exec env HOME="$T/home" PATH="$T/bin:$PATH" "$AB/agentbox" ) > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 200; i++ )); do [[ -e "$T/ready" ]] && break; sleep 0.05; done
+  [[ -e "$T/ready" ]] || fail "run.sh did not start"
+  kill -TERM "$pid"
+  wait "$pid"
+  RC=$?
+  assert_rc 0
+  assert_out "^got TERM$"
+  # The same mask as run.sh started directly in the same way.
+  rm -f "$T/ready"
+  ( trap '' USR2 QUIT; exec bash "$AB/run.sh" ) > "$T/direct" 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 200; i++ )); do [[ -e "$T/ready" ]] && break; sleep 0.05; done
+  kill -TERM "$pid"
+  wait "$pid"
+  direct="$(head -n1 "$T/direct")"
+  assert_eq "$(head -n1 "$T/out")" "$direct" "the ignored signals (SigIgn)"
+  (( 16#$direct & (1 << 11) )) || fail "USR2 not ignored in the check itself: $direct"
+}
+
+# agentbox internal: a dispatcher for the commands that bash calls. An
+# unknown command fails with its name and the list of commands.
+test_command_internal_dispatcher() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  ab_cmd "$AB/agentbox" internal nosuch
+  assert_rc 2
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: echo$"
+  assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
+  ab_cmd "$AB/agentbox" internal
+  assert_rc 2
+  assert_out "agentbox internal: no command"
+  assert_out "give it as a path: agentbox \\./internal$"
+  ab_cmd "$AB/agentbox" internal echo a "b c"
+  assert_rc 0
+  assert_eq "$(tr '\0' '|' < "$T/out")" "a|b c|" "the record stream"
+}
+
+# internal_records (lib/internal.sh) reads the records of a Go internal
+# command in the form of the TOML reader: fields that end with a NUL.
+test_command_internal_records() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local out
+  export AGENTBOX_BINARY="$AB/bin/agentbox-linux-amd64"
+  out="$( SCRIPT_DIR="$AB"
+    set -euo pipefail
+    source "$AB/lib/internal.sh"
+    show() { printf '[%s]' "$@"; echo; }
+    internal_records 3 show echo value 'a b' $'line 1\nline 2' error "" 'é \ $x'
+    echo "end"
+  )"
+  assert_eq "$out" "[value][a b][line 1"$'\n'"line 2]"$'\n'"[error][][é \\ \$x]"$'\n'"end" "the records"
+  # The handler keeps the stdin of the caller.
+  out="$( SCRIPT_DIR="$AB"
+    source "$AB/lib/internal.sh"
+    show() { local line; read -r line; echo "$1 $line"; }
+    internal_records 1 show echo a b c <<< $'in 1\nin 2\nin 3'
+  )"
+  assert_eq "$out" "a in 1"$'\n'"b in 2"$'\n'"c in 3" "stdin in the handler"
+  # The output ends inside a record.
+  out="$( SCRIPT_DIR="$AB"
+    source "$AB/lib/internal.sh"
+    show() { printf '[%s]' "$@"; echo; }
+    internal_records 2 show echo a b c 2>&1
+    echo "rc $?"
+  )"
+  assert_eq "$out" "[a][b]"$'\n'"error: agentbox internal echo: the output ends inside a record (1 of 2 fields)"$'\n'"rc 2" "a part of a record"
+  # A failed command: its status, and no record.
+  out="$( SCRIPT_DIR="$AB"
+    source "$AB/lib/internal.sh"
+    show() { echo "record $*"; }
+    internal_records 1 show nosuch 2>/dev/null
+    echo "rc $?"
+  )"
+  assert_eq "$out" "rc 2" "a failed command"
+  # A failed handler stops the reading, with its status.
+  out="$( SCRIPT_DIR="$AB"
+    source "$AB/lib/internal.sh"
+    show() { echo "record $*"; [[ "$1" != b ]] || return 5; }
+    internal_records 1 show echo a b c
+    echo "rc $?"
+  )"
+  assert_eq "$out" "record a"$'\n'"record b"$'\n'"rc 5" "a failed handler"
+  # A handler that exits, and a finished read, leave no file.
+  mkdir -p "$T/tmp"
+  out="$( SCRIPT_DIR="$AB"; export TMPDIR="$T/tmp"
+    source "$AB/lib/internal.sh"
+    show() { echo "record $*"; }
+    internal_records 1 show echo a
+    stop() { exit 3; }
+    internal_records 1 stop echo b
+    echo "not here"
+  )"
+  assert_eq "$out" "record a" "the exit of a handler"
+  assert_eq "$(ls -A "$T/tmp")" "" "files of the records"
+  # With no binary from the command (./run.sh in a clone).
+  out="$( SCRIPT_DIR="$AB"; unset AGENTBOX_BINARY
+    source "$AB/lib/internal.sh"
+    show() { echo "record $*"; }
+    internal_records 1 show echo a 2>&1
+    echo "rc $?"
+  )"
+  assert_eq "$out" "error: no agentbox binary (AGENTBOX_BINARY=''); start this through the agentbox command"$'\n'"rc 2" "no binary"
+}
+
+# On another system, the launcher stops and names the system.
+test_command_other_system() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  mkdir -p "$T/uname"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$T/uname/uname"
+  chmod +x "$T/uname/uname"
+  # Only uname in PATH: the check comes before the other commands.
+  ab_cmd env PATH="$T/uname" "$AB/agentbox" version
+  assert_rc 2
+  assert_out "^agentbox: error: no build for this system \\(Darwin arm64\\)\\. agentbox runs only on Linux on x86_64 \\(amd64\\)\\.$"
+  # A release with no binary.
+  rm -f "$AB/bin/agentbox-linux-amd64"
+  ab_cmd "$AB/agentbox" version
+  assert_rc 2
+  assert_out "agentbox-linux-amd64 is missing\\. Install the release again"
+}
+
+# clone_copy: a clone in C ($T/clone) with the Go sources, the bash
+# scripts, and a run.sh that reads records from the binary.
+clone_copy() {
+  C="$T/clone"
+  mkdir -p "$C"
+  cp -R "$ROOT/agentbox" "$ROOT/build.sh" "$ROOT/go.mod" "$ROOT/cmd" "$ROOT/internal" "$ROOT/lib" "$ROOT/VERSION" "$C/"
+  [[ -e "$ROOT/go.sum" ]] && cp "$ROOT/go.sum" "$C/"
+  [[ -d "$ROOT/vendor" ]] && cp -R "$ROOT/vendor" "$C/"
+  cat > "$C/run.sh" <<'EOF'
+#!/usr/bin/env bash
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/internal.sh"
+show() { echo "record $1"; }
+internal_records 1 show echo from-go
+echo "binary $AGENTBOX_BINARY"
+EOF
+  chmod +x "$C/run.sh"
+}
+
+# A clone: at each start, the launcher builds the binary outside the clone
+# (in the cache, with owner-only modes), and runs that build. It never
+# runs a binary in the clone, also a newer one. With no Go, it stops and
+# says what to do.
+test_command_clone_builds_the_binary() {
+  setup "${FUNCNAME[0]}"
+  clone_copy
+  local build hash ino bin1 bin2
+  hash="$(printf '%s' "$C" | sha256sum)"
+  build="$T/home/.cache/agentbox/build/${hash%% *}"
+  # A planted binary in the clone, with a time in the future.
+  mkdir -p "$C/bin"
+  printf '%s\n' '#!/bin/sh' "touch '$T/planted'" > "$C/bin/agentbox-linux-amd64"
+  chmod +x "$C/bin/agentbox-linux-amd64"
+  touch -d '+1 day' "$C/bin/agentbox-linux-amd64"
+  ab_cmd env GOCACHE="$GO_CACHE" "$C/agentbox" version
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" dev "version"
+  [[ -e "$T/planted" ]] && fail "the binary in the clone ran"
+  # The build has the sha256 of the binary in its name.
+  bin1="$(compgen -G "$build/agentbox-linux-amd64.*")"
+  hash="$(sha256sum < "$bin1")"
+  assert_eq "$bin1" "$build/agentbox-linux-amd64.${hash%% *}" "the name of the build"
+  assert_eq "$(stat -c %a "$build")" 700 "the mode of the build directory"
+  assert_eq "$(stat -c %a "$bin1")" 700 "the mode of the binary"
+  # Bash finds the bash scripts of the clone and the binary of the build.
+  ab_cmd env GOCACHE="$GO_CACHE" "$C/agentbox" .
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" "record from-go"$'\n'"binary $bin1" "the run.sh of the clone"
+  # Each start builds: a new file, with no change of a source.
+  ino="$(stat -c %i "$bin1")"
+  ab_cmd env GOCACHE="$GO_CACHE" "$C/agentbox" version
+  assert_rc 0
+  [[ "$(stat -c %i "$bin1")" != "$ino" ]] || fail "no build at the second start"
+  [[ -e "$T/planted" ]] && fail "the binary in the clone ran"
+  # A change of the Go sources gives a new build under a new name. The
+  # build of a running session stays.
+  printf '%s\n' 'package main' '' 'func init() { internalCommands["probe"] = internalEcho }' > "$C/cmd/agentbox/probe.go"
+  ab_cmd env GOCACHE="$GO_CACHE" "$C/agentbox" .
+  assert_rc 0
+  bin2="$(sed -n 's/^binary //p' "$T/out")"
+  [[ "$bin2" != "$bin1" && -x "$bin2" ]] || fail "no new build: $bin2"
+  [[ -x "$bin1" ]] || fail "the build of the running session went"
+  # A build that no start used for 7 days goes; the current one stays.
+  touch -d '-8 days' "$bin1"
+  ab_cmd env GOCACHE="$GO_CACHE" "$C/agentbox" version
+  assert_rc 0
+  [[ -e "$bin1" ]] && fail "the old build stays"
+  [[ -x "$bin2" ]] || fail "the current build went"
+  assert_eq "$(ls "$build")" "${bin2##*/}" "the files of the build directory"
+  # With no go in PATH.
+  local d p=""
+  local -a dirs
+  IFS=: read -ra dirs <<< "$PATH"
+  for d in "${dirs[@]}"; do
+    [[ -x "$d/go" ]] || p+="${p:+:}$d"
+  done
+  if [[ -x "$(PATH="$p" command -v bash)" && -z "$(PATH="$p" command -v go)" ]]; then
+    ab_cmd env PATH="$p" "$C/agentbox" version
+    assert_rc 2
+    assert_out "builds its Go binary at each start, and there is no go command"
+    assert_out "Install Go 1\\.[0-9]+ or newer"
+    assert_no_out "^dev$"
+    [[ -e "$T/planted" ]] && fail "the binary in the clone ran"
+  else
+    skip "go is in a directory of PATH with bash: no test with no go"
+  fi
+  return 0
+}
+
+# A release never builds: also with Go sources newer than its binary, and
+# a build.sh that would fail.
+test_command_release_never_builds() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  echo v1.2.3 > "$AB/VERSION"
+  cp "$ROOT/go.mod" "$AB/"
+  printf '%s\n' '#!/bin/sh' "touch '$T/built'" 'exit 1' > "$AB/build.sh"
+  chmod +x "$AB/build.sh"
+  touch -d '+1 day' "$AB/go.mod"
+  ab_cmd "$AB/agentbox" version
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" v1.2.3 "version"
+  [[ -e "$T/built" ]] && fail "the release ran build.sh"
+  return 0
+}
+
 # --- releases: install, update with real SSH signatures, rollback --------
 
 # KEY signs releases; $T/rel holds them; $T/api is a fake GitHub API.
@@ -6716,6 +7438,10 @@ make_release() {
   local v="$1" pubkey="${2:-$KEY.pub}" d="$T/rel/agentbox-$1"
   mkdir -p "$d"
   (cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$d")
+  # The binary is not in git: the build of this run, as the release
+  # archive has it.
+  mkdir -p "$d/bin"
+  cp "$BIN" "$d/bin/"
   echo "$v" > "$d/VERSION"
   printf 'test namespaces="agentbox-release" %s\n' "$(cut -d' ' -f1,2 "$pubkey")" > "$d/release/allowed_signers"
   printf '## %s\n\n- changes of %s\n\n' "$v" "$v" > "$d/CHANGELOG.md"
@@ -6736,6 +7462,519 @@ ab_cmd() {
   RC=$?
 }
 current_version() { basename "$(readlink "$T/home/.local/share/agentbox/current")"; }
+
+# archive_repo <version> [notag]: R, a git repository with one commit on
+# main. The commit has the files of this clone that git tracks or could
+# track, with KEY in release/allowed_signers. The commit has the tag
+# <version>, except with notag.
+archive_repo() {
+  R="$T/repo-$1"
+  mkdir -p "$R"
+  (cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 cp --parents -t "$R")
+  # Not a binary of a clone from an older build.sh.
+  rm -rf -- "$R/bin"
+  printf 'test namespaces="agentbox-release" %s\n' "$(cut -d' ' -f1,2 "$KEY.pub")" > "$R/release/allowed_signers"
+  printf '## %s\n\n- changes of %s\n\n' "$1" "$1" > "$R/CHANGELOG.md"
+  git -C "$R" init -q -b main
+  git -C "$R" add -A
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -m all
+  [[ "${2:-}" == notag ]] || git -C "$R" tag "$1"
+}
+# build_archive <args...>: release/build-archive.sh of R, with the podman
+# stand-in. The stand-in builds the binary with the Go of the host.
+build_archive() {
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" bash "$R/release/build-archive.sh" "$@" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+}
+
+# Two builds of one commit give the same bytes, also with another umask,
+# time zone and temporary directory. The archive has the files that older
+# versions read, the binary, and a fixed form.
+test_release_archive_same_bytes() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.1.0
+  local a="$T/a/agentbox-v1.1.0.tar.gz" b="$T/b/agentbox-v1.1.0.tar.gz" list mtime pin
+  build_archive v1.1.0 "$a"
+  assert_rc 0
+  assert_eq "$(tail -n1 "$T/out")" "$(sha256sum < "$a" | cut -d' ' -f1)" "the printed checksum"
+  pin="$(sed -n 's/^GO_IMAGE=//p' "$R/release/build-archive.sh")"
+  # The one podman call, flag by flag: no network, the tree read-only, no
+  # proxy for Go, the user and the cache fixed, the pinned image.
+  local stage call
+  stage="$(sed -n 's#^podman run .* -v \([^ ]*\)/tree:/src:ro,Z .*#\1#p' "$STUB_DIR/calls")"
+  call="podman run --rm --network=none --userns=host --user 0:0 -e GOPROXY=off -e GOCACHE=/tmp/go-build"
+  call+=" -v $stage/tree:/src:ro,Z -v $stage/out:/out:Z --entrypoint /src/agentbox-v1.1.0/release/build-archive.sh"
+  call+=" $pin --in-container /src/agentbox-v1.1.0 /out $(git -C "$R" log -1 --format=%ct)"
+  [[ -n "$stage" ]] || fail "no read-only /src mount in the podman call"
+  assert_eq "$(cat "$STUB_DIR/calls")" "$call" "the podman call"
+  mkdir -p "$T/tmp2"
+  : > "$STUB_DIR/calls"
+  # The second build: another umask, time zone, temporary directory and
+  # locale, and a git config that converts line ends.
+  git -C "$R" config core.autocrlf true
+  git -C "$R" config core.eol crlf
+  # And a global attributes file that removes a file and converts line ends.
+  mkdir -p "$T/home/.config/git"
+  printf '%s\n' 'README.md export-ignore' '* text eol=crlf' > "$T/home/.config/git/attributes"
+  env HOME="$T/home" PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" TZ=Pacific/Kiritimati TMPDIR="$T/tmp2" LC_ALL=C.UTF-8 \
+    bash -c 'umask 077; exec bash "$@"' _ "$R/release/build-archive.sh" v1.1.0 "$b" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  cmp -s "$a" "$b" || fail "two builds differ"
+  # The form of the entries.
+  mtime="$(TZ=UTC date -d "@$(git -C "$R" log -1 --format=%ct)" '+%Y-%m-%d %H:%M')"
+  list="$(TZ=UTC tar -tvzf "$a")"
+  # Into a variable first: with pipefail, a pipe into head can hide a fail.
+  local bad names
+  bad="$(grep -vE "^[-d]rw[-x]r-[-x]r-[-x] 0/0 +[0-9]+ $mtime agentbox-v1\\.1\\.0/" <<<"$list" || true)"
+  [[ -z "$bad" ]] || fail "entries with another form: $(head -n3 <<<"$bad")"
+  # Name order in each directory: the order of the full names when "/"
+  # comes before each other character.
+  names="$(tar -tzf "$a" | sed 's#/$##')"
+  assert_eq "$names" "$(tr '/' '\001' <<<"$names" | LC_ALL=C sort | tr '\001' '/')" "the order of the entries"
+  assert_eq "$(sed -n 's/.* \(agentbox-v1\.1\.0\/bin\/.*\)/\1/p' <<<"$list" | paste -sd' ')" \
+    "agentbox-v1.1.0/bin/ agentbox-v1.1.0/bin/agentbox-linux-amd64" "bin/"
+  grep -qE '^-rwxr-xr-x .* agentbox-v1\.1\.0/bin/agentbox-linux-amd64$' <<<"$list" || fail "the binary is not executable"
+  grep -qE '^-rwxr-xr-x .* agentbox-v1\.1\.0/agentbox$' <<<"$list" || fail "the launcher is not executable"
+  grep -qE '^-rw-r--r-- .* agentbox-v1\.1\.0/VERSION$' <<<"$list" || fail "VERSION"
+  # The tree of git archive: each file that git tracks, and no other.
+  assert_eq "$(sed -n 's/^-.* agentbox-v1\.1\.0\///p' <<<"$list" | grep -vx 'bin/agentbox-linux-amd64' | LC_ALL=C sort)" \
+    "$(git -C "$R" ls-files | LC_ALL=C sort)" "the files"
+  assert_eq "$(tar -xzOf "$a" agentbox-v1.1.0/VERSION)" v1.1.0 "VERSION (export-subst)"
+  # The binary of the archive is the build of its tree.
+  "$ROOT/build.sh" "$T/ref" > /dev/null 2>&1
+  tar -xzOf "$a" agentbox-v1.1.0/bin/agentbox-linux-amd64 | cmp -s - "$T/ref" || fail "the binary is not the build of the tree"
+  # gzip: no file name (FLG 0) and no time (MTIME 0).
+  assert_eq "$(head -c8 "$a" | od -An -tx1 | tr -d ' \n')" 1f8b080000000000 "the gzip header"
+}
+
+# An older agentbox updates to the new archive, starts its binary, and
+# rolls back. The update code of the older version is lib/release.sh,
+# which the Go core does not change.
+test_release_archive_update_and_rollback() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  assert_rc 0
+  archive_repo v1.1.0
+  build_archive v1.1.0 "$T/rel/agentbox-v1.1.0.tar.gz"
+  assert_rc 0
+  ssh-keygen -q -Y sign -f "$KEY" -n agentbox-release "$T/rel/agentbox-v1.1.0.tar.gz"
+  mkdir -p "$T/api/repos/kuza/agentbox/releases"
+  printf '{"tag_name": "%s", "assets": [{"browser_download_url": "file://%s"}, {"browser_download_url": "file://%s"}]}\n' \
+    v1.1.0 "$T/rel/agentbox-v1.1.0.tar.gz" "$T/rel/agentbox-v1.1.0.tar.gz.sig" > "$T/api/repos/kuza/agentbox/releases/latest"
+  ab_cmd agentbox update --yes
+  assert_rc 0
+  assert_out "v1.0.0 -> v1.1.0 \(signature verified\)"
+  ab_cmd agentbox version
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" v1.1.0 "version after the update"
+  [[ -x "$T/home/.local/share/agentbox/versions/v1.1.0/bin/agentbox-linux-amd64" ]] || fail "no binary in the installed version"
+  ab_cmd agentbox rollback
+  assert_rc 0
+  ab_cmd agentbox version
+  assert_eq "$(cat "$T/out")" v1.0.0 "version after the rollback"
+}
+
+# transition [env...]: tests/transition.sh of R (the transition job of
+# box.yml), with $T/work and REPO. The podman stand-in builds the archive
+# and runs the sessions. $T/api is the API with the previous release.
+transition() {
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" \
+    AB_CHECK_UPDATES=0 AB_RELEASE_API="file://$T/api" STUB_SESSION_RC=0 "$@" \
+    bash "$R/tests/transition.sh" "$T/work" "$REPO" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+}
+
+# The transition job: the previous release from the API, the update by its
+# code to the archive of HEAD, the rollback, and a start after each step.
+# The throwaway key is in the trusted keys of the previous release only
+# for the update.
+test_release_transition() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  # Each command of the previous release writes the token that it gets.
+  printf '%s\n' 'echo "${GH_TOKEN-unset}" >> "$HOME/token.seen"' >> "$T/rel/agentbox-v1.0.0/lib/release.sh"
+  pack v1.0.0
+  archive_repo v1.0.1 notag
+  transition GH_TOKEN=secret-token
+  assert_rc 0
+  # install.sh, version, update, rollback and the starts of the previous
+  # release: none gets the token.
+  [[ -s "$T/home/token.seen" ]] || fail "the previous release wrote no token.seen"
+  assert_eq "$(sort -u "$T/home/token.seen")" unset "the token in the previous release"
+  assert_out "^transition: previous release: v1\\.0\\.0$"
+  assert_out "v1\\.0\\.0 -> v1\\.0\\.1 \\(signature verified\\)"
+  assert_out "^agentbox: now v1\\.0\\.1$"
+  assert_out "^agentbox: now v1\\.0\\.0$"
+  # The stand-in ends the output of a session with no new line.
+  assert_out "transition: passed: install v1\\.0\\.0, update to v1\\.0\\.1, rollback to v1\\.0\\.0, a start after each$"
+  # Three sessions: after the install, the update and the rollback.
+  assert_eq "$(grep -o 'STUB-SESSION-END' "$T/out" | wc -l)" 3 "the sessions"
+  assert_eq "$(current_version)" v1.0.0 "current"
+  local d="$T/home/.local/share/agentbox/versions"
+  [[ -x "$d/v1.0.1/bin/agentbox-linux-amd64" ]] || fail "no binary in the new version"
+  assert_eq "$(tar -xzOf "$T/work/new/agentbox-v1.0.1.tar.gz" agentbox-v1.0.1/VERSION)" v1.0.1 "VERSION of the new archive"
+  # The trusted keys of the previous release: the same content and mode.
+  cmp -s "$d/v1.0.0/release/allowed_signers" "$T/rel/agentbox-v1.0.0/release/allowed_signers" \
+    || fail "the trusted keys of v1.0.0 changed"
+  assert_eq "$(stat -c %a "$d/v1.0.0/release/allowed_signers")" 444 "the mode of the trusted keys"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags of R"
+  grep -q secret-token "$T/out" "$STUB_DIR/calls" && fail "the token is in the output or a podman call"
+  return 0
+}
+
+# A missing previous release is a failure, not a skip.
+test_release_transition_needs_previous_release() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.0.1 notag
+  transition
+  assert_rc 1
+  assert_out "^transition: error: no previous release: the API gives no latest release of kuza/agentbox$"
+  [[ -e "$T/home/.local/bin/agentbox" ]] && fail "agentbox installed"
+  # An answer with no archive.
+  mkdir -p "$T/api/repos/kuza/agentbox/releases"
+  echo '{"tag_name": "v1.0.0", "assets": []}' > "$T/api/repos/kuza/agentbox/releases/latest"
+  rm -rf -- "$T/work"
+  transition
+  assert_rc 1
+  assert_out "^transition: error: no previous release: the latest release of kuza/agentbox has no version tag, archive or signature$"
+  [[ -e "$T/home/.local/bin/agentbox" ]] && fail "agentbox installed"
+  return 0
+}
+
+# A previous release that the trusted keys of the clone did not sign is
+# not installed.
+test_release_transition_verifies_previous_release() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ssh-keygen -q -t ed25519 -N '' -C other -f "$T/other"
+  pack v1.0.0 "$T/other"
+  archive_repo v1.0.1 notag
+  transition
+  assert_rc 1
+  assert_out "^transition: error: the signature of v1\\.0\\.0 does not verify against $R/release/allowed_signers$"
+  [[ -e "$T/home/.local/bin/agentbox" ]] && fail "agentbox installed"
+  return 0
+}
+
+# An update that fails still puts back the trusted keys and their mode,
+# and deletes the local tag.
+test_release_transition_failed_update_restores() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  pack v1.0.0
+  archive_repo v1.0.1 notag
+  # The previous release has an update that always fails.
+  local u="$T/rel/agentbox-v1.0.0/lib/release.sh"
+  printf '%s\n' 'release_update() { echo "update fails" >&2; return 1; }' >> "$u"
+  pack v1.0.0
+  transition
+  assert_rc 1
+  assert_out "^update fails$"
+  local d="$T/home/.local/share/agentbox/versions"
+  cmp -s "$d/v1.0.0/release/allowed_signers" "$T/rel/agentbox-v1.0.0/release/allowed_signers" \
+    || fail "the trusted keys of v1.0.0 changed"
+  assert_eq "$(stat -c %a "$d/v1.0.0/release/allowed_signers")" 444 "the mode of the trusted keys"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags of R"
+  assert_eq "$(current_version)" v1.0.0 "current"
+}
+
+# release.sh makes the archive with build-archive.sh, checks the binary in
+# it, signs it, and publishes it. The archive is the one that another
+# build of the tag gives (CI, archive.yml).
+# release_sh_repo: R for release.sh, with no tag, pushed to a bare origin,
+# and with tests that pass at once. A gh stand-in writes its calls into
+# $T/gh.calls. Its answer to call N of "gh run list" is the file
+# $T/gh.runs.N, else $T/gh.runs: one box.yml run that passed. With the
+# file $T/gh.fail, "gh run list" fails. Call 11 and each later call of
+# "gh run list" fails: a gate that does not stop gives a failed test, not
+# a hang. A program in $T/gh.hook runs one time, at the next call of
+# "gh run list".
+release_sh_repo() {
+  archive_repo v1.1.0 notag
+  # The tests of R run the program $T/tests.hook if it exists, and give
+  # its exit status.
+  printf '%s\n' '#!/bin/sh' "[ ! -f '$T/tests.hook' ] || exec sh '$T/tests.hook'" 'exit 0' > "$R/tests/run.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am "no tests"
+  git init -q --bare "$T/origin.git"
+  git -C "$R" remote add origin "$T/origin.git"
+  git -C "$R" push -q origin main
+  printf '%s\n' '#!/bin/sh' \
+    "echo \"gh \$*\" >> '$T/gh.calls'" \
+    '[ "$1 $2" = "run list" ] || exit 0' \
+    "[ ! -e '$T/gh.fail' ] || { echo 'gh: not logged in' >&2; exit 1; }" \
+    "n=\$(grep -c '^gh run list ' '$T/gh.calls')" \
+    "[ \"\$n\" -le 10 ] || { echo 'gh stand-in: too many calls of gh run list' >&2; exit 1; }" \
+    "[ ! -f '$T/gh.hook' ] || { sh '$T/gh.hook'; rm -f '$T/gh.hook'; }" \
+    "if [ -f '$T/gh.runs.'\$n ]; then cat '$T/gh.runs.'\$n; else cat '$T/gh.runs'; fi" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+  echo "completed/success https://ci.example/runs/1" > "$T/gh.runs"
+}
+# gh_run_list_call: the gh call of the release gate for HEAD of R, as the
+# stand-in writes it.
+gh_run_list_call() {
+  printf 'gh run list --workflow box.yml --branch main --commit %s --limit 20 --json status,conclusion,url --jq %s\n' \
+    "$(git -C "$R" rev-parse HEAD)" '.[] | "\(.status)/\(.conclusion) \(.url)"'
+}
+# release_sh <version>: release.sh of R, with KEY and no question. The
+# time limit stops a gate that waits forever.
+release_sh() {
+  ab_cmd timeout 300 env PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 AB_RELEASE_POLL=0 \
+    GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t bash "$R/release.sh" "$1"
+}
+
+test_release_sh_publishes_the_archive() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  release_sh v1.1.0
+  assert_rc 0
+  assert_out "^release: v1\\.1\\.0 published$"
+  local tarball="$R/dist/agentbox-v1.1.0.tar.gz"
+  assert_out "^release: $tarball, sha256 $(sha256sum < "$tarball" | cut -d' ' -f1) "
+  assert_out "^release: box\\.yml passed for $(git -C "$R" rev-parse HEAD): https://ci\\.example/runs/1$"
+  assert_eq "$(cat "$T/gh.calls")" \
+    "$(gh_run_list_call)"$'\n'"gh release create v1.1.0 $tarball $tarball.sig --title agentbox v1.1.0 --notes-file $R/dist/notes-v1.1.0.md" "gh"
+  ssh-keygen -Y verify -f "$R/release/allowed_signers" -I test -n agentbox-release -s "$tarball.sig" < "$tarball" > /dev/null 2>&1 \
+    || fail "the signature does not verify"
+  git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null || fail "the tag is not pushed"
+  grep -qE '^-rwxr-xr-x .* agentbox-v1\.1\.0/bin/agentbox-linux-amd64$' <<<"$(tar -tvzf "$tarball")" || fail "no binary"
+  # Another build of the tag gives the same bytes.
+  build_archive v1.1.0 "$T/again.tar.gz"
+  assert_rc 0
+  cmp -s "$tarball" "$T/again.tar.gz" || fail "another build of the tag differs"
+}
+
+# A failed build after the tag: release.sh deletes the tag again, and
+# leaves no archive. Thus a second run can make the tag.
+test_release_sh_failed_build_deletes_the_tag() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  printf '%s\n' '#!/bin/sh' 'echo "build fails" >&2' 'exit 1' > "$R/build.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am "a build that fails"
+  git -C "$R" push -q origin main
+  release_sh v1.1.0
+  assert_rc 1
+  assert_out "build fails"
+  assert_out "^error: the build in .* failed$"
+  assert_out "^release: tag v1\\.1\\.0 deleted again$"
+  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag"
+  assert_eq "$(ls -A "$R/dist" 2>/dev/null | grep -v '^notes-' || true)" "" "files in dist/"
+  grep -qs '^gh release' "$T/gh.calls" && fail "gh made a release"
+  git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null && fail "the tag is pushed"
+  return 0
+}
+
+# release.sh runs tests/run.sh, which needs Go: with no go command, it
+# stops before the tests and the tag.
+test_release_sh_needs_go() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  local d p="$T/bin"
+  local -a dirs
+  IFS=: read -ra dirs <<< "$PATH"
+  for d in "${dirs[@]}"; do
+    [[ -x "$d/go" ]] || p+=":$d"
+  done
+  # On some hosts (the GitHub runner), go is in the directory of bash or
+  # git. Then no PATH has these tools without go.
+  if [[ -n "$(PATH="$p" command -v go)" || -z "$(PATH="$p" command -v git)" \
+        || -z "$(PATH="$p" command -v bash)" ]]; then
+    skip "go is in a directory of PATH with git or bash: no test with no go"; return 0
+  fi
+  ab_cmd env PATH="$p" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 bash "$R/release.sh" v1.1.0
+  assert_rc 1
+  assert_out "^error: no go command: tests/run\\.sh builds the Go binary with the Go of the host"
+  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag"
+  [[ -e "$T/gh.calls" ]] && fail "gh ran"
+  return 0
+}
+
+# The release gate: release.sh waits while a box.yml run for the commit is
+# not complete, and then the newest run decides.
+test_release_sh_waits_for_box_run() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  printf '%s\n' "in_progress/ https://ci.example/runs/2" "completed/failure https://ci.example/runs/1" > "$T/gh.runs.1"
+  printf '%s\n' "queued/ https://ci.example/runs/3" "completed/success https://ci.example/runs/2" > "$T/gh.runs.2"
+  printf '%s\n' "completed/success https://ci.example/runs/3" "completed/success https://ci.example/runs/2" > "$T/gh.runs"
+  release_sh v1.1.0
+  assert_rc 0
+  assert_eq "$(grep -c 'is not complete; the script waits' "$T/out")" 1 "the message about the wait"
+  assert_out "^release: box\\.yml passed for $(git -C "$R" rev-parse HEAD): https://ci\\.example/runs/3$"
+  assert_eq "$(grep -c '^gh run list ' "$T/gh.calls")" 3 "the queries of the runs"
+  assert_out "^release: v1\\.1\\.0 published$"
+}
+
+# A newest run that failed or was cancelled stops the release before the
+# tag, also when an older run passed.
+test_release_sh_refuses_failed_box_run() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  local result
+  for result in failure cancelled timed_out; do
+    printf '%s\n' "completed/$result https://ci.example/runs/2" "completed/success https://ci.example/runs/1" > "$T/gh.runs"
+    : > "$T/gh.calls"
+    release_sh v1.1.0
+    assert_rc 1
+    assert_out "^error: the newest box\\.yml run for $(git -C "$R" rev-parse HEAD) did not pass \\($result\\): https://ci\\.example/runs/2$"
+    assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag after $result"
+    grep -q '^gh release' "$T/gh.calls" && fail "gh made a release after $result"
+  done
+  [[ -e "$R/dist/agentbox-v1.1.0.tar.gz" ]] && fail "an archive"
+  return 0
+}
+
+# release.sh --box-runs: the query of the release gate alone, as CI runs
+# it with the real gh. It prints what gh prints, and fails when gh fails.
+test_release_sh_box_runs() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  printf '%s\n' "in_progress/ https://ci.example/runs/2" "completed/success https://ci.example/runs/1" > "$T/gh.runs"
+  ab_cmd env PATH="$T/bin:$PATH" bash "$R/release.sh" --box-runs "$(git -C "$R" rev-parse HEAD)"
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" "$(cat "$T/gh.runs")" "the output"
+  assert_eq "$(cat "$T/gh.calls")" "$(gh_run_list_call)" "gh"
+  : > "$T/gh.runs"
+  ab_cmd env PATH="$T/bin:$PATH" bash "$R/release.sh" --box-runs "$(git -C "$R" rev-parse HEAD)"
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" "" "the output with no run"
+  touch "$T/gh.fail"
+  ab_cmd env PATH="$T/bin:$PATH" bash "$R/release.sh" --box-runs "$(git -C "$R" rev-parse HEAD)"
+  assert_rc 1
+  assert_out "^gh: not logged in$"
+  ab_cmd env PATH="$T/bin:$PATH" bash "$R/release.sh" --box-runs main
+  assert_rc 1
+  assert_out "^error: usage: .* --box-runs <commit: 40 hex digits>$"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags"
+}
+
+# After the gate and the tests, release.sh checks the commit again. HEAD
+# must be the commit that the gate accepted, on main, and the same as
+# origin/main. The tree must be clean, and the tag must not exist. The gh
+# stand-in changes the clone or origin during the gate. The tests of R
+# change the clone during the tests (case tests).
+test_release_sh_commit_changes_during_gate() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  local sha parent case
+  sha="$(git -C "$R" rev-parse HEAD)"
+  parent="$(git -C "$R" rev-parse HEAD~1)"
+  git clone -q -b main "$T/origin.git" "$T/other"
+  # The case origin moves origin/main forward: it must stay the last case.
+  for case in commit branch dirty tests tag origin; do
+    case "$case" in
+      commit) echo "git -C '$R' -c user.name=t -c user.email=t@t commit -q --allow-empty -m new" > "$T/gh.hook" ;;
+      branch) echo "git -C '$R' checkout -q -b other" > "$T/gh.hook" ;;
+      dirty) echo "echo x > '$R/new-file'" > "$T/gh.hook" ;;
+      tests) echo "git -C '$R' -c user.name=t -c user.email=t@t commit -q --allow-empty -m new" > "$T/tests.hook" ;;
+      tag) echo "git -C '$T/other' tag v1.1.0 '$parent' && git -C '$T/other' push -q origin v1.1.0" > "$T/gh.hook" ;;
+      origin) echo "git -C '$T/other' -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git -C '$T/other' push -q origin main" > "$T/gh.hook" ;;
+    esac
+    : > "$T/gh.calls"
+    release_sh v1.1.0
+    assert_rc 1
+    case "$case" in
+      commit|tests) assert_out "^error: HEAD is not $sha any more, the commit that the gate accepted; run release\.sh again$" ;;
+      branch) assert_out "^error: not on main any more; run release\.sh again$" ;;
+      dirty) assert_out "^error: the working tree is not clean any more; run release\.sh again$" ;;
+      tag) assert_out "^error: tag v1\.1\.0 exists now; run release\.sh with another version$" ;;
+      origin) assert_out "^error: origin/main is not $sha any more; run release\.sh again$" ;;
+    esac
+    if [[ "$case" == tag ]]; then
+      # Only the tag of the other clone, on the parent commit.
+      assert_eq "$(git -C "$R" rev-parse -q --verify 'refs/tags/v1.1.0^{commit}')" "$parent" "the tag in R after '$case'"
+      assert_eq "$(git -C "$T/origin.git" rev-parse -q --verify 'refs/tags/v1.1.0^{commit}')" "$parent" "the tag in origin after '$case'"
+    else
+      assert_eq "$(git -C "$R" tag -l)" "" "the tags after the change '$case'"
+      git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null && fail "the tag is pushed after '$case'"
+    fi
+    grep -q '^gh release' "$T/gh.calls" && fail "gh made a release after the change '$case'"
+    # Back to the start for the next case. A tag v1.1.0 goes, also one of
+    # a failed case: thus the next case stops for its own reason.
+    git -C "$R" checkout -q main
+    git -C "$R" reset -q --hard "$sha"
+    rm -f "$R/new-file" "$T/tests.hook" "$T/gh.hook"
+    git -C "$R" tag -d v1.1.0 > /dev/null 2>&1
+    git -C "$T/origin.git" tag -d v1.1.0 > /dev/null 2>&1
+    git -C "$T/other" tag -d v1.1.0 > /dev/null 2>&1
+  done
+  return 0
+}
+
+# Tests of the release that fail stop the release before the tag.
+test_release_sh_failed_tests_stop() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  printf '%s\n' 'echo "a test fails" >&2' 'exit 1' > "$T/tests.hook"
+  release_sh v1.1.0
+  assert_rc 1
+  assert_out "^error: tests/run\.sh fails$"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags"
+  grep -q '^gh release' "$T/gh.calls" && fail "gh made a release"
+  git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null && fail "the tag is pushed"
+  return 0
+}
+
+# No box.yml run for the commit, or no answer of gh, stops the release.
+test_release_sh_refuses_missing_box_run() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  : > "$T/gh.runs"
+  release_sh v1.1.0
+  assert_rc 1
+  assert_out "^error: no box\\.yml run on main for $(git -C "$R" rev-parse HEAD); start one with 'gh workflow run box\\.yml --ref main'"
+  assert_eq "$(cat "$T/gh.calls")" "$(gh_run_list_call)" "gh"
+  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag"
+  touch "$T/gh.fail"
+  release_sh v1.1.0
+  assert_rc 1
+  assert_out "^error: gh cannot list the box\\.yml runs of "
+  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag after a gh failure"
+}
+
+# Local attributes of git (.git/info/attributes) can change the archive:
+# the build stops.
+test_release_archive_refuses_local_attributes() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.1.0
+  echo 'README.md export-ignore' > "$R/.git/info/attributes"
+  build_archive v1.1.0 "$T/a.tar.gz"
+  assert_rc 1
+  assert_out "^error: $R/\\.git/info/attributes exists: it changes the archive"
+  [[ -e "$T/a.tar.gz" ]] && fail "an archive"
+  grep -q '^podman' "$STUB_DIR/calls" && fail "podman ran"
+  return 0
+}
+
+# A pin that is not a digest, or not the Go of the toolchain line, stops
+# the build and release.sh, before release.sh makes a tag.
+test_release_archive_refuses_bad_pin() {
+  rel_setup "${FUNCNAME[0]}"
+  archive_repo v1.1.0
+  build_archive --check
+  assert_rc 0
+  sed -i 's/^GO_IMAGE=.*/GO_IMAGE=docker.io\/library\/golang:1.26.12@sha256:REPLACE-ME/' "$R/release/build-archive.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am placeholder
+  build_archive v1.1.0 "$T/a.tar.gz"
+  assert_rc 1
+  assert_out "^error: GO_IMAGE in release/build-archive.sh is not a pin of the form"
+  [[ -e "$T/a.tar.gz" ]] && fail "an archive with a bad pin"
+  grep -q '^podman' "$STUB_DIR/calls" && fail "podman ran with a bad pin"
+  ab_cmd env PATH="$T/bin:$PATH" AB_RELEASE_KEY="$T/no-key" bash "$R/release.sh" v9.9.9
+  assert_rc 1
+  assert_out "^error: GO_IMAGE in release/build-archive.sh is not a pin"
+  [[ -z "$(git -C "$R" tag -l v9.9.9)" ]] || fail "a tag was made"
+  # Another Go than the toolchain line of go.mod.
+  git -C "$R" checkout -q HEAD~1 -- release/build-archive.sh
+  sed -i 's/^toolchain go.*/toolchain go1.26.99/' "$R/go.mod"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am toolchain
+  build_archive --check
+  assert_rc 1
+  assert_out "^error: GO_IMAGE in release/build-archive.sh has Go 1\\.26\\.[0-9]+, but the toolchain line of go.mod has go1\\.26\\.99$"
+}
 
 test_release_install() {
   rel_setup "${FUNCNAME[0]}"
@@ -7046,6 +8285,35 @@ test_release_update_and_rollback() {
   ab_cmd agentbox update
   assert_out "not installed"
   assert_eq "$(current_version)" v1.0.0 "update without confirmation"
+}
+
+# On Linux that is not x86_64, an update from an older bash release can
+# install a Go release. The launcher then gives rollback to bash, with no
+# binary, and refuses each other command.
+test_release_rollback_on_other_system() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  make_release v1.1.0
+  pack v1.1.0
+  ab_cmd agentbox update --yes
+  assert_eq "$(current_version)" v1.1.0 "after update"
+  mkdir -p "$T/uname"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac' > "$T/uname/uname"
+  chmod +x "$T/uname/uname"
+  # A binary that cannot start: the launcher must not use it.
+  chmod a-x "$T/home/.local/share/agentbox/versions/v1.1.0/bin/agentbox-linux-amd64"
+  ab_cmd env PATH="$T/uname:$PATH" "$T/home/.local/bin/agentbox" version
+  assert_rc 2
+  assert_out "^agentbox: error: no build for this system \\(Linux aarch64\\)\\. agentbox runs only on Linux on x86_64 \\(amd64\\)\\.$"
+  assert_out "^agentbox: if an update installed this version, run: agentbox rollback$"
+  assert_out "^agentbox: after the rollback, do not update: the next releases also run only on Linux on x86_64\\.$"
+  ab_cmd env PATH="$T/uname:$PATH" "$T/home/.local/bin/agentbox" update --yes
+  assert_rc 2
+  ab_cmd env PATH="$T/uname:$PATH" "$T/home/.local/bin/agentbox" rollback
+  assert_rc 0
+  assert_out "agentbox: now v1.0.0"
+  assert_eq "$(current_version)" v1.0.0 "after rollback"
 }
 
 test_release_update_rejects_tampered_archive() {
@@ -7619,7 +8887,7 @@ setup_entry() {  # <name>: its number in the menu
 
 test_setup_edits_config() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   printf '%s\n' '# mine' 'AB_MCP = ["graylog"] # my note' 'GRAYLOG_URL = "https://g.example/#x"  # a # note' '#AB_TRIVY = true' > "$CFG/config.toml"
   # Under a module: its settings and secrets, and how to change them.
   mkdir -p "$CFG/egress.local.d"; echo 'hosts = ["corp.example"]  # mine' > "$CFG/egress.local.d/corp.toml"
@@ -7672,7 +8940,7 @@ GRAFANA_URL = "https://grafana.example"' "the new lines"
 # not changed, and setup says why; the one-time note about config.env.
 test_setup_toml_values() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   echo "AB_MCP=" > "$CFG/config.env"
   printf '%s\n' 'AB_UPDATE_EVERY = 100' 'AB_EGRESS = [' '  "anthropic",' ']' > "$CFG/config.toml"
   local tabularis checks every openai
@@ -7737,7 +9005,7 @@ AB_SERVICES = ["redis"]'
 
 test_setup_quit_and_new_config() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   cp "$ROOT/config.toml.example" "$AB/"
   config "AB_MCP="
   local grafana; grafana="$(setup_entry grafana)"
@@ -7761,7 +9029,7 @@ test_setup_quit_and_new_config() {
 # keeps it; spaces inside stay.
 test_setup_secrets() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local graylog grafana
   graylog="$(setup_entry graylog)"; grafana="$(setup_entry grafana)"
   setup_run "$graylog\nhttps://g.example\n glt_abc \ns\n"
@@ -7817,7 +9085,7 @@ test_setup_secrets() {
 # menu says so, and stores nothing.
 test_setup_secret_of_broken_module() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module bad 'format = 1' '[secrets.tok]' 'help = "The token"' \
     '[[servers]]' 'name = "bad"' 'url = "https://bad.example/mcp"'
   printf '%s\n' 'mcp_secret_value() { printf "made:%s" "$2"; }' 'if then' > "$CFG/mcp.local/bad/mcp.sh"
@@ -7834,7 +9102,7 @@ test_setup_secret_of_broken_module() {
 # environment counts, and is named.
 test_setup_link_and_environment() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   mkdir -p "$T/dotfiles"
   echo "AB_MCP = []" > "$T/dotfiles/agentbox.toml"
   ln -sf "$T/dotfiles/agentbox.toml" "$CFG/config.toml"
@@ -7852,7 +9120,7 @@ test_setup_link_and_environment() {
 # input is read right; a first save that fails leaves no config.toml.
 test_setup_values_names_input() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   mkdir -p "$CFG/egress.local.d"; echo 'hosts = ["corp.example"]' > "$CFG/egress.local.d/corp.net.toml"
   local services forward corp graylog
   services="$(setup_entry AB_SERVICES)"; forward="$(setup_entry AB_FORWARD)"
@@ -7914,7 +9182,7 @@ test_setup_values_names_input() {
 # shows no note of setup_module_warn for it.
 test_setup_unreadable_module_reason() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local case why n value=()
   # A bad format (not TOML), an unknown key, an empty server URL, and a bad
   # value of a setting. The menu reads the bad value only at its second
@@ -7961,7 +9229,7 @@ s
 # for the setting, so that you can correct it.
 test_setup_empty_field() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module c 'format = 1' '[settings.C_URL]' 'check = "url"' '[[servers]]' 'name = "c"' 'url = "{C_URL.port}"'
   config "AB_MCP=c" "C_URL=https://c.example/mcp"
   local n; n="$(setup_entry c)"
@@ -7981,7 +9249,7 @@ test_setup_empty_field() {
 # none of these lines has a raw control character.
 test_control_character_in_module_text() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module c 'format = 1' '[[servers]]' 'name = "c"' 'url = "https://c.example/mcp"' \
     '"\u001b]0;x\u0007\u009b\u202e" = 1'
   config "AB_MCP=c"
@@ -8001,7 +9269,7 @@ test_control_character_in_module_text() {
 # from the environment shows its visible form in the status line.
 test_setup_value_control_character() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module c 'format = 1' '[settings.C_URL]' 'check = "url"' '[[servers]]' 'name = "c"' 'url = "{C_URL}"'
   config "AB_MCP=c" "C_URL=https://c.example/mcp"
   local n; n="$(setup_entry c)"
@@ -8023,7 +9291,7 @@ test_setup_value_control_character() {
 # 60 characters. With LC_ALL=C, the cut does not split a UTF-8 character.
 test_setup_describe_cut_keeps_utf8() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   mkdir -p "$CFG/egress.local.d"
   local head
   head="$(printf 'a%.0s' {1..59})"$'\xc3\xa9'
@@ -8037,7 +9305,7 @@ test_setup_describe_cut_keeps_utf8() {
 # e <number> and at the toggle, and no note of setup_module_warn.
 test_setup_old_format_module_reason() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local why="old format: see README, Converting a module" n
   mkdir -p "$CFG/mcp.local/old"
   printf '%s\n' 'MCP_URL="https://o.example/mcp"' "touch '$T/sourced'" > "$CFG/mcp.local/old/mcp.sh"
@@ -8062,7 +9330,7 @@ s
 # as an array, and NOT USABLE with the place of the value.
 test_setup_manifest_module() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module tr 'format = 1' 'description = "Tracker"' \
     '[settings.TR_URL]' 'check = "url"' 'help = "The URL of the tracker"' \
     '[settings.TR_TEAMS]' 'list = true' 'check = "name"' 'help = "Your teams"' \
@@ -8108,7 +9376,7 @@ test_setup_manifest_module() {
 # in config.toml and in the reason of NOT USABLE.
 test_setup_git_rules_module() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module jc 'format = 1' 'description = "Jira"' 'rules = "git"' \
     '[settings.URL]' 'check = "url"' 'help = "The URL of Jira"' \
     '[settings.TEAMS]' 'list = true' 'check = "name"' \
@@ -8181,7 +9449,7 @@ fifo_wait_n() {
 # clash.
 test_setup_git_states() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" src="$CFG/mcp-modules.local.d" n out
   local code=("touch '$T/ran.top'" "mcp_check() { touch '$T/ran.check'; echo bad; }")
   git_source bad 'url = "file:///tmp/x"'
@@ -8317,7 +9585,7 @@ test_setup_git_states() {
 # does not come on.
 test_setup_git_turn_on() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local n w g
   git_source newmod 'url = "https://git.test/newmod"'
   git_source waits 'url = "https://git.test/waits"'
@@ -8350,7 +9618,7 @@ test_setup_git_turn_on() {
 # module from git (modules/git/).
 test_setup_git_secret_prompt() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d"
   git_module inst 'format = 1' '[secrets.tok]' 'help = "Paste the token"' '[secrets.other]' \
     '[[servers]]' 'url = "https://i.example/mcp"'
@@ -8396,7 +9664,7 @@ setup_git_remote_install() {
 test_setup_git_install_and_allow() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" n commit tree
   git_remote jira
   commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
@@ -8448,7 +9716,7 @@ test_setup_git_install_and_allow() {
 test_setup_git_allow_no_consent() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" n commit tree
   setup_git_remote_install jira
   commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
@@ -8484,7 +9752,7 @@ test_setup_git_allow_no_consent() {
 test_setup_git_allow_update() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" n old commit tree
   setup_git_remote_install jira
   old="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
@@ -8521,7 +9789,7 @@ test_setup_git_allow_update() {
 test_setup_git_allow_signal() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local n start i
   slow_ssh
   n="$(setup_entry jira)"
@@ -8536,15 +9804,17 @@ test_setup_git_allow_signal() {
 }
 
 # setup_main_pid: the pid of the main bash of agentbox setup, not of one of
-# its subshells. No ps or pgrep is needed: it reads /proc.
+# its subshells. No ps or pgrep is needed: it reads /proc. The launcher and
+# the Go binary start bash with exec, thus the process has the command
+# line of lib/command.sh.
 setup_main_pid() {
-  local f p pp want="bash $AB/agentbox setup "
+  local f p pp want="bash $AB/lib/command.sh setup "
   for f in /proc/[0-9]*/cmdline; do
-    [[ "$(tr '\0' ' ' < "$f" 2>/dev/null)" == "$want" ]] || continue
+    [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" == "$want" ]] || continue
     p="${f#/proc/}"
     p="${p%/cmdline}"
     pp="$(awk '{ print $4 }' "/proc/$p/stat" 2>/dev/null)"
-    [[ "$(tr '\0' ' ' < "/proc/$pp/cmdline" 2>/dev/null)" == "$want" ]] && continue
+    [[ "$(tr '\0' ' ' 2>/dev/null < "/proc/$pp/cmdline")" == "$want" ]] && continue
     echo "$p"
     return 0
   done
@@ -8557,7 +9827,7 @@ setup_main_pid() {
 test_setup_git_item_no_check() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" other=fedcba9876543210fedcba9876543210fedcba98
   git_module upd 'format = 1' '[[servers]]' 'url = "https://u.example/mcp"'
   git_pending upd
@@ -8577,7 +9847,7 @@ test_setup_git_item_no_check() {
 test_setup_git_item_state_changed() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" n
   git_module upd 'format = 1' '[[servers]]' 'url = "https://u.example/mcp"'
   git_pending upd
@@ -8598,7 +9868,7 @@ test_setup_git_item_state_changed() {
 test_setup_git_item_clone_fails() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   git_source jira 'url = "https://git.test/jira"'
   setup_run_tty "a $(setup_entry jira)\nq\n"
   assert_rc 0
@@ -8622,7 +9892,7 @@ test_setup_git_item_clone_fails() {
 # left.
 test_setup_git_add_refusals() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local src="$CFG/mcp-modules.local.d" u=https://git.test/x
   git_source taken 'url = "https://git.test/taken"'
   manifest_module mine 'format = 1' '[[servers]]' 'name = "mine"' 'url = "https://mine.example/mcp"'
@@ -8701,7 +9971,7 @@ test_setup_git_add_refusals() {
 test_setup_git_add_yes() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local src="$CFG/mcp-modules.local.d" commit tree
   git_remote jira mcp/jira
   commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
@@ -8742,7 +10012,7 @@ subdir = "mcp/jira"' "the source file"
 test_setup_git_add_no() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local src="$CFG/mcp-modules.local.d" commit
   git_remote jira
   commit="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
@@ -8822,7 +10092,7 @@ COMMIT=$commit" "the skip record"
 test_setup_git_skip_update() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local d="$CFG/mcp.git.d" n commit tree
   setup_git_remote_install jira
   [[ -L "$CFG/mcp.git/jira" ]] || { fail "no install"$'\n'"$(sed 's/^/      | /' "$T/out")"; return 0; }
@@ -8994,7 +10264,7 @@ test_mcp_git_menu_mode_not_from_env() {
 # does not make a for_each secret.
 test_setup_reserved_setting() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module tr 'format = 1' 'description = "Tracker"' \
     '[settings.TR_URL]' 'required = true' '[settings.PATH]' '[settings.FUNCNEST]' \
     '[settings.HOSTNAME]' 'list = true' 'check = "name"' \
@@ -9034,7 +10304,7 @@ test_setup_reserved_setting() {
 # the module.
 test_setup_reserved_setting_turn_off() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module tr 'format = 1' '[settings.AB_MCP]' '[[servers]]' 'name = "tr"' 'url = "https://t.example/mcp"'
   config "AB_MCP=tr"
   local tr; tr="$(setup_entry tr)"
@@ -9053,7 +10323,7 @@ test_setup_reserved_setting_turn_off() {
 # makes woodpecker NOT USABLE in the menu.
 test_setup_woodpecker_missing_ca() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   config "AB_MCP=woodpecker" "WOODPECKER_URL=https://ci.example" "WOODPECKER_CA=$T/missing.pem"
   secrets woodpecker_token
   setup_run "q\n"
@@ -9065,7 +10335,7 @@ test_setup_woodpecker_missing_ca() {
 # yours shows the line that it gets.
 test_setup_manifest_only_module() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   [[ -e "$AB/mcp/context7/mcp.sh" ]] && fail "context7 has an mcp.sh"
   mkdir -p "$CFG/mcp.local/docs"
   # The copy keeps the server name context7: it is not enabled, so the name does not matter.
@@ -9872,7 +11142,7 @@ needs_skills = [\"acme\", \"other\"]"
 
 test_pi_extension_shared_sources_and_setup() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   local n
   for n in pi-subagents pi-prompt-history pi-review pi-idle; do
     assert_file_has "$AB/pi-extensions.d/$n.toml" '^url = "https://github.com/'
@@ -10208,7 +11478,7 @@ test_convert_failed_file_hides_no_shared_file() {
   assert_rc 2
   assert_out "pypi.conf was not converted to TOML .*does not use the shared group"
   # The setup menu shows both as not converted, not the shared files.
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   setup_run "q\n"
   assert_out '\[ \] acme +\(yours\) \(not converted, see the warning above\)$'
   assert_out '\[x\] pypi +\(yours\) \(not converted, see the warning above\)$'
@@ -10581,7 +11851,7 @@ index_of() { tr '\0' '|' < "$(cache "modules/$1")" 2>/dev/null; }
 # manifest keeps the earlier file. A module of the old format gets none.
 test_mcp_index_cache() {
   setup "${FUNCNAME[0]}"
-  cp "$ROOT/agentbox" "$AB/"
+  copy_command
   manifest_module ix 'format = 1' 'own_secrets = ["db"]' '[settings.IX_TEAMS]' 'list = true' 'check = "name"' \
     '[secrets.tok]' '[secrets."team_{item}"]' 'for_each = "IX_TEAMS"' '[images]' 'app = "docker.io/x/app:1"' \
     '[[servers]]' 'name = "ix"' 'url = "http://ab-mcp-ix:8080/mcp"' 'caller = true'
@@ -11155,12 +12425,453 @@ test_uninstall_github_owner_tokens() {
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_e" "secrets after --all with a bad owner"
 }
 
+# --- the test harness and the podman stand-in -------------------------------
+
+# fixture_module_v2 <parent dir> <name>: a shared Module of format 2 in
+# <parent dir>/<name>: a Manifest with a Sidecar, a host file, a Hook with a
+# secret slot, and the program of the Hook. No loader of format 2 exists
+# yet. Only its own test uses the Module before ticket 25 of the Go core. The
+# keys follow the draft in .scratch/go-core/manifest-interface.md; change
+# them when the schema of format 2 is frozen.
+fixture_module_v2() {
+  local d="$1/$2" up
+  up="$(tr '[:lower:]-' '[:upper:]_' <<< "$2")"
+  mkdir -p "$d/hook"
+  cat > "$d/module.toml" <<TOML
+# A fixture Module of format 2 for the tests (tests/run.sh,
+# fixture_module_v2).
+format = 2
+description = "A fixture Module of format 2"
+
+[settings.${up}_URL]
+required = true
+check = "url"
+help = "the base URL of the service"
+
+[settings.${up}_CA_FILE]
+check = "file"
+help = "a CA file on the host, optional"
+
+[secrets.tok]
+help = "a token of the service"
+
+[secrets.bridge_key]
+generate = true
+
+[images]
+server = "docker.io/library/nginx:1.27"
+
+[[sidecars]]
+name = "ab-mcp-$2"
+image = "server"
+networks = ["ab-services"]
+env = { UPSTREAM = "{${up}_URL}" }
+secret_env = { TOKEN = "tok" }
+files = [{ slot = "config", path = "/etc/$2/config.json" }]
+
+[[host_access]]
+kind = "file"
+setting = "${up}_CA_FILE"
+path = "/etc/$2/ca.pem"
+
+[hook]
+image = "agentbox"
+program = "hook/run"
+steps = ["check", "start"]
+
+[[hook.slots]]
+name = "config"
+secret = true
+
+[[servers]]
+name = "$2"
+url = "http://ab-mcp-$2:8000/mcp"
+caller = true
+TOML
+  cat > "$d/hook/run" <<'HOOK'
+#!/bin/sh
+# The Hook of the fixture Module: it reads the settings as JSON on its
+# input and answers in JSON. The check step accepts each value. The start
+# step fills the slot "config".
+input="$(cat)"
+case "$1" in
+  check) printf '{"problems": []}\n' ;;
+  start) printf '{"slots": {"config": %s}}\n' "$input" ;;
+  *) echo "unknown step: $1" >&2; exit 2 ;;
+esac
+HOOK
+  chmod 755 "$d/hook/run"
+}
+
+# The fixture Module is a valid tree: TOML that Python reads, format 2, a
+# Sidecar and a Server with the name of the Module, and a Hook program that
+# exists and answers its steps in JSON.
+test_harness_fixture_module_v2() {
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
+  setup "${FUNCNAME[0]}"
+  fixture_module_v2 "$T/mods" fix-one
+  local d="$T/mods/fix-one" got
+  got="$("$TEST_PYTHON" -I -c '
+import sys, tomllib, os
+m = tomllib.load(open(sys.argv[1] + "/module.toml", "rb"))
+assert m["format"] == 2, "format"
+assert m["sidecars"][0]["name"] == "ab-mcp-fix-one", "sidecar"
+assert m["servers"][0]["name"] == "fix-one", "server"
+assert "FIX_ONE_URL" in m["settings"], "settings"
+prog = os.path.join(sys.argv[1], m["hook"]["program"])
+assert os.access(prog, os.X_OK), "hook program"
+assert [s["name"] for s in m["hook"]["slots"]] == ["config"], "slots"
+print("ok")
+' "$d" 2>&1)"
+  assert_eq "$got" ok "the Manifest of the fixture"
+  got="$(printf '{"FIX_ONE_URL": "https://x.example"}' | "$d/hook/run" start)"
+  assert_eq "$got" '{"slots": {"config": {"FIX_ONE_URL": "https://x.example"}}}' "the answer of the start step"
+  assert_eq "$("$d/hook/run" check < /dev/null)" '{"problems": []}' "the answer of the check step"
+  assert_eq "$(find "$d" -type f | sed "s|^$d/||" | sort | paste -sd' ' -)" "hook/run module.toml" "the files"
+}
+
+# The stand-in refuses an unknown command and an unknown flag, as podman
+# does, and names the call in STUB_ERRORS. Known calls pass.
+test_harness_stub_strict() {
+  setup "${FUNCNAME[0]}"
+  local errs="$T/errs" rc
+  stub() { STUB_ERRORS="$errs" "$T/bin/podman" "$@" > "$T/out" 2>&1; rc=$?; }
+  stub frobnicate x
+  assert_eq "$rc" 125 "status of an unknown command"
+  assert_out "^Error: unknown command: podman frobnicate$"
+  stub secret frobnicate x
+  assert_eq "$rc" 125 "status of an unknown secret command"
+  stub secret ls --frob
+  assert_eq "$rc" 125 "status of an unknown flag"
+  assert_out "^Error: unknown flag: --frob \(podman secret ls\)$"
+  stub run --rm -ix localhost/agentbox true
+  assert_eq "$rc" 125 "status of an unknown short flag in a group"
+  stub run --rm -i --name
+  assert_eq "$rc" 125 "status of a flag with no value"
+  stub run --rm -i --name x
+  assert_eq "$rc" 125 "status of run with no image"
+  stub build --layers=maybe -t x .
+  assert_eq "$rc" 125 "status of a bad value of a bool flag"
+  assert_eq "$(wc -l < "$errs")" 7 "lines in STUB_ERRORS"
+  assert_file_has "$errs" '^podman secret ls --frob: unknown flag: --frob'
+  # Flags after the image go to the container; joined short flags; "=".
+  : > "$errs"
+  stub run --rm -it --userns=keep-id -v "$T:/w:z" localhost/agentbox sh -c 'x --frob'
+  assert_eq "$rc" 0 "status of a known run"
+  stub build --layers=false --pull -t x -f "$T/f" "$T"
+  assert_eq "$rc" 0 "status of a known build"
+  stub secret ls --format '{{.Name}}'
+  assert_eq "$rc" 0 "status of a known secret ls"
+  [[ -s "$errs" ]] && fail "STUB_ERRORS has known calls: $(cat "$errs")"
+  return 0
+}
+
+# volume inspect gives the Mountpoint of a volume: a directory that the
+# test can read. A volume that does not exist is an error.
+test_harness_stub_volume_inspect() {
+  setup "${FUNCNAME[0]}"
+  local mp
+  mp="$("$T/bin/podman" volume inspect --format '{{.Mountpoint}}' ab-cache)"
+  assert_eq "$mp" "$STUB_DIR/volume-data/ab-cache" "the Mountpoint"
+  [[ -d "$mp" ]] || fail "no directory at the Mountpoint"
+  "$T/bin/podman" volume inspect ab-cache > "$T/out"
+  assert_out "\"Mountpoint\": \"$STUB_DIR/volume-data/ab-cache\""
+  assert_json "$T/out"
+  # The flag after the name, and the forms with "=".
+  assert_eq "$("$T/bin/podman" volume inspect ab-cache --format '{{.Mountpoint}}')" "$mp" "the Mountpoint, flag after the name"
+  assert_eq "$("$T/bin/podman" volume inspect -f='{{.Mountpoint}}' ab-cache)" "$mp" "the Mountpoint with -f="
+  assert_eq "$("$T/bin/podman" volume inspect ab-cache --format='{{.Name}}')" ab-cache "the Name with --format="
+  assert_eq "$(ls -A "$STUB_DIR/volume-data")" ab-cache "the volumes of the stand-in"
+  "$T/bin/podman" volume inspect ab-cache --format '{{.Driver}}' > "$T/out" 2>&1
+  RC=$?
+  assert_rc 125
+  assert_out "^Error: the stand-in knows no such template: \{\{\.Driver\}\}$"
+  : > "$STUB_ERRORS"
+  echo ab-gone > "$STUB_DIR/volumes_absent"
+  "$T/bin/podman" volume inspect -f '{{.Mountpoint}}' ab-gone > "$T/out" 2>&1
+  RC=$?
+  assert_rc 125
+  assert_out "^Error: no such volume ab-gone$"
+}
+
+# A Hook in the stand-in (STUB_HOOK) writes into the /out mount: a regular
+# file, a link and a FIFO. It gets the arguments after the image and the
+# input of the call.
+test_harness_stub_hook_out() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$T/out.d"
+  printf '%s\n' '#!/bin/sh' 'cat > "$OUT/answer.json"' 'printf "%s\n" "$@" > "$OUT/args"' \
+    'ln -s /etc/passwd "$OUT/link"' 'mkfifo "$OUT/fifo"' > "$T/hook"
+  chmod +x "$T/hook"
+  echo '{"a": 1}' | STUB_HOOK="$T/hook" "$T/bin/podman" run --rm -i --network none \
+    -v "$T/out.d:/out:z" localhost/agentbox /hook/run start > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_eq "$(cat "$T/out.d/answer.json")" '{"a": 1}' "the input of the Hook"
+  assert_eq "$(paste -sd' ' "$T/out.d/args")" "/hook/run start" "the arguments of the Hook"
+  [[ -L "$T/out.d/link" ]] || fail "no link in /out"
+  [[ -p "$T/out.d/fifo" ]] || fail "no FIFO in /out"
+  # Without a mount on /out, the Hook does not run: it would make a marker
+  # file with a path outside /out.
+  rm -rf -- "$T/out.d"; mkdir -p "$T/out.d"
+  printf '%s\n' '#!/bin/sh' "touch '$T/hook-ran'" > "$T/hook2"
+  chmod +x "$T/hook2"
+  echo '{}' | STUB_HOOK="$T/hook2" "$T/bin/podman" run --rm -i -v "$T/out.d:/other:z" localhost/agentbox x > /dev/null 2>&1
+  [[ -e "$T/hook-ran" ]] && fail "the Hook ran without a mount on /out"
+  assert_eq "$(ls -A "$T/out.d")" "" "files without a mount on /out"
+}
+
+# AB_TEST_DIR: the tests refuse a parent that others can write, and say
+# why. They accept a safe one, and remove the work directories of old runs
+# that stopped: only those with a free lock file.
+test_harness_test_dir() {
+  setup "${FUNCNAME[0]}"
+  local d="$T/td"
+  mkdir -p "$d/open" "$d/safe"
+  # The inner runs check each parent. With umask 002 and a shared group,
+  # setup makes them with mode 775.
+  chmod 755 "$T" "$d" "$d/safe"; chmod 777 "$d/open"
+  # A bad AB_TEST_JOBS stops the run before the first test.
+  env AB_TEST_JOBS=0 AB_TEST_DIR="$d/safe" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
+  RC=$?
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_JOBS must be a number of 1 or more, not '0'\.$"
+  inner_test_dir "$d/open/tests"
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_DIR $d/open/tests is not safe: $d/open: other users can write it \(mode 777\)\.$"
+  [[ -e "$d/open/tests" ]] && fail "the tests made AB_TEST_DIR below an unsafe parent"
+  # A group that can write: refused unless it is the private group.
+  chmod 775 "$d/open"
+  inner_test_dir "$d/open/tests"
+  if (( $(id -g) == $(stat -c %g "$d/open") )) && [[ "$(getent group "$(id -g)" | cut -d: -f1,4)" == "$(id -un):" ]] \
+     && ! getent passwd | awk -F: -v g="$(id -g)" -v u="$(id -un)" '$4 == g && $1 != u { f = 1 } END { exit !f }'; then
+    assert_rc 0
+  else
+    assert_rc 2
+    assert_out "$d/open: its group can write it \(mode 775\), and the group is not your private group"
+  fi
+  # Old work directories: one stopped run, one that still goes on (its
+  # lock is held), and directories that no run of the tests made.
+  mkdir -p "$d/safe/agentbox-tests.old111" "$d/safe/agentbox-tests.run222" "$d/safe/agentbox-tests.own333" "$d/safe/other"
+  : > "$d/safe/agentbox-tests.old111/.lock"
+  : > "$d/safe/agentbox-tests.run222/.lock"
+  # A read-only directory with a file: rm -rf needs chmod -R u+w first.
+  mkdir -p "$d/safe/agentbox-tests.old111/ro"; : > "$d/safe/agentbox-tests.old111/ro/f"
+  chmod 555 "$d/safe/agentbox-tests.old111/ro"
+  ln -s "$d/safe/other" "$d/safe/agentbox-tests.lnk444"
+  : > "$d/safe/other/.lock"
+  flock "$d/safe/agentbox-tests.run222/.lock" env AB_TEST_DIR="$d/safe" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  assert_out "^0 passed, 0 failed, 0 skipped$"
+  assert_eq "$(cd "$d/safe" && ls -A | paste -sd' ' -)" \
+    "agentbox-tests.lnk444 agentbox-tests.own333 agentbox-tests.run222 other" "the directories after the start"
+}
+
+# free_port: calls at the same time get different ports. It skips a port
+# with a listener.
+test_harness_free_port() {
+  setup "${FUNCNAME[0]}"
+  local i n next got
+  for (( i = 0; i < 8; i++ )); do free_port > "$T/port.$i" & done
+  wait
+  n="$(cat "$T"/port.* | sort -u | grep -c '^[0-9][0-9]*$')"
+  assert_eq "$n" 8 "different ports of 8 calls ($(cat "$T"/port.* | paste -sd' ' -))"
+  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11 or newer to hold a port"; return 0; }
+  # A listener on the next port of the counter.
+  next="$(cat "$WORK/ports.next")"
+  if ! hold_port "$next"; then
+    fail "no listener on port $next: $(cat "$T/hold.$next")"
+    kill "$HOLD_PID" 2>/dev/null
+    return 0
+  fi
+  got="$(free_port)"
+  kill "$HOLD_PID" 2>/dev/null
+  [[ "$got" != "$next" ]] || fail "free_port gave the port $next, which has a listener"
+  return 0
+}
+
+# A .git in AB_TEST_DIR or in a parent (a directory, or the file of a
+# worktree) stops the run before the first test, with the reason. The
+# runner does not make AB_TEST_DIR.
+test_harness_test_dir_git() {
+  setup "${FUNCNAME[0]}"
+  local d="$T/td"
+  mkdir -p "$d/repo/.git" "$d/wt" "$d/top"
+  echo "gitdir: $d/repo/.git/worktrees/wt" > "$d/wt/.git"
+  chmod 755 "$T" "$d" "$d/repo" "$d/wt" "$d/top"
+  inner_test_dir "$d/repo/a/tests"
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_DIR $d/repo/a/tests is in a git repository: $d/repo/\.git exists\.$"
+  assert_out "^Set AB_TEST_DIR to a directory that has no \.git in it and no \.git in a parent\.$"
+  [[ -e "$d/repo/a" ]] && fail "the tests made AB_TEST_DIR in a git repository"
+  # With no AB_TEST_DIR, the message says that the directory is the default.
+  env -u AB_TEST_DIR XDG_CACHE_HOME="$d/repo/cache" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1
+  RC=$?
+  assert_rc 2
+  assert_out "^tests/run\.sh: AB_TEST_DIR \(the default\) $d/repo/cache/agentbox-tests is in a git repository: $d/repo/\.git exists\.$"
+  inner_test_dir "$d/wt"
+  assert_rc 2
+  assert_out "is in a git repository: $d/wt/\.git exists\.$"
+  # Without a .git, the same layout runs.
+  inner_test_dir "$d/top/tests"
+  assert_rc 0
+  assert_out "^0 passed, 0 failed, 0 skipped$"
+}
+
+# inner_test_dir <dir>: run tests/run.sh with AB_TEST_DIR=<dir> and a
+# filter that selects no test. The output is in $T/out, the status in RC.
+inner_test_dir() { env AB_TEST_DIR="$1" bash "$ROOT/tests/run.sh" no_such_test > "$T/out" 2>&1; RC=$?; }
+
+# inner_runner <file> <filter>: run a copy of tests/run.sh, with the test
+# functions of <file> before its main part, on the tests that <filter>
+# selects. The output is in $T/out, the status in RC.
+inner_runner() {
+  local rt="$T/rt" m
+  mkdir -p "$rt/tests" "$rt/td"
+  chmod 755 "$T" "$rt"; chmod 700 "$rt/td"
+  cp -R "$ROOT/tests/stub" "$rt/tests/"
+  # The Go sources: the copy builds the binary as each run does.
+  for m in build.sh go.mod go.sum cmd internal vendor; do
+    [[ -e "$ROOT/$m" ]] && cp -R "$ROOT/$m" "$rt/"
+  done
+  for m in "$ROOT"/mcp/*/module.toml; do
+    mkdir -p "$rt/mcp/$(basename "$(dirname "$m")")"
+    cp "$m" "$rt/mcp/$(basename "$(dirname "$m")")/"
+  done
+  awk -v f="$1" '/^# --- main ---/ { while ((getline l < f) > 0) print l } { print }' "$ROOT/tests/run.sh" > "$rt/tests/run.sh"
+  env AB_TEST_DIR="$rt/td" AB_TEST_JOBS=2 bash "$rt/tests/run.sh" "$2" > "$T/out" 2>&1
+  RC=$?
+}
+
+# A podman call that the stand-in refuses fails the test, also when the
+# code hides the error. The other test of the inner run passes.
+test_harness_runner_stub_errors() {
+  setup "${FUNCNAME[0]}"
+  cat > "$T/extra.sh" <<'EOF2'
+test_inner_hidden_refusal() {
+  setup "${FUNCNAME[0]}"
+  PATH="$T/bin:$PATH" podman frob x 2>/dev/null || true
+}
+test_inner_known_call() {
+  setup "${FUNCNAME[0]}"
+  PATH="$T/bin:$PATH" podman volume ls > /dev/null 2>&1 || true
+}
+EOF2
+  inner_runner "$T/extra.sh" inner_
+  assert_rc 1
+  assert_out "^    FAIL: the podman stand-in refused these calls:$"
+  assert_out "^      \| podman frob x: unknown command: podman frob$"
+  assert_out "^1 passed, 1 failed, 0 skipped$"
+  assert_out "^  test_inner_hidden_refusal$"
+}
+
+# A test whose job stops before its end mark is a failure, with its
+# output, and the run fails. On SIGTERM, the runner names the test that
+# did not end, with its output, and exits 130.
+test_harness_runner_no_result() {
+  setup "${FUNCNAME[0]}"
+  cat > "$T/extra.sh" <<'EOF2'
+test_inner_k_a_killed() {
+  local pp
+  echo "    before the kill"
+  read -r _ _ _ pp _ < "/proc/$BASHPID/stat"
+  kill -KILL "$pp"
+}
+test_inner_k_b_passes() { :; }
+test_inner_signal() {
+  echo "    before the signal"
+  kill -TERM "$$"
+  sleep 60
+}
+EOF2
+  inner_runner "$T/extra.sh" inner_k_
+  assert_rc 1
+  assert_out "^    before the kill$"
+  assert_out "^    FAIL: no result: the test did not end$"
+  assert_out "^1 passed, 1 failed, 0 skipped$"
+  inner_runner "$T/extra.sh" inner_signal
+  assert_rc 130
+  assert_out "^  test_inner_signal$"
+  assert_out "^    before the signal$"
+  assert_out "^    FAIL: no result: the test did not end$"
+  assert_out "^stopped by a signal: 0 passed, 1 failed, 0 skipped, 0 not run$"
+}
+
+# The runner is the subreaper of its tests: it reaps the orphans that end,
+# and at its end it stops the orphans that still run.
+test_harness_runner_reaper() {
+  command -v perl > /dev/null 2>&1 || { skip "no perl"; return 0; }
+  [[ "$(uname -m)" == x86_64 || "$(uname -m)" == aarch64 ]] || { skip "no prctl number for $(uname -m)"; return 0; }
+  setup "${FUNCNAME[0]}"
+  cat > "$T/extra.sh" <<'EOF2'
+test_inner_orphans() {
+  setup "${FUNCNAME[0]}"
+  local ppid
+  ( sleep 0.1 & echo "$!" > "$T/short" )
+  ( sleep 300 & echo "$!" > "$T/long" )
+  echo "    long $(cat "$T/long")"
+  # The short orphan ends: the runner reaps it, and no zombie stays. Wait
+  # up to 10 seconds.
+  local i
+  for (( i = 0; i < 100; i++ )); do
+    [[ -e "/proc/$(cat "$T/short")" ]] || break
+    sleep 0.1
+  done
+  [[ -e "/proc/$(cat "$T/short")" ]] && echo "    FAIL: the short orphan is still there"
+  # The long orphan has the runner as its parent.
+  read -r _ _ _ ppid _ < "/proc/$(cat "$T/long")/stat"
+  [[ "$ppid" == "$$" ]] || echo "    FAIL: the parent of the orphan is $ppid, not the runner $$"
+}
+EOF2
+  inner_runner "$T/extra.sh" inner_
+  assert_rc 0
+  assert_out "^1 passed, 0 failed, 0 skipped$"
+  local pid comm
+  pid="$(sed -n 's/^    long \([0-9]*\)$/\1/p' "$T/out")"
+  [[ -n "$pid" ]] || { fail "no pid of the long orphan"$'\n'"$(sed 's/^/      | /' "$T/out")"; return 0; }
+  comm="$( { cat "/proc/$pid/comm"; } 2>/dev/null)"
+  if [[ "$comm" == sleep ]]; then
+    fail "the long orphan $pid still runs after the end of the runner"
+    kill -KILL "$pid" 2>/dev/null
+  fi
+  return 0
+}
+
 # --- main -------------------------------------------------------------------
 
-echo "agentbox tests ($WORK)"
+echo "agentbox tests ($WORK, $JOBS at a time)"
+TESTS=()
 for t in $(declare -F | awk '{ print $3 }' | grep '^test_'); do
-  run_test "$t"
+  [[ -n "$FILTER" && "${t#test_}" != "${FILTER#test_}"* ]] && continue
+  TESTS+=("$t")
 done
+# Background tests ignore SIGINT: stop them on an interrupt.
+# Then name each test that did not end, with its output, before the EXIT
+# trap removes the work directory.
+on_interrupt() {
+  local -a pids
+  trap - INT TERM
+  read -ra pids <<< "$(jobs -p | tr '\n' ' ')"
+  (( ${#pids[@]} )) && kill "${pids[@]}" 2>/dev/null
+  wait
+  report_done final
+  echo
+  echo "stopped by a signal: $PASSED passed, $FAILED failed, $SKIPPED skipped, $NOT_RUN not run"
+  exit 130
+}
+trap on_interrupt INT TERM
+NEXT=0; running=0; NOT_RUN=0
+for t in ${TESTS[@]+"${TESTS[@]}"}; do
+  while (( running >= JOBS )); do
+    wait -n; running=$((running - 1))
+    report_done
+  done
+  run_test "$t" &
+  running=$((running + 1))
+done
+wait
+report_done final
 echo
 echo "$PASSED passed, $FAILED failed, $SKIPPED skipped"
 if (( SKIPPED )); then

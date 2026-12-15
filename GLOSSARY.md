@@ -18,8 +18,21 @@ _Avoid_: module config, descriptor
 
 **Check**:
 A rule for the value of a setting. A built-in check has a name that the
-manifest gives; a module can add its own check in its code.
+manifest gives; a module can add its own check in its **Hook**.
 _Avoid_: validator, validation (for the named rule)
+
+**Hook**:
+A program of a **Module** that agentbox runs in a container with no
+network, at a named step (check, start, secret value), for what the
+**Manifest** cannot describe as data. It gets the settings as JSON and
+answers in JSON. A module without a hook is only its manifest.
+_Avoid_: module code, `mcp.sh` (for the new kind), callback, script
+
+**Host access**:
+One of three things on the host that a **Manifest** can ask for: a host
+file, a relay to a host port, or a host program that speaks MCP. agentbox
+gives it, and a **Consent** for a **Module from git** names each one.
+_Avoid_: host capability, host permission
 
 **Server**:
 An MCP server that the agent sees, by its name. A module has one or more
@@ -56,6 +69,12 @@ _Avoid_: legacy file, v1 file
 A module with an `mcp.sh` and no manifest. agentbox v0.3.0 and later do
 not load it.
 _Avoid_: legacy module, module of the old format
+
+**Script module**:
+A **Module** with a **Manifest** of format 1 and an `mcp.sh` that runs on
+the host instead of a **Hook**. A later version of agentbox stops loading
+it.
+_Avoid_: format-1 module, legacy module, **Old-format module** (that is a module with no manifest)
 
 **Source**:
 A git repository that agentbox installs from, named by a file in

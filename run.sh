@@ -123,6 +123,13 @@ if [[ ! "$UPDATE_EVERY" =~ ^[0-9]+$ ]]; then
   echo "error: AB_UPDATE_EVERY must be a number of seconds, got '$UPDATE_EVERY'" >&2
   exit 2
 fi
+# The repository: refused if it overlaps agentbox's own files, else added
+# to the list of mounted repositories (lib/session.sh), before the first
+# check of a module. agentbox login has no repository.
+if [[ -n "$REPO" ]]; then
+  user_paths_check_repo "$REPO" "${AB_ENV_DIR:-$USER_ENV_DIR}" "${AB_SKILLS_DIR:-$USER_SKILLS_DIR}" "$CONFIG_FILE"
+  session_git_record
+fi
 # The modules from git (lib/mcp-git.sh): first the sync (not at agentbox
 # login), then the version of each module for this start. A failure of the
 # sync gives a warning and does not stop the start. The use lock keeps the
@@ -154,7 +161,6 @@ if [[ "${AB_LOGIN:-}" == 1 ]]; then
 fi
 
 skills_init
-user_paths_check_repo "$REPO" "${AB_ENV_DIR:-$USER_ENV_DIR}" "$SKILLS_DIR" "$CONFIG_FILE"
 
 agent_select
 # The secret list, here and not lazily: loaded first inside a $(...) or a

@@ -34,10 +34,10 @@ session_tz() {
 # that is not enough on its own: a .git/commondir file, or a worktree's .git
 # file, can point host git at a directory with the agent's config and hooks.
 # git-guard, a git wrapper on the host, refuses those, using the record
-# session_git_record writes (README, Git on the host).
+# session_git_record writes (README, Git on the host). run.sh writes the
+# record earlier, before it checks the modules.
 session_git_mounts() {
   GIT_MOUNTS=()
-  session_git_record
   if ! grep -qs 'agentbox git-guard' "$(command -v git)"; then
     ab_warn "git on this host is not git-guard; a session can make" \
          "your next git command in this repo run its code (README, Git on the host)"
@@ -68,6 +68,18 @@ session_git_mounts() {
 #                          or a directory inside a repository: that one
 #   none                   no repository: any that appears is the agent's
 # One line per directory, "<dir><TAB><git dir>", in <AB_HOME>/mounted-repos.
+# A new line for <dir> replaces its old line. Older versions read and write
+# the same format.
+#
+# This is the persistent list of mounted repositories. The spec of the Go
+# core (Refused places) and ADR 0004 refuse a host file of a Host access in
+# these repositories. No code does that yet. The spec also asks for the
+# record before the check of the modules, so run.sh calls this function
+# early. The read and the write of the list go under the lock <list>.lock.
+# When two starts write at the same time, the lock keeps the two lines. The
+# write goes to a temporary file and then replaces the list, so git-guard
+# reads it without the lock. If the start cannot write the record, it
+# stops: git-guard would not check the repository.
 session_git_record() {
   local expected="none" d gitdir list="$AB_HOME_DIR/mounted-repos"
   d="$REPO"
@@ -91,11 +103,21 @@ session_git_record() {
     [[ "$d" == / ]] && break
     d="$(dirname -- "$d")"
   done
-  mkdir -p "$AB_HOME_DIR"
-  {
-    awk -F '\t' -v r="$REPO" '$1 != r' "$list" 2>/dev/null
-    printf '%s\t%s\n' "$REPO" "$expected"
-  } > "$list.tmp" && mv -f -- "$list.tmp" "$list"
+  # A subshell: its end releases the lock, also after an error. Its EXIT
+  # trap removes the temporary file after an error or a signal (bash runs
+  # the EXIT trap also when SIGINT or SIGTERM stops it).
+  if ! (
+    tmp=""
+    trap 'rm -f -- "$tmp"' EXIT
+    mkdir -p -- "$AB_HOME_DIR" && exec {lock}>> "$list.lock" && flock "$lock" || exit 1
+    tmp="$(mktemp -- "$list.XXXXXX")" || exit 1
+    # A list that cannot be read must not become a list with one line.
+    { { [[ ! -e "$list" ]] || awk -F '\t' -v r="$REPO" '$1 != r' "$list"; } &&
+      printf '%s\t%s\n' "$REPO" "$expected"; } > "$tmp" && mv -f -- "$tmp" "$list" && tmp=""
+  ); then
+    ab_error "cannot record $REPO in $list for git-guard (README, Git on the host)"
+    exit 1
+  fi
 }
 
 # Per-project environment: <env dir>/<repo dir name>.env, if present, goes to
