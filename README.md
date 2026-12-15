@@ -131,7 +131,7 @@ cp ~/.local/share/agentbox/current/agents/AGENTS.md.example ~/.config/agentbox/A
 - agentbox refuses a float, a date, a table, a quoted key and a multi-line string. Put a version in quotes: `AB_PYTHON_VERSIONS = ["3.12", "3.13"]`, `AB_GO_VERSION = "1.26"`.
 - agentbox refuses a terminal control character in a value, with the code `control-character`. These characters are C0 (U+0000 to U+001F), DEL (U+007F), C1 (U+0080 to U+009F) and the bidirectional marks (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). A copy from a web page can add an invisible U+200E. The message shows such a character in a visible form: `\x1b` for C0, DEL and C1, `<U+202E>` for a bidirectional mark. The same rule applies to each TOML file of agentbox, also to `module.toml`, where a help text can have a newline.
 
-agentbox reads TOML 1.1 (from the release after v0.5.0). TOML 1.1 allows an inline table on more than one line, a comma after the last pair of an inline table, `\xHH` and `\e` in a string, and a time with no seconds. agentbox v0.5.0 and older read only TOML 1.0, and refuse these forms as a syntax error. If you can roll back to such a version, do not use these forms in your files and modules. An integer outside the range of a 64-bit signed integer is a syntax error. v0.5.0 accepted it.
+agentbox reads TOML 1.1 (from v0.6.0). TOML 1.1 allows an inline table on more than one line, a comma after the last pair of an inline table, `\xHH` and `\e` in a string, and a time with no seconds. agentbox v0.5.0 and older read only TOML 1.0, and refuse these forms as a syntax error. If you can roll back to such a version, do not use these forms in your files and modules. An integer outside the range of a 64-bit signed integer is a syntax error. v0.5.0 accepted it.
 
 If the file is not valid TOML, the start stops and names the file and the line. A key that agentbox and the enabled modules do not know gets a warning with its line. The settings of a module that is not enabled get no warning.
 
@@ -1675,7 +1675,7 @@ Each build there has the name `agentbox-linux-amd64.<sha256 of the binary>`. Thu
 
 The build needs Go, at least the version of the `go` line in `go.mod`. It uses only that Go (`GOTOOLCHAIN=local`) and only the modules in `vendor/`. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release.
 
-A script that you start directly, for example `./check-updates.sh` or `./run.sh` of a clone, gets the binary through the launcher next to it (`./agentbox`). In a clone, the launcher builds the binary first, so this needs Go too.
+A script that you start directly gets the binary through the launcher in the same directory (`./agentbox`). These scripts are `./run.sh`, `./pi.sh`, `./check-updates.sh` and `./release.sh --index`. In a clone, the launcher builds the binary first, so these scripts need Go too.
 
 **Publishing** (maintainers): add a `## vX.Y.Z` section to `CHANGELOG.md`, then commit and push. Then, on the host, run:
 
@@ -1784,6 +1784,8 @@ The sidecars use floating tags (`:latest`, `:alpine`), so an upgrade can change 
 The cleanup does not touch images and volumes from before it existed, or from other projects. `podman system df` shows the totals. `podman image prune` removes images without a name, from any project. `podman volume prune` removes unused volumes; in older podman versions, it also removes named volumes. First, check `podman volume prune --help` and `podman volume ls --filter dangling=true`.
 
 The cache volumes grow on purpose, so that sessions do not download the same dependencies again: `ab-cache` (uv cache, Go build cache, npm cache, per-repo virtualenvs) and `ab-go` (Go modules). If no session runs, `podman volume rm ab-cache ab-go` empties them; the next sessions fill them again.
+
+agentbox v0.5.0 and older keep a cache of the TOML reader in `${XDG_CACHE_HOME:-~/.cache}/agentbox/toml`. From v0.6.0, agentbox does not use it, and it does not remove it, so that a rollback to v0.5.0 can use it again. If you do not roll back, you can remove it: `rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/toml"`. `agentbox uninstall` removes it with the rest of the cache.
 
 ### Uninstall
 

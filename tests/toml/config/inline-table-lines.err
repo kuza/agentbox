@@ -1,0 +1,2 @@
+inline-table-lines.toml:3: table: 'X': a table is not allowed
+inline-table-lines.toml:5: float: 'AB_TRIVY': a float is not allowed; use quotes

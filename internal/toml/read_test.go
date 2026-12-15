@@ -109,6 +109,35 @@ func TestSyntaxErrorLine(t *testing.T) {
 	}
 }
 
+// A line in a multi-line inline table (TOML 1.1) can look like a
+// top-level key. The error of the top-level key names its own line.
+func TestKeyLineAfterMultiLineInlineTable(t *testing.T) {
+	schema := "on = { type = 'bool' }\nX = { type = 'string' }\n"
+	for _, c := range []struct {
+		name string
+		file []string
+		want []string
+	}{
+		{"bare key", []string{"X = { a = 1,", "  on = 2 }", "on = 1.5"}, []string{
+			"error|table|1|1|'X': a table is not allowed",
+			"error|float|3|3|'on': a float is not allowed; use quotes",
+		}},
+		{"quoted key", []string{"X = { a = 1,", `  "on" = 2 }`, `"on" = true`}, []string{
+			"error|table|1|1|'X': a table is not allowed",
+			"error|quoted-key|3|3|a key in quotes is not allowed",
+		}},
+		{"dotted key", []string{"X = { a = 1,", "  on.x = 2 }", "on.y = true"}, []string{
+			"error|table|1|1|'X': a table is not allowed",
+			"error|dot-in-key|3|3|a key with a dot is not allowed",
+		}},
+	} {
+		got := read(t, "flat", schema, strings.Join(c.file, "\n"))
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: got\n%s\nwant\n%s", c.name, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
+	}
+}
+
 func TestShown(t *testing.T) {
 	for in, want := range map[string]string{
 		"a\x1bb":       `a\x1bb`,

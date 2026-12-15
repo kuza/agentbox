@@ -194,15 +194,16 @@ func (r *reader) check(raw []byte) error {
 	}
 
 	// The line of each key: a scan for a bare key at the start of a line,
-	// checked against the keys of the file. A value ends before the next
-	// key, without the empty lines and comments in between.
+	// checked against the keys of the file. A line in a multi-line inline
+	// table does not start a statement, and does not count. A value ends
+	// before the next key, without the empty lines and comments in between.
 	r.starts = map[string]int{}
 	for n, s := range r.lines {
 		m := keyLineRE.FindStringSubmatch(s)
 		if m == nil || data.get(m[1]) == nil {
 			continue
 		}
-		if _, ok := r.starts[m[1]]; !ok {
+		if _, ok := r.starts[m[1]]; !ok && r.startsStatement(n+1) {
 			r.starts[m[1]] = n + 1
 		}
 	}
@@ -268,11 +269,12 @@ const ws = pySpace
 
 var keyLineRE = pyMatch(ws + `*([A-Za-z0-9_-]+)` + ws + `*=`)
 
-// findLine gives the first line that matches pattern, else def.
+// findLine gives the first line that matches pattern and starts a
+// statement, else def.
 func (r *reader) findLine(pattern string, def int) int {
 	re := pyMatch(pattern)
 	for n, s := range r.lines {
-		if re.MatchString(s) {
+		if re.MatchString(s) && r.startsStatement(n+1) {
 			return n + 1
 		}
 	}

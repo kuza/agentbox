@@ -4,13 +4,44 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
-## Unreleased
+## v0.6.0
 
-- Changed: agentbox needs no Python on the host. The Go binary converts
-  the files of agentbox v0.1.x to TOML, and it edits the lines of
-  `config.toml` for `agentbox setup`. The results are the same as before.
-  `install.sh` no longer checks for Python. `agentbox uninstall` reads a
-  `config.env` that is not converted. It needs no Python for this.
+- Changed: agentbox needs no Python on the host. The Go binary reads each
+  TOML file of agentbox: your settings, the sources, the egress groups
+  and the manifests of the modules. It also edits the lines of
+  `config.toml` for `agentbox setup`, and converts the files of agentbox
+  v0.1.x to TOML. Except for the TOML changes below, the results are the
+  same as before. `install.sh` no longer checks for Python.
+- Changed: `agentbox uninstall` reads a `config.env` that is not
+  converted with the Go binary. It needs no Python for this.
+- Changed: agentbox reads TOML 1.1. v0.5.0 read only TOML 1.0. These
+  forms now load:
+  - an inline table on more than one line, and a comma after the last
+    pair of an inline table, for example in the `servers` of a
+    `module.toml`;
+  - `\xHH` in a string, for example `"a\x2eexample"`.
+
+  agentbox still refuses a control character in a value, also as `\e`
+  or `\x1b`, with the code `control-character`. A time with no seconds
+  (`07:32`) now gives the code `date`, not `syntax`. agentbox still
+  refuses each date and time.
+- Changed: an integer outside the range of a 64-bit signed integer
+  (-9223372036854775808 to 9223372036854775807) is now a syntax error.
+  v0.5.0 read it.
+- Changed: the text of a TOML syntax error is different, because another
+  parser reads the file. The error still names the file and the line.
+- Changed: the TOML reader has no cache now. v0.5.0 kept one in
+  `agentbox/toml/` of your cache directory (usually `~/.cache`). This
+  directory stays on disk, and v0.5.0 uses it again after a rollback. If
+  you do not roll back, you can remove it:
+  `rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/toml"`.
+  `agentbox uninstall` removes it with the rest of the cache.
+- Changed: in a clone, these scripts now need the Go binary when you
+  start them directly: `./run.sh`, `./pi.sh`, `./check-updates.sh` and
+  `./release.sh --index`. Each script gets the binary through the
+  launcher `./agentbox` in the same directory. The launcher of a clone
+  builds the binary. Thus these scripts of a clone need Go 1.26 or newer
+  too.
 
 Action:
 
@@ -18,6 +49,9 @@ Action:
   newer. These versions need it for each start and for `agentbox setup`.
   README, "Requirements", gives the package for Fedora, RHEL 9 and
   Ubuntu 22.04.
+- Before `agentbox rollback` to v0.5.0 or older, remove the TOML 1.1
+  forms above from your files and modules. These versions refuse such a
+  file with the code `syntax`.
 
 ## v0.5.0
 

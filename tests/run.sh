@@ -12233,7 +12233,7 @@ uninstall_all() {
 # Uninstall: the manifests, the for_each secrets of the values
 # in config.toml (not of the environment), and the for_each names of the
 # index. A module of the old format: its mcp.sh, read as text.
-test_uninstall_manifest_with_python() {
+test_uninstall_manifest_readable() {
   setup "${FUNCNAME[0]}"
   index_tree
   ix_manifest "$T/tree"
