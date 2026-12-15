@@ -1,9 +1,15 @@
 # A real box on the runner's rootless podman: builds the image, starts squid
 # and AB_FORWARD sidecars, and runs tests/escape.sh inside a session
-# (AB_AGENT=shell, no agent and no credentials needed). Two repos with
+# (agentbox shell, no agent and no credentials needed). Two repos with
 # forwards check that one repo's session cannot reach the other's.
+# Each start goes through the launcher ./agentbox and the Go binary, as on
+# the host of a user.
+# The job transition installs the previous release, updates to the archive
+# of this commit, and rolls back (tests/transition.sh).
 # Daily as well, for breakage from outside: new squid or nginx images,
 # podman or Ubuntu updates on the runner.
+# release.sh makes a release only of a commit with a passed run of this
+# workflow on main.
 name: Box
 
 on:
@@ -25,7 +31,7 @@ jobs:
   escape:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # shell: bash runs every step with -eo pipefail: a failing ./run.sh
+    # shell: bash runs every step with -eo pipefail: a failing ./agentbox
     # piped into tee fails the step. Without it GitHub uses bash -e alone.
     defaults:
       run:
@@ -36,6 +42,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          # The toolchain line of go.mod: the pinned Go. The launcher of a
+          # clone builds the binary with build.sh at each start.
+          go-version-file: go.mod
+          cache: false
 
       - name: Podman
         run: podman version
@@ -53,7 +65,7 @@ jobs:
           cp -R . "$RUNNER_TEMP/repo-b"
 
       - name: Build the image, start repo A's sidecars
-        run: AB_AGENT=shell ./run.sh "$RUNNER_TEMP/repo-a" -c true
+        run: ./agentbox shell "$RUNNER_TEMP/repo-a" -c true
 
       - name: No rebuild or recreation without a change
         # The images carry their build fingerprint, and podman's label filter
@@ -67,7 +79,7 @@ jobs:
           done
           sidecars() { podman ps --format '{{.Names}} {{.ID}}' | grep '^ab-' | grep -v '^ab-claude-' | sort; }
           sidecars | tee "$RUNNER_TEMP/sidecars.before"
-          AB_AGENT=shell ./run.sh "$RUNNER_TEMP/repo-a" -c true 2>&1 | tee "$RUNNER_TEMP/second.out"
+          ./agentbox shell "$RUNNER_TEMP/repo-a" -c true 2>&1 | tee "$RUNNER_TEMP/second.out"
           if grep -q 'rebuilding' "$RUNNER_TEMP/second.out"; then echo "rebuilt without a change"; exit 1; fi
           sidecars > "$RUNNER_TEMP/sidecars.after"
           if ! diff "$RUNNER_TEMP/sidecars.before" "$RUNNER_TEMP/sidecars.after"; then
@@ -85,15 +97,15 @@ jobs:
             forbidden="$forbidden $ip:80"
           done
           echo "repo A's sidecar: $a ($forbidden)"
-          AB_AGENT=shell ./run.sh "$RUNNER_TEMP/repo-b" \
+          ./agentbox shell "$RUNNER_TEMP/repo-b" \
             -c "ESCAPE_FORBIDDEN='$forbidden' ESCAPE_REACHABLE='fb:80' bash tests/escape.sh"
 
       - name: Tools in the session
-        run: AB_AGENT=shell ./run.sh "$RUNNER_TEMP/repo-b" -c 'fd --version && rg --version >/dev/null'
+        run: ./agentbox shell "$RUNNER_TEMP/repo-b" -c 'fd --version && rg --version >/dev/null'
 
       - name: Trivy in the session, offline, read-only database
         run: |
-          AB_AGENT=shell ./run.sh "$RUNNER_TEMP/repo-b" \
+          ./agentbox shell "$RUNNER_TEMP/repo-b" \
             -c 'set -o pipefail; trivy fs --scanners vuln,misconfig --exit-code 0 --quiet --format table . | tail -n 20 && echo TRIVY_OK' \
             | tee "$RUNNER_TEMP/trivy.out"
           grep -qx TRIVY_OK "$RUNNER_TEMP/trivy.out"
@@ -108,3 +120,44 @@ jobs:
         run: |
           podman ps -a --format '{{.Names}} {{.Image}} {{.Status}}'
           podman logs ab-egress 2>&1 | tail -n 50 || true
+
+  transition:
+    runs-on: ubuntu-24.04
+    # Up to three builds of the image: the previous release, this commit,
+    # and the previous release again after the rollback.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      AB_CHECK_UPDATES: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Podman
+        run: podman version
+
+      - name: Settings and a repo
+        # One Python version: a faster build.
+        run: |
+          set -eu
+          mkdir -p ~/.config/agentbox
+          printf '%s\n' 'AB_PYTHON_VERSIONS = ["3.13"]' > ~/.config/agentbox/config.toml
+          git init -q "$RUNNER_TEMP/repo-t"
+
+      - name: The previous release, the update to this commit, the rollback
+        # A missing previous release is a failure. The token only reads
+        # the latest release from the API; the script removes it from the
+        # environment after that request.
+        env:
+          AB_RELEASE_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: tests/transition.sh "$RUNNER_TEMP/transition" "$RUNNER_TEMP/repo-t"
+
+      - name: Sidecars and versions
+        if: always()
+        run: |
+          podman ps -a --format '{{.Names}} {{.Image}} {{.Status}}'
+          ls -l ~/.local/share/agentbox ~/.local/share/agentbox/versions || true

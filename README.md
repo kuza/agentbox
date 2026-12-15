@@ -1676,7 +1676,18 @@ The build needs Go, at least the version of the `go` line in `go.mod`. It uses o
 ./release.sh vX.Y.Z
 ```
 
-It checks the version, the pin of the Go image, podman, Go, the clean and pushed `main`, the CHANGELOG section and the tests. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
+It checks the version, the pin of the Go image, podman, Go, `gh`, the clean and pushed `main`, the CHANGELOG section and the tests. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Before the tests, it checks the runs of `box.yml` on `main` for the commit (see [CI](#ci)):
+
+- If one of the listed runs is not complete, `release.sh` waits. It queries again every 30 seconds (`AB_RELEASE_POLL`). Ctrl-C stops the wait.
+- When each listed run is complete, the newest run decides. If the newest run passed, the release continues.
+- If the newest run failed, was cancelled or has another result, `release.sh` stops.
+- If there is no run, `release.sh` stops. To start a run, use `gh workflow run box.yml --ref main`.
+
+To see the runs that the gate sees, use `./release.sh --box-runs <commit>`.
+
+`release.sh` itself runs no update test with real podman.
+
+After the gate and the tests, `release.sh` checks the commit again. `HEAD` must be the commit that the gate accepted, on `main`, and the same as `origin/main`. The tree must be clean, and the tag must not exist in the clone or in origin. If not, it stops before the tag. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
 
 **The archive.** `release/build-archive.sh <version> <file>` makes the archive of the commit `HEAD`. `release.sh` and CI use it. It needs git, tar and podman on the host, and no Go. `release.sh` needs Go too, because it runs the tests, and the tests build the binary with the Go of the host. The script does these steps:
 
@@ -2136,16 +2147,30 @@ Run it after you change networks, squid, sidecars or the session's mounts. Also 
 
 GitHub Actions runs these workflows on every push to `main` and on every pull request (`archive.yml` also for each published release):
 
-- `.github/workflows/checks.yml`: four jobs that run at the same time. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
+- `.github/workflows/checks.yml`: five jobs that run at the same time. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
   - `tests` runs `tests/run.sh`.
   - `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer.
   - `shellcheck` checks the shell scripts.
   - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It checks that `vendor/` matches `go.mod`, and runs `govulncheck`.
+  - `workflows` runs actionlint on the workflow files. The version of actionlint is pinned in the job (`go install ...@vX.Y.Z`). This job also runs `./release.sh --box-runs <commit>` with the real `gh` and the token of the workflow (`actions: read`). That is the same `gh` query as the gate of `release.sh`. Thus a `gh` that does not know a flag or a JSON field of the query fails the job. An empty result is not an error: the commit of a pull request has no `box.yml` run on `main`.
   - The jobs that need Go use the Go of the `toolchain` line of `go.mod`, with `GOTOOLCHAIN=local`.
 - `.github/workflows/archive.yml`: builds the release archive two times on the runner's rootless podman and compares the checksums. For a published release, it also compares the archive with the release asset ([Releases](#releases), The archive).
-- `.github/workflows/box.yml`: a real box on the runner's rootless podman. It builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner).
+- `.github/workflows/box.yml`: a real box on the runner's rootless podman. It has two jobs. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner). `release.sh` makes a release only of a commit with a passed run of this workflow on `main` ([Releases](#releases), Publishing).
+  - `escape` builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. Each start goes through the launcher `./agentbox` and the Go binary, as on the host of a user, not through `./run.sh`.
+  - `transition` runs `tests/transition.sh`: the update from the previous release to the archive of this commit, and back. See below.
 
-The workflows have read-only access to the repo and no secrets. The actions are pinned to a commit, not a tag.
+**The transition job.** `tests/transition.sh` does these steps:
+
+1. It gets the latest release of the repository from the GitHub API. If there is no release, the job fails.
+2. It downloads that release and verifies its signature against `release/allowed_signers` of the commit. It installs the release with the `install.sh` of the release, and starts a session.
+3. It gives the commit a local tag one patch version above that release, for example `v0.4.3` after `v0.4.2`. It builds the archive with `release/build-archive.sh`, and deletes the tag again at its end.
+4. It signs the archive with a new throwaway key. A fake API in a directory names the archive as the latest release, with `file://` URLs (`AB_RELEASE_API`).
+5. It runs `agentbox update --yes` of the installed release, and starts a session through the new launcher and Go binary.
+6. It runs `agentbox rollback`, and starts a session again.
+
+The update and the rollback run the code of the installed versions, not the code of the commit. The previous release trusts only the keys in its own `release/allowed_signers`, and CI has no release key. Thus, for the update only, the script adds the throwaway key to that file of the installed release. Then it puts the file and its mode back. This is the one difference from a real update. `tests/run.sh` runs the same script with the podman stand-in (`test_release_transition`).
+
+The workflows have read-only access to the repo and no secrets. The transition job gives the read-only token of the workflow to one API request. The actions are pinned to a commit, not a tag.
 
 ### Not yet verified
 

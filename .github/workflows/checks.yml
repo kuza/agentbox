@@ -67,9 +67,49 @@ jobs:
           shellcheck -s bash -x -S warning -e SC2034,SC2148,SC1091 \
             run.sh pi.sh install.sh release.sh release/build-archive.sh build.sh check-updates.sh sync-skills.sh sync-pi-extension.sh git-guard lib/*.sh mcp/*/mcp.sh \
             completions/agentbox.bash \
-            tests/escape.sh tests/stub/podman tests/stub/systemctl
+            tests/escape.sh tests/transition.sh tests/stub/podman tests/stub/systemctl
           # The launcher is POSIX sh: no bash in it.
           shellcheck -s sh -S warning agentbox
+
+  workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # actions: read lets gh list the runs of box.yml. The permissions of a
+    # job replace the permissions of the workflow, thus contents: read is
+    # here again.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          # The toolchain line of go.mod: the pinned Go.
+          go-version-file: go.mod
+          cache: false
+      - name: actionlint
+        # A pinned version. go install checks the module against the
+        # checksum database (sum.golang.org). actionlint also runs the
+        # shellcheck of the runner on each run block.
+        run: |
+          export GOTOOLCHAIN=local
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          actionlint="$(go env GOPATH)/bin/actionlint"
+          "$actionlint" -version
+          "$actionlint" .github/workflows/*.yml
+      - name: The query of the release gate with the real gh
+        # The same gh command as the gate of release.sh (box_runs). The
+        # step fails if gh does not know a flag or a JSON field. An empty
+        # result is correct: the commit of a pull request has no box.yml
+        # run on main.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh --version
+          ./release.sh --box-runs "$GITHUB_SHA"
 
   go:
     runs-on: ubuntu-24.04
