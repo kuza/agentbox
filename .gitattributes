@@ -1,2 +1,5 @@
 # git archive writes the release tag into VERSION (release.sh, install.sh).
 VERSION export-subst
+
+# GitHub folds the vendored Go modules in a pull request.
+vendor/** linguist-generated=true
