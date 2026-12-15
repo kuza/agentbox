@@ -23,39 +23,12 @@
 #
 # The tests in tests/toml/<kind>/ give the expected result of each case.
 #
-# The Python functions below (toml_python, toml_no_python) are for the
-# writer of the conversion (lib/toml-writer.py) only.
-#
 # Needs SCRIPT_DIR.
 
 # shellcheck source=lib/internal.sh
 source "$SCRIPT_DIR/lib/internal.sh"
 
-TOML_PYTHON=""   # the interpreter, found at the first need; "-" for none
 TOML_SHA=""      # the sha256 of the file that toml_load read last
-
-# The first of python3, python3.13, python3.12, python3.11 that is 3.11 or
-# newer, into TOML_PYTHON. 1 if there is none.
-toml_python() {
-  local p
-  if [[ -z "$TOML_PYTHON" ]]; then
-    TOML_PYTHON=-
-    for p in python3 python3.13 python3.12 python3.11; do
-      if command -v "$p" >/dev/null && "$p" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
-        TOML_PYTHON="$p"
-        break
-      fi
-    done
-  fi
-  [[ "$TOML_PYTHON" != - ]]
-}
-
-# The one message about a missing Python, with the packages to install.
-toml_no_python() {  # <what agentbox needs it for> [error|warning]
-  echo "${2:-error}: agentbox needs Python 3.11 or newer (python3, python3.13, python3.12 or python3.11) to $1." >&2
-  echo "  Fedora: python3 is new enough (dnf install python3). RHEL 9: dnf install python3.11." >&2
-  echo "  Ubuntu 22.04: apt install python3.11 (a release candidate build from jammy-updates), or python3.11 from the deadsnakes PPA." >&2
-}
 
 toml_load() {  # <kind> <file> <values> [<lines>]
   local _tl_kind="$1" _tl_file="$2" _tl_schema="$SCRIPT_DIR/lib/toml-schema/$1.toml" _tl_hash _tl_bad=0

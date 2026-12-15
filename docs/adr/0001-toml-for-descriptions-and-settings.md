@@ -82,3 +82,17 @@ The goals:
   the setting names of the module, so that these settings give no
   warning. This is a known exception to the goal "no more parsing of
   module code as text".
+
+## Changed in step 1 of the Go core
+
+- ADR 0003 replaces the Python part of this record, from the release of
+  step 1. The Go binary reads all the files, edits the lines of
+  `config.toml` for `agentbox setup`, and converts your old files. The
+  host needs no Python.
+- The Go reader gives the same records as `tomllib` did. The goldens of
+  `tests/toml` show them. The conversion and the line edit give the same
+  files and messages as the Python writer and the bash edit.
+- A rollback to v0.5.0 or older needs Python 3.11 or newer on the host
+  again, for each start and for `agentbox setup`.
+- The other decisions of this record stay: TOML for all files, the flat
+  settings files and their limits.

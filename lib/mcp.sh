@@ -325,7 +325,7 @@ declare -gA MCP_CHECKS=([url]="scheme host port hostport base" [url-base]="schem
   [port]="" [name]="" [file]="")
 
 # Puts the visible form of <text> into the variable <var>, by the rule of
-# lib/terminal_text.py. A terminal control character becomes \x1b (C0,
+# internal/toml/termtext.go. A terminal control character becomes \x1b (C0,
 # DEL, C1) or <U+202E> (a bidirectional mark), also a newline and a tab. A
 # byte that is not part of valid UTF-8 becomes \x<2 hex digits> too. With
 # <max>, it keeps the first <max> characters of <text> and returns 1 if it

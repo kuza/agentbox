@@ -4,6 +4,21 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## Unreleased
+
+- Changed: agentbox needs no Python on the host. The Go binary converts
+  the files of agentbox v0.1.x to TOML, and it edits the lines of
+  `config.toml` for `agentbox setup`. The results are the same as before.
+  `install.sh` no longer checks for Python. `agentbox uninstall` reads a
+  `config.env` that is not converted. It needs no Python for this.
+
+Action:
+
+- Before `agentbox rollback` to v0.5.0 or older, install Python 3.11 or
+  newer. These versions need it for each start and for `agentbox setup`.
+  README, "Requirements", gives the package for Fedora, RHEL 9 and
+  Ubuntu 22.04.
+
 ## v0.5.0
 
 Warning: this version runs only on Linux on x86_64 (amd64). On another

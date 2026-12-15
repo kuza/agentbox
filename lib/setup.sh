@@ -592,7 +592,7 @@ setup_ask_value() {  # <key> <text> [required]: asks, records in SETUP_NEW
       setup_record "$key" unset; return 0
     fi
     # config.toml refuses a terminal control character in a value
-    # (lib/terminal_text.py), and bytes that are not UTF-8.
+    # (internal/toml/termtext.go), and bytes that are not UTF-8.
     mcp_shown_into shown "$reply" "" notutf8
     if (( notutf8 )); then echo "  a value in UTF-8: this value has bytes that are not UTF-8"; continue; fi
     if [[ "$shown" != "$reply" ]]; then echo "  a value without control characters"; continue; fi

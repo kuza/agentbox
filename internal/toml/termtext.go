@@ -5,9 +5,11 @@ import (
 	"strings"
 )
 
-// The rule for terminal control characters, as in lib/terminal_text.py.
-// mcp_shown_into (lib/mcp.sh) has the same rule in bash. A terminal
-// control character can change the terminal or hide text:
+// The rule for terminal control characters (terminal_text), for the
+// reader and the writer of the conversion. agentbox v0.5.0 had it in
+// lib/terminal_text.py. mcp_shown_into (lib/mcp.sh) has the same rule in
+// bash. A terminal control character can change the terminal or hide
+// text:
 //
 //	C0     U+0000 to U+001F
 //	DEL    U+007F

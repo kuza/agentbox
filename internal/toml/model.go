@@ -1,6 +1,8 @@
 // Package toml reads the description and settings files of agentbox with
 // their schemas (lib/toml-schema/<kind>.toml). Read gives the records that
-// the bash scripts read (lib/toml.sh, toml_load).
+// the bash scripts read (lib/toml.sh, toml_load). SetLine edits one line
+// of a flat settings file (edit.go), and ConvertOld converts an old file
+// of agentbox v0.1.x (convert.go).
 //
 // The rules and the records are those of the Python reader of agentbox
 // v0.5.0 (lib/toml-reader.py of that release). The golden cases of

@@ -29,7 +29,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 
 ### Quick start
 
-You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription. Python 3.11 or newer is necessary only to convert the files of agentbox v0.1.x ([Requirements](#requirements)).
+You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription. agentbox needs no Python on the host ([Requirements](#requirements)).
 
 **1. Install a release** and check its signature (the key is in [Releases](#releases)):
 
@@ -74,7 +74,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
   podman --version
   podman info --format '{{.Host.NetworkBackend}}'   # must print: netavark
   ```
-- Python **3.11 or newer** on the host, only to convert the settings files of agentbox v0.1.x ([Conversion to TOML](#conversion-to-toml)). `agentbox uninstall` also needs it before that conversion. The Go binary reads your settings and the other TOML files. `install.sh` checks for Python. Without it, a start or `agentbox setup` that must convert a file stops, and the other commands work. agentbox uses the first of `python3`, `python3.13`, `python3.12` and `python3.11` that is 3.11 or newer. A rollback to v0.5.0 or older needs Python 3.11 or newer for each start and for `agentbox setup`.
+- No Python on the host. The Go binary reads and writes your settings and the other TOML files, and converts the files of agentbox v0.1.x ([Conversion to TOML](#conversion-to-toml)). Only a rollback to v0.5.0 or older needs Python **3.11 or newer** on the host. These versions need it for each start and for `agentbox setup`. They use the first of `python3`, `python3.13`, `python3.12` and `python3.11` that is 3.11 or newer.
   - Fedora: `python3` is new enough.
   - RHEL 9: `sudo dnf install python3.11`.
   - Ubuntu 22.04: `sudo apt install python3.11` (a release candidate build from `jammy-updates`), or `python3.11` from the deadsnakes PPA.
@@ -109,7 +109,6 @@ agentbox-$v/install.sh
 - It puts the release into `~/.local/share/agentbox/versions/`.
 - It links `~/.local/bin/agentbox` to the release.
 - It creates `~/.config/agentbox/config.toml` from `config.toml.example`. If a `config.env` of v0.1.x is there, it does not: the first start converts that file ([Conversion to TOML](#conversion-to-toml)).
-- It checks for Python 3.11 or newer. If it does not find it, it tells you how to install it. Only the conversion of the files of v0.1.x needs it ([Requirements](#requirements)).
 - It offers to install [git-guard](#git-on-the-host). It never installs git-guard over a `~/.local/bin/git` of your own.
 
 After that, `agentbox update` installs newer releases and verifies their signatures itself.
@@ -316,7 +315,7 @@ The menu edits `config.toml` line by line, and keeps your comments and the order
 
 The menu does not change a key whose value is on more than one line, and it says why. Edit that key yourself.
 
-If `config.toml` has an error, the menu shows the error and opens anyway. It cannot save changes to settings until you correct the file. The menu works before the first start too. If there is no `config.toml`, the menu makes it from the example when it saves. Before it opens, the menu converts the files of v0.1.x, as the first start does ([Conversion to TOML](#conversion-to-toml)). It does not change `config.env`, which agentbox v0.1.x reads, and it tells you so one time. The menu needs Python 3.11 or newer ([Requirements](#requirements)).
+If `config.toml` has an error, the menu shows the error and opens anyway. It cannot save changes to settings until you correct the file. The menu works before the first start too. If there is no `config.toml`, the menu makes it from the example when it saves. Before it opens, the menu converts the files of v0.1.x, as the first start does ([Conversion to TOML](#conversion-to-toml)). It does not change `config.env`, which agentbox v0.1.x reads, and it tells you so one time.
 
 Tokens never go into `config.toml`. The menu only edits the file. The next `agentbox` start applies the changes: it starts or removes sidecars, changes the squid list, installs skills, and rebuilds the image. Sessions that are open keep the configuration that they started with. If your environment also sets a setting, the environment value overrides the file. The menu shows the names of such settings.
 
@@ -1649,7 +1648,7 @@ Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release
 |---|---|
 | `agentbox version` | Shows the version that you run; `dev` in a clone |
 | `agentbox update` | Finds the latest release and downloads it. Verifies the signature against `release/allowed_signers` of the version that you run now. Shows its CHANGELOG section. After you confirm, installs it next to the old one (`--yes`: no question) |
-| `agentbox rollback` | Goes back to the version before the last switch. It also works on a system with no build (see below) |
+| `agentbox rollback` | Goes back to the version before the last switch. It also works on a system with no build (see below). A rollback to v0.5.0 or older needs Python 3.11 or newer on the host ([Requirements](#requirements)) |
 | `agentbox uninstall` | Removes agentbox from the host; see [Uninstall](#uninstall) |
 
 `check-updates.sh` tells you about a newer release, at most every 6 hours; it never installs one. Installed versions are read-only; `agentbox uninstall` removes them with the rest.
@@ -1841,7 +1840,7 @@ podman stop ab-egress ab-mcp-grafana ab-mcp-graylog ab-mcp-github ab-mcp-github-
 |---|---|
 | The session cannot read some files of the repo, or all of it (`Permission denied`); `git status` in the box lists files as modified that nobody changed, or `git add` fails | Another podman container mounted them with `:Z`, which gives them an SELinux label private to that container. A typical cause: your own `podman run -v .:/dst:Z ...` in the repo. For code that you also open in the box, use lowercase `:z` (shared label). If the whole repo got a new label, the next session start restores it. Single files stay private, because podman does not relabel a volume that it already relabeled with `:z`. Restore them on the host: `chcon -R -t container_file_t -l s0 <path>`. The sidecars and sessions of agentbox mount copies of the agentbox files from the cache, so they do not cause this. Also, the files of an installed version are read-only, so podman cannot relabel them |
 | `agentbox: error: no build for this system (<system>)` | agentbox runs only on Linux on x86_64 (amd64). If an update from a bash release brought this error, run `agentbox rollback` to go back to that release ([Releases](#releases), The command and the Go binary). After the rollback, do not update: the next releases also run only on Linux on x86_64. To remove agentbox from such a system, run `agentbox rollback` first, then `agentbox uninstall`. |
-| `agentbox needs Python 3.11 or newer` | Install it ([Requirements](#requirements)). Only the conversion of the files of v0.1.x needs it. |
+| `agentbox needs Python 3.11 or newer` | agentbox v0.5.0 and older give this message, for example after `agentbox rollback`. Install Python ([Requirements](#requirements)), or update again. |
 | `... was not converted to TOML` | agentbox could not read that old file. The warning above names the line. Correct the old file. Then start again. You can also write its `.toml` file yourself. See [Conversion to TOML](#conversion-to-toml). |
 | `missing podman secrets` | No Claude Code token yet: `agentbox login`. |
 | `MCP module '...' left out of this session` | The reason follows. A missing setting or secret: `agentbox setup` adds them. A failed start: the error above shows the cause. No such module in this version: it is from another version, or `AB_MCP` has a typo. Its `mcp.sh` does not parse: `bash -n` on it shows where. A setting that is not correct: the reason names it, with its place and the check (`config.toml:12: GRAFANA_URL: ... (url)`); `agentbox setup` shows it too. `... the value gives no port for servers.<n>.url (empty-field)`: the URL of the server is empty, because the value of the setting has no port; give a value with a port. An error in its `module.toml`: the reason gives `module.toml:<line>: <reason> (<code>)`; if it says that the file needs a newer agentbox, update agentbox. A server name that another module also has: rename one of the servers. `old format: see README, Converting a module`: the module has an `mcp.sh` and no `module.toml`; convert it ([Converting a module](#converting-a-module)). `<KEY> is a reserved name: rename this setting`: rename the setting ([Reserved names](#reserved-names)). The session starts without the module. |
@@ -1992,8 +1991,7 @@ AB_RESTART=1 agentbox .
 | `lib/*.sh` | The steps of `run.sh`: settings, agent, sidecars, MCP modules, modules from git (`lib/mcp-git.sh`), local services, skills, session |
 | `mcp/<name>/` | MCP server modules, which you enable with `AB_MCP`: the manifest `module.toml`, its `module.index`, and the code `mcp.sh` with files such as nginx templates. See [MCP servers](#mcp-servers) |
 | `config.toml.example` | The settings template. `install.sh` copies it to `~/.config/agentbox/config.toml` |
-| `internal/toml/`, `lib/toml-schema/` | The TOML reader (Go) of the settings, the sources, the egress groups and the manifests, and the keys and types of each kind of file |
-| `lib/toml-writer.py`, `lib/terminal_text.py` | The writer of the [conversion](#conversion-to-toml), and its rule for terminal control characters |
+| `internal/toml/`, `lib/toml-schema/` | The TOML code (Go): the reader of the settings, the sources, the egress groups and the manifests; the line edit of the settings; the writer of the [conversion](#conversion-to-toml); and the rule for terminal control characters. Also the keys and types of each kind of file |
 | `pi.sh` | The same as `run.sh`, with pi as the agent (`AB_AGENT=pi`) |
 | `pi/models.json` | The pi configuration: the model endpoint for API-key mode. Each start makes a copy in `~/.cache/agentbox/session/pi/` and mounts the copy read-only |
 | `pi/llm-openai.conf.template` | The nginx config for the OpenAI sidecar (pi with an API key): it checks the caller and injects the API key |
@@ -2124,7 +2122,9 @@ The tests run at the same time, each in its own directory. Two settings in the e
 
 `AB_TEST_DIR` must also be outside each git repository. The code under test and git look for a `.git` in a directory and in each parent. Thus a repository above `AB_TEST_DIR`, for example dotfiles in `~/.git`, changes the results. If a `.git` is in `AB_TEST_DIR` or in a parent, the tests stop and name it. Then set `AB_TEST_DIR` to a directory outside the repository, for example `$XDG_RUNTIME_DIR/agentbox-tests`. A run needs about 600 MB there. `XDG_RUNTIME_DIR` is in memory and can be small: check its free space with `df -h "$XDG_RUNTIME_DIR"`.
 
-The tests need bash 4.3+, git, `flock`, Go (the version of the `go` line in `go.mod` or newer) and Python 3.11 or newer. Each run builds the Go binary one time into its work directory with `build.sh`. Thus the next run has each change of the Go sources. The tests that run the `agentbox` command copy the binary. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
+The tests need bash 4.3+, git, `flock`, Go (the version of the `go` line in `go.mod` or newer) and Python 3.11 or newer. The tests use Python only for some of their own checks: agentbox itself needs no Python.
+
+Each run builds the Go binary one time into its work directory with `build.sh`. Thus the next run has each change of the Go sources. The tests that run the `agentbox` command copy the binary. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
 
 Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh`, `sync-skills.sh`, the launcher `agentbox` or the Go code. For the Go code, also run `go vet ./...` and `go test ./...`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
 

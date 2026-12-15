@@ -9,9 +9,9 @@
 # Each test runs in its own scratch directory with a copy of agentbox's code,
 # never the real config.toml or skills/. Needs bash 4.3+ (wait -n), git,
 # flock, Go (build.sh builds the binary one time for each run), and Python
-# 3.11+ (tomllib) for the TOML writer of the conversion (lib/toml-writer.py)
-# and for some checks of the tests. Perl
-# is optional: without it, the runner does not reap orphan processes.
+# 3.11+ (tomllib) for some checks of the tests. agentbox itself needs no
+# Python on the host. Perl is optional: without it, the runner does not
+# reap orphan processes.
 set -uo pipefail
 
 # Some tests leave orphan processes. The kernel gives an orphan to the
@@ -214,9 +214,9 @@ fi
 # The bash scripts read TOML through the binary (lib/internal.sh). Most
 # tests start run.sh and the other scripts directly, as the binary does.
 export AGENTBOX_BINARY="$BIN"
-# The Python of the tests themselves: the first that agentbox would use
-# (lib/toml.sh, toml_python, for the writer). Ubuntu 22.04 can have python3.11 and no
-# python3. Empty when there is none.
+# The Python of the checks of the tests: the first of these that is 3.11
+# or newer. Ubuntu 22.04 can have python3.11 and no python3. Empty when
+# there is none.
 TEST_PYTHON=""
 for p in python3 python3.13 python3.12 python3.11; do
   if command -v "$p" >/dev/null && "$p" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
@@ -4710,30 +4710,21 @@ test_egress_errors() {
   done
 }
 
-# A python3 in front of the interpreter that the writer uses (lib/toml.sh,
-# toml_python) that writes each call to $T/python.log.
-python_log_stub() {
-  local real
-  [[ -n "$TEST_PYTHON" ]] || fail "no Python 3.11 or newer on the test host"
-  real="$(command -v "$TEST_PYTHON")"
-  printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$T/python.log" "$real" > "$T/bin/python3"
-  chmod +x "$T/bin/python3"
-}
-
-# no_python_stub <dir>: each Python that the writer looks for is too old.
-# A stub in <dir>, in front of the real one, exits 1.
+# no_python_stub <dir>: each Python that agentbox v0.5.0 looked for
+# (python3, python3.13, python3.12, python3.11) is a stub in <dir>, in
+# front of the real one. The stub writes its call to <dir>/calls and exits 1.
 no_python_stub() {
   local p
   mkdir -p "$1"
   for p in python3 python3.13 python3.12 python3.11; do
-    printf '#!/bin/sh\nexit 1\n' > "$1/$p"
+    printf '#!/bin/sh\necho "$0 $*" >> "%s"\nexit 1\n' "$1/calls" > "$1/$p"
     chmod +x "$1/$p"
   done
 }
 
-# The Go binary reads the TOML files: a start with no file to convert
-# needs no Python. A file of v0.1.x to convert needs it: the start stops.
-test_egress_start_without_python_311() {
+# The Go binary reads the TOML files and converts a file of v0.1.x: a
+# start needs no Python, also with a file to convert.
+test_egress_start_without_python() {
   setup "${FUNCNAME[0]}"
   no_python_stub "$T/nopy"
   ab_run "PATH=$T/nopy:$T/bin:$PATH" --
@@ -4743,10 +4734,12 @@ test_egress_start_without_python_311() {
   assert_file_has "$(cache squid-allow.conf)" '^acl allowed dstdomain pypi.org$'
   old_pypi_group
   ab_run "PATH=$T/nopy:$T/bin:$PATH" --
-  assert_rc 2
-  assert_out "agentbox needs Python 3.11 or newer .* to convert your files to TOML"
-  assert_out "apt install python3.11"
-  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started without the conversion"
+  assert_rc 0
+  assert_no_out "Python"
+  assert_out "egress.local.d/pypi.conf -> pypi.toml"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "the session did not start after the conversion"
+  assert_file_has "$(cache squid-allow.conf)" '^acl allowed dstdomain mirror.example$'
+  [[ ! -e "$T/nopy/calls" ]] || fail "agentbox ran Python:"$'\n'"$(cat "$T/nopy/calls")"
   return 0
 }
 
@@ -4869,24 +4862,28 @@ test_convert_broken_old_file_warns() {
 }
 
 # Two starts at the same time. The writer of the first start is slow (a
-# python3 that waits), so the first start holds the lock for a while. The
-# second start waits for the lock, then finds the file in the list.
+# wrapper of the binary that waits), so the first start holds the lock for
+# a while. The second start waits for the lock, then finds the file in the
+# list.
 test_convert_two_starts_one_converts() {
   setup "${FUNCNAME[0]}"
-  python_log_stub
-  # The writer marks that it runs (the first start holds the lock), then waits.
-  sed -i "2i case \"\$*\" in *toml-writer.py*) touch '$T/writing'; sleep 1 ;; esac" "$T/bin/python3"
+  # The writer marks that it runs (the first start holds the lock), then
+  # waits. Each run of the writer goes into writer.log.
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *toml-convert*) echo \"\$*\" >> '$T/writer.log'; touch '$T/writing'; sleep 1 ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
   old_pypi_group
-  ab_run -- &
+  ab_run AGENTBOX_BINARY="$T/binary-wrapper" -- &
   local first=$!
   local i
   for i in $(seq 50); do [[ -e "$T/writing" ]] && break; sleep 0.1; done
   [[ -e "$T/writing" ]] || fail "the first start did not reach the writer"
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
-    bash "$AB/run.sh" "$REPO" > "$T/out.second" 2>&1 < /dev/null
+    AGENTBOX_BINARY="$T/binary-wrapper" bash "$AB/run.sh" "$REPO" > "$T/out.second" 2>&1 < /dev/null
   wait "$first"
   assert_eq "$(cat "$T/out" "$T/out.second" | grep -c 'pypi.conf -> pypi.toml')" 1 "conversions"
-  assert_eq "$(grep -c 'toml-writer.py' "$T/python.log")" 1 "writer runs"
+  assert_eq "$(grep -c 'toml-convert' "$T/writer.log")" 1 "writer runs"
   assert_eq "$(grep -c . "$CFG/converted.list")" 1 "lines in the list"
 }
 
@@ -5265,7 +5262,6 @@ test_old_files_race_line_removed() {
 # A direct call with a path that converted.list names, but that is not a
 # place of old files: it stays, also with an older TOML file next to it.
 test_old_files_remove_foreign_path() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   ab_run --
@@ -5278,7 +5274,6 @@ test_old_files_remove_foreign_path() {
   local out rc
   out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH"
     source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/convert.sh"
-    toml_python
     convert_old_files
     old_files_remove "$T/data/x.conf" "$CFG/egress.local.d/pypi.conf" 2>&1
     echo "status $?"
@@ -5297,7 +5292,6 @@ REMIND_RE='^agentbox: [0-9]+ old files? of v0\.1\.x can go: agentbox setup, item
 # The line comes at most one time a day, and again after one day. "file"
 # for one file, "files" for two.
 test_old_files_reminder_once_a_day() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   ab_run --
@@ -5323,7 +5317,6 @@ test_old_files_reminder_once_a_day() {
 
 # The line goes to stderr, not to stdout.
 test_old_files_reminder_on_stderr() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
@@ -5336,7 +5329,6 @@ test_old_files_reminder_on_stderr() {
 # A start that stops with an error before the session does not use up the
 # reminder.
 test_old_files_reminder_failed_start() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   ab_run AB_AGENT=nope --
@@ -5350,7 +5342,6 @@ test_old_files_reminder_failed_start() {
 
 # No line when no file can go. The stamp stays as it was.
 test_old_files_reminder_none_can_go() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   ab_run --
   assert_rc 0
@@ -5367,7 +5358,6 @@ test_old_files_reminder_none_can_go() {
 
 # A failed touch of the stamp gives no error, and the start goes on.
 test_old_files_reminder_failed_touch() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   ab_run --
@@ -5388,7 +5378,6 @@ test_old_files_reminder_failed_touch() {
 # agentbox login shows no line.
 test_old_files_reminder_terminal_and_login() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   : > "$STUB_DIR/secrets"
@@ -5416,7 +5405,6 @@ test_old_files_reminder_terminal_and_login() {
 
 # Each settings directory has its own stamp.
 test_old_files_reminder_two_settings_dirs() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11+"; return 0; }
   setup "${FUNCNAME[0]}"
   old_pypi_group
   local other="$T/other"
@@ -7203,7 +7191,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, echo, toml-read$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, echo, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -8433,18 +8421,15 @@ test_uninstall() {
   [[ -e "$CFG" ]] && fail "your files left after --all"
 }
 
-# Without Python 3.11: install.sh warns. update, rollback, setup and
-# uninstall work: only the conversion of the files of v0.1.x needs Python.
-test_without_python_311() {
+# Without Python: install, update, rollback, setup and uninstall work, and
+# no Python runs.
+test_without_python() {
   rel_setup "${FUNCNAME[0]}"
   no_python_stub "$T/sysbin"
   make_release v1.0.0
   ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
   assert_rc 0
-  assert_out "warning: agentbox needs Python 3.11 or newer .* to convert the settings files of agentbox v0\\.1\\.x to TOML"
-  assert_out "dnf install python3.11"
-  assert_out "jammy-updates"
-  assert_out "deadsnakes"
+  assert_no_out "needs Python"
   make_release v1.1.0
   pack v1.1.0
   ab_cmd agentbox update --yes
@@ -8456,6 +8441,15 @@ test_without_python_311() {
   ab_cmd agentbox setup
   assert_rc 0
   assert_no_out "needs Python"
+  # A save of agentbox setup, with the Python stubs first in PATH.
+  local trivy
+  trivy="$(printf 'q\n' | env HOME="$T/home" PATH="$T/sysbin:$T/home/.local/bin:$PATH" agentbox setup 2>/dev/null \
+    | awk '$1 ~ /^[0-9]+$/ && / AB_TRIVY:/ { print $1; exit }')"
+  [[ -n "$trivy" ]] || fail "no AB_TRIVY item in the menu"
+  printf '%s\ns\n' "$trivy" | env HOME="$T/home" PATH="$T/sysbin:$T/home/.local/bin:$PATH" agentbox setup > "$T/out" 2>&1
+  RC=$?
+  assert_rc 0
+  grep -qx 'AB_TRIVY = true' "$CFG/config.toml" || fail "the save did not set AB_TRIVY:"$'\n'"$(cat "$T/out")"
   echo 'GH_OWNERS = ["MyOrg"]' >> "$CFG/config.toml"
   printf '%s\n' claude_oauth grafana_sa github_pat_myorg > "$STUB_DIR/secrets"
   ab_cmd env PATH="$T/bin:$T/sysbin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
@@ -8463,13 +8457,15 @@ test_without_python_311() {
   assert_no_out "needs Python"
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "" "secrets after --all"
   [[ -e "$CFG" || -e "$T/home/.local/share/agentbox" ]] && fail "files left after --all"
+  [[ ! -e "$T/sysbin/calls" ]] || fail "agentbox ran Python:"$'\n'"$(cat "$T/sysbin/calls")"
   return 0
 }
 
 # Before the first start of v0.2.0, config.env is not converted: uninstall
-# reads GH_OWNERS there.
+# reads GH_OWNERS there, with no Python.
 test_uninstall_reads_unconverted_config_env() {
   rel_setup "${FUNCNAME[0]}"
+  no_python_stub "$T/sysbin"
   make_release v1.0.0
   rm -f "$CFG/config.toml"
   echo 'GH_OWNERS="MyOrg, other"' > "$CFG/config.env"
@@ -8479,6 +8475,7 @@ test_uninstall_reads_unconverted_config_env() {
   ab_cmd env PATH="$T/bin:$T/sysbin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
   assert_rc 0
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci" "secrets after --all"
+  [[ ! -e "$T/sysbin/calls" ]] || fail "agentbox ran Python:"$'\n'"$(cat "$T/sysbin/calls")"
 }
 
 # A bad GH_OWNERS item in an unconverted config.env: the message names
@@ -9021,6 +9018,29 @@ AB_SERVICES = ["redis"]'
     source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
     config_set "$CFG/c.toml" GRAFANA_URL ) || fail "config_set without a value failed"
   assert_eq "$(sed -n 3p "$CFG/c.toml")" '#GRAFANA_URL = "unset"' "the key without a value"
+  # A change keeps the mode of the file, and a new file takes its place
+  # (mv): the inode changes.
+  chmod 640 "$CFG/c.toml"
+  local inode rc; inode="$(stat -c %i "$CFG/c.toml")"
+  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
+    config_set "$CFG/c.toml" TABULARIS_PORT 5001 ) || fail "config_set of a mode 640 file failed"
+  assert_eq "$(stat -c %a "$CFG/c.toml")" 640 "the mode after a change"
+  [[ "$(stat -c %i "$CFG/c.toml")" != "$inode" ]] || fail "config_set wrote the file in place, not through a new file"
+  # Unset a key that is not set (AB_TRIVY 0 unsets the bool): nothing
+  # changes, and no temp file is made. Also in a directory that agentbox
+  # cannot write.
+  cp -p "$CFG/c.toml" "$T/c.before"
+  chmod 555 "$CFG"
+  rc=0
+  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
+    config_set "$CFG/c.toml" NOT_SET_KEY && config_set "$CFG/c.toml" AB_TRIVY 0 ) > "$T/set.out" 2>&1 || rc=$?
+  chmod 755 "$CFG"
+  assert_eq "$rc" 0 "status of an unset of a key that is not set"$'\n'"$(cat "$T/set.out")"
+  cmp -s "$T/c.before" "$CFG/c.toml" || fail "an unset of a key that is not set changed the file"
+  compgen -G "$CFG/c.toml.??????" >/dev/null && fail "a temp file is left: $(compgen -G "$CFG/c.toml.??????")"
+  return 0
 }
 
 test_setup_quit_and_new_config() {
