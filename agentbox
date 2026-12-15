@@ -22,14 +22,27 @@
 # that no start used for 7 days goes.
 #
 # POSIX sh: ~/.local/bin/agentbox of each installed version links to this
-# file, and it must start on each system, also to give the error below.
+# file, and it must start on each system, also to give the error below. On
+# another system, only rollback works: bash runs it, with no binary.
 set -eu
 
 # First: on another system, the commands below can be missing.
 os=$(uname -s)
 arch=$(uname -m)
 if [ "$os" != Linux ] || [ "$arch" != x86_64 ]; then
+  # An update from an older bash release (for example on aarch64) can
+  # install this version. rollback goes back to that release: bash runs it
+  # with no binary, as the bash releases did.
+  if [ "${1:-}" = rollback ]; then
+    self=$(realpath -- "$0")
+    # As the binary does (withoutVars in cmd/agentbox/main.go): bash never
+    # gets the variables of the launcher.
+    unset AGENTBOX_BINARY AGENTBOX_LAUNCHER_ROOT AGENTBOX_LAUNCHER_SIGIGN
+    exec bash "${self%/*}/lib/command.sh" rollback
+  fi
   echo "agentbox: error: no build for this system ($os $arch). agentbox runs only on Linux on x86_64 (amd64)." >&2
+  echo "agentbox: if an update installed this version, run: agentbox rollback" >&2
+  echo "agentbox: after the rollback, do not update: the next releases also run only on Linux on x86_64." >&2
   exit 2
 fi
 

@@ -29,7 +29,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 
 ### Quick start
 
-You need Linux with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription and Python 3.11 or newer ([Requirements](#requirements)).
+You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription and Python 3.11 or newer ([Requirements](#requirements)).
 
 **1. Install a release** and check its signature (the key is in [Releases](#releases)):
 
@@ -68,6 +68,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
 
 ### Requirements
 
+- Linux on **x86_64 (amd64)**. agentbox has a Go binary only for this system. On another system, each command stops with an error that names the system. Only `agentbox rollback` works there ([Releases](#releases), The command and the Go binary).
 - Linux with rootless Podman **4.x or newer** and the **netavark** network backend
   ```bash
   podman --version
@@ -80,6 +81,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
 - `flock` and `setsid` from util-linux, and `timeout` from coreutils. The modules from git use `setsid` and `timeout` for each git call.
 - For the optional Grafana and Graylog MCP servers: network access from the host to them, and **Graylog 7.0+** for its built-in MCP endpoint (Graylog marks this endpoint as experimental)
 - A Claude subscription or an Anthropic account for `claude setup-token`
+- Only for a clone of agentbox: Go **1.26 or newer** (the `go` line of `go.mod`). A release has its binary and needs no Go.
 
 ### Setup in detail
 
@@ -1645,7 +1647,7 @@ Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release
 |---|---|
 | `agentbox version` | Shows the version that you run; `dev` in a clone |
 | `agentbox update` | Finds the latest release and downloads it. Verifies the signature against `release/allowed_signers` of the version that you run now. Shows its CHANGELOG section. After you confirm, installs it next to the old one (`--yes`: no question) |
-| `agentbox rollback` | Goes back to the version before the last switch |
+| `agentbox rollback` | Goes back to the version before the last switch. It also works on a system with no build (see below) |
 | `agentbox uninstall` | Removes agentbox from the host; see [Uninstall](#uninstall) |
 
 `check-updates.sh` tells you about a newer release, at most every 6 hours; it never installs one. Installed versions are read-only; `agentbox uninstall` removes them with the rest.
@@ -1661,6 +1663,8 @@ Fingerprint `SHA256:KESk+phlkaooJLO6Kk6vP2qWGmGrYrFmU66JIcJ3YBY` (ED25519). To c
 **Development.** Work in a clone, and open that clone in the box like any repository. For your daily work, run agentbox from an installed release or from a second clone. `run.sh` refuses to mount the copy that it runs from, because a session could change code that runs on the host.
 
 **The command and the Go binary.** The file `agentbox` is a small POSIX shell launcher. It checks the system and starts the Go binary. Only Linux on x86_64 has a build. On another system, the launcher stops and names the system.
+
+The one exception is `agentbox rollback`. On another system, the launcher gives it directly to bash (`lib/command.sh`), with no binary. The bash releases up to v0.4.2 also run on other systems, for example on aarch64. Their `agentbox update` can install a version with the Go binary, which then stops each command. Use `agentbox rollback` to go back to the bash release. After the rollback, do not update: the next releases also run only on Linux on x86_64. On such a system, `agentbox uninstall` also needs the bash release: run `agentbox rollback` first.
 
 The binary gives each command to the bash scripts (`lib/command.sh`, then `run.sh` and `lib/`). It replaces its own process with bash. Thus bash gets the arguments, the environment, the terminal and the signals. The exit status of bash is the status of the command.
 
@@ -1832,6 +1836,7 @@ podman stop ab-egress ab-mcp-grafana ab-mcp-graylog ab-mcp-github ab-mcp-github-
 | Symptom | Likely cause / fix |
 |---|---|
 | The session cannot read some files of the repo, or all of it (`Permission denied`); `git status` in the box lists files as modified that nobody changed, or `git add` fails | Another podman container mounted them with `:Z`, which gives them an SELinux label private to that container. A typical cause: your own `podman run -v .:/dst:Z ...` in the repo. For code that you also open in the box, use lowercase `:z` (shared label). If the whole repo got a new label, the next session start restores it. Single files stay private, because podman does not relabel a volume that it already relabeled with `:z`. Restore them on the host: `chcon -R -t container_file_t -l s0 <path>`. The sidecars and sessions of agentbox mount copies of the agentbox files from the cache, so they do not cause this. Also, the files of an installed version are read-only, so podman cannot relabel them |
+| `agentbox: error: no build for this system (<system>)` | agentbox runs only on Linux on x86_64 (amd64). If an update from a bash release brought this error, run `agentbox rollback` to go back to that release ([Releases](#releases), The command and the Go binary). After the rollback, do not update: the next releases also run only on Linux on x86_64. To remove agentbox from such a system, run `agentbox rollback` first, then `agentbox uninstall`. |
 | `agentbox needs Python 3.11 or newer` | Install it ([Requirements](#requirements)). `agentbox update`, `rollback` and `uninstall` work without it. |
 | `... was not converted to TOML` | agentbox could not read that old file. The warning above names the line. Correct the old file. Then start again. You can also write its `.toml` file yourself. See [Conversion to TOML](#conversion-to-toml). |
 | `missing podman secrets` | No Claude Code token yet: `agentbox login`. |

@@ -8284,6 +8284,35 @@ test_release_update_and_rollback() {
   assert_eq "$(current_version)" v1.0.0 "update without confirmation"
 }
 
+# On Linux that is not x86_64, an update from an older bash release can
+# install a Go release. The launcher then gives rollback to bash, with no
+# binary, and refuses each other command.
+test_release_rollback_on_other_system() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  make_release v1.1.0
+  pack v1.1.0
+  ab_cmd agentbox update --yes
+  assert_eq "$(current_version)" v1.1.0 "after update"
+  mkdir -p "$T/uname"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac' > "$T/uname/uname"
+  chmod +x "$T/uname/uname"
+  # A binary that cannot start: the launcher must not use it.
+  chmod a-x "$T/home/.local/share/agentbox/versions/v1.1.0/bin/agentbox-linux-amd64"
+  ab_cmd env PATH="$T/uname:$PATH" "$T/home/.local/bin/agentbox" version
+  assert_rc 2
+  assert_out "^agentbox: error: no build for this system \\(Linux aarch64\\)\\. agentbox runs only on Linux on x86_64 \\(amd64\\)\\.$"
+  assert_out "^agentbox: if an update installed this version, run: agentbox rollback$"
+  assert_out "^agentbox: after the rollback, do not update: the next releases also run only on Linux on x86_64\\.$"
+  ab_cmd env PATH="$T/uname:$PATH" "$T/home/.local/bin/agentbox" update --yes
+  assert_rc 2
+  ab_cmd env PATH="$T/uname:$PATH" "$T/home/.local/bin/agentbox" rollback
+  assert_rc 0
+  assert_out "agentbox: now v1.0.0"
+  assert_eq "$(current_version)" v1.0.0 "after rollback"
+}
+
 test_release_update_rejects_tampered_archive() {
   rel_setup "${FUNCNAME[0]}"
   make_release v1.0.0

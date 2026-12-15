@@ -4,6 +4,59 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## v0.5.0
+
+Warning: this version runs only on Linux on x86_64 (amd64). On another
+system, for example aarch64, do not install it. If you installed it
+there, run `agentbox rollback`. After the rollback, do not update: the
+next releases also run only on Linux on x86_64.
+
+- Changed: the `agentbox` command now starts a Go binary. The file
+  `agentbox` is a small POSIX shell launcher. It checks the system and
+  starts `bin/agentbox-linux-amd64` of the release. The binary gives each
+  command to the bash scripts of the same version. Thus the commands,
+  their options and your files stay the same.
+- Changed: agentbox runs only on Linux on x86_64 (amd64). On another
+  system, each command stops with `agentbox: error: no build for this
+  system (<system>)`. Only `agentbox rollback` works there: the launcher
+  gives it to bash, with no binary. It goes back to the version before,
+  for example v0.4.2.
+- Changed: in a clone, `./agentbox` builds the Go binary at each start,
+  and thus needs Go 1.26 or newer (the `go` line of `go.mod`). The build
+  goes into `agentbox/build/` of your cache directory (usually
+  `~/.cache`), not into the clone. If there is no `go` command, it stops
+  and tells you what to do. A release has its
+  binary and needs no Go. `./run.sh` needs no binary.
+- Changed: settings with a name that starts with `AGENTBOX_` are
+  reserved. A module cannot use them. The start skips a module with such a
+  setting, with `<KEY> is a reserved name: rename this setting`. The
+  settings of the shared modules do not change.
+- Changed: `internal` is a command word now. It is for the scripts of
+  agentbox, not for you. To open a directory with the name `internal`,
+  give it as a path: `agentbox ./internal`.
+- Changed: a start now records its directory in `mounted-repos` before it
+  checks the modules. Thus a start that stops before the session also
+  records its directory. The write goes under the lock
+  `mounted-repos.lock`, so two starts at the same time do not lose a
+  line. If the start cannot write the record, it stops. README, "Git on
+  the host", tells how to remove the line of a directory that you started
+  by mistake.
+- For maintainers: `release/build-archive.sh` builds the archive with the
+  binary in a pinned Go container. Two builds of one commit give the same
+  bytes. `release.sh` needs podman and Go, and makes a tag only after a
+  passed `box.yml` run on `main` for the commit.
+
+Action:
+
+- If you use agentbox on a system that is not Linux on x86_64, do not
+  install this version. If you installed it, run `agentbox rollback`.
+  After the rollback, do not run `agentbox update`: the next releases
+  also run only on Linux on x86_64.
+- If you run agentbox from a clone, install Go 1.26 or newer.
+- If a module of yours has a setting with a name that starts with
+  `AGENTBOX_`, rename the setting. The steps are the same as for v0.3.0
+  (Action, the reserved name).
+
 ## v0.4.2
 
 - Fix: with podman 6, agentbox did not remove the sidecars of disabled
