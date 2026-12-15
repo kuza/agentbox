@@ -1,5 +1,5 @@
-unknown-key.toml:2: unknown-key
-unknown-key.toml:4: unknown-key
-unknown-key.toml:7: unknown-key
-unknown-key.toml:10: unknown-key
-unknown-key.toml:15: unknown-key
+unknown-key.toml:2: unknown-key: unknown key 'extra'
+unknown-key.toml:4: unknown-key: unknown key 'settings.X.type'
+unknown-key.toml:7: unknown-key: unknown key 'secrets.sa.helpp'
+unknown-key.toml:10: unknown-key: unknown key 'servers.0.port'
+unknown-key.toml:15: unknown-key: unknown key 'other'

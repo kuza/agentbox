@@ -72,6 +72,9 @@ for lib in convert sidecars egress mcp mcp-git git-source; do
   # shellcheck source=/dev/null
   source "$SCRIPT_DIR/lib/$lib.sh"
 done
+# The binary of the TOML reader, one time in this shell: each subshell
+# gets it (lib/internal.sh). A manual run has no AGENTBOX_BINARY.
+internal_binary || exit 2
 # Run by run.sh: the warnings go to its list too, for warnings_review.
 # Not "could not check": offline it would come, and ask, at every start.
 AB_WARNINGS_FILE="${AB_WARNINGS_TO:-}"

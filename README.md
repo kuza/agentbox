@@ -29,7 +29,7 @@ agentbox mounts no host credentials into the agent container. All service tokens
 
 ### Quick start
 
-You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription and Python 3.11 or newer ([Requirements](#requirements)).
+You need Linux on x86_64 (amd64) with rootless Podman 4.x or newer on the netavark backend (`podman info --format '{{.Host.NetworkBackend}}'` prints `netavark`). You also need a Claude subscription. Python 3.11 or newer is necessary only to convert the files of agentbox v0.1.x ([Requirements](#requirements)).
 
 **1. Install a release** and check its signature (the key is in [Releases](#releases)):
 
@@ -74,7 +74,7 @@ Then use `agentbox setup` to enable what you need: MCP servers for Grafana, Gray
   podman --version
   podman info --format '{{.Host.NetworkBackend}}'   # must print: netavark
   ```
-- Python **3.11 or newer** on the host. agentbox reads your settings and its TOML files with it. `install.sh` checks for it. Without it, a start and `agentbox setup` stop, but `agentbox update`, `rollback` and `uninstall` work. agentbox uses the first of `python3`, `python3.13`, `python3.12` and `python3.11` that is 3.11 or newer.
+- Python **3.11 or newer** on the host, only to convert the settings files of agentbox v0.1.x ([Conversion to TOML](#conversion-to-toml)). `agentbox uninstall` also needs it before that conversion. The Go binary reads your settings and the other TOML files. `install.sh` checks for Python. Without it, a start or `agentbox setup` that must convert a file stops, and the other commands work. agentbox uses the first of `python3`, `python3.13`, `python3.12` and `python3.11` that is 3.11 or newer. A rollback to v0.5.0 or older needs Python 3.11 or newer for each start and for `agentbox setup`.
   - Fedora: `python3` is new enough.
   - RHEL 9: `sudo dnf install python3.11`.
   - Ubuntu 22.04: `sudo apt install python3.11` (a release candidate build from `jammy-updates`), or `python3.11` from the deadsnakes PPA.
@@ -109,7 +109,7 @@ agentbox-$v/install.sh
 - It puts the release into `~/.local/share/agentbox/versions/`.
 - It links `~/.local/bin/agentbox` to the release.
 - It creates `~/.config/agentbox/config.toml` from `config.toml.example`. If a `config.env` of v0.1.x is there, it does not: the first start converts that file ([Conversion to TOML](#conversion-to-toml)).
-- It checks for Python 3.11 or newer. If it does not find it, it tells you how to install it ([Requirements](#requirements)).
+- It checks for Python 3.11 or newer. If it does not find it, it tells you how to install it. Only the conversion of the files of v0.1.x needs it ([Requirements](#requirements)).
 - It offers to install [git-guard](#git-on-the-host). It never installs git-guard over a `~/.local/bin/git` of your own.
 
 After that, `agentbox update` installs newer releases and verifies their signatures itself.
@@ -131,6 +131,8 @@ cp ~/.local/share/agentbox/current/agents/AGENTS.md.example ~/.config/agentbox/A
 - A number has no quotes: `AB_UPDATE_EVERY = 21600`.
 - agentbox refuses a float, a date, a table, a quoted key and a multi-line string. Put a version in quotes: `AB_PYTHON_VERSIONS = ["3.12", "3.13"]`, `AB_GO_VERSION = "1.26"`.
 - agentbox refuses a terminal control character in a value, with the code `control-character`. These characters are C0 (U+0000 to U+001F), DEL (U+007F), C1 (U+0080 to U+009F) and the bidirectional marks (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). A copy from a web page can add an invisible U+200E. The message shows such a character in a visible form: `\x1b` for C0, DEL and C1, `<U+202E>` for a bidirectional mark. The same rule applies to each TOML file of agentbox, also to `module.toml`, where a help text can have a newline.
+
+agentbox reads TOML 1.1 (from the release after v0.5.0). TOML 1.1 allows an inline table on more than one line, a comma after the last pair of an inline table, `\xHH` and `\e` in a string, and a time with no seconds. agentbox v0.5.0 and older read only TOML 1.0, and refuse these forms as a syntax error. If you can roll back to such a version, do not use these forms in your files and modules. An integer outside the range of a 64-bit signed integer is a syntax error. v0.5.0 accepted it.
 
 If the file is not valid TOML, the start stops and names the file and the line. A key that agentbox and the enabled modules do not know gets a warning with its line. The settings of a module that is not enabled get no warning.
 
@@ -1022,7 +1024,7 @@ With `rules = "git"`, an egress `.domain` must have two labels or more. `.exampl
 
 A short name cannot have `__` (`bad-short-name`). A short name also cannot match a name of a fixed list (`reserved-short-name`). The list is `MCP_RESERVED_SHORT` in `lib/mcp.sh`. It has the prefixes `AB_*`, `MCP_*`, `GITMOD_*`, `BASH*`, `GIT_*`, `LD_*`, `XDG_*` and `LC_*`. It also has the shell names `HOME` to `TMPDIR` and the special variables of bash 5.3 (see [Reserved names](#reserved-names)). This list does not grow after v0.4.0, so that a new version of agentbox does not refuse a published module. The code of the module gets the values by the short names, only in arrays (see [The code: `mcp.sh`](#the-code-mcpsh)).
 
-A shared module also has `module.index`, the names of its images and secrets for `agentbox uninstall` without Python ([Uninstall](#uninstall)). After a change of `module.toml`, run `./release.sh --index`. The tests fail if a `module.index` is not the index of its manifest.
+A shared module also has `module.index`, the names of its images and secrets for `agentbox uninstall` when it cannot read the manifest ([Uninstall](#uninstall)). After a change of `module.toml`, run `./release.sh --index`. The tests fail if a `module.index` is not the index of its manifest.
 
 ###### Reserved names
 
@@ -1672,7 +1674,9 @@ A release has the binary `bin/agentbox-linux-amd64`. A clone has no binary in gi
 
 Each build there has the name `agentbox-linux-amd64.<sha256 of the binary>`. Thus a new build does not replace the binary of a session that runs. A build that no start used for 7 days goes. The Go build cache makes a build with no change short.
 
-The build needs Go, at least the version of the `go` line in `go.mod`. It uses only that Go (`GOTOOLCHAIN=local`) and only the modules in `vendor/`. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release. `./run.sh` needs no binary.
+The build needs Go, at least the version of the `go` line in `go.mod`. It uses only that Go (`GOTOOLCHAIN=local`) and only the modules in `vendor/`. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release.
+
+A script that you start directly, for example `./check-updates.sh` or `./run.sh` of a clone, gets the binary through the launcher next to it (`./agentbox`). In a clone, the launcher builds the binary first, so this needs Go too.
 
 **Publishing** (maintainers): add a `## vX.Y.Z` section to `CHANGELOG.md`, then commit and push. Then, on the host, run:
 
@@ -1812,11 +1816,11 @@ To find the images and secrets of the MCP modules, uninstall reads an index of e
 - `mcp/<name>/module.index` of the installed release, for each shared module;
 - `~/.cache/agentbox/modules/<name>`, which each start writes. For a module from git, the file is `~/.cache/agentbox/modules/git/<name>`. It stays after the removal of the module. `agentbox setup` adds to it the `for_each` secrets that it stores. Thus the file has each secret that agentbox made with `for_each`, for example `github_pat_<owner>` for each owner that a start or `agentbox setup` used. A file of a module that is gone still counts.
 
-With Python 3.11 or newer, uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest (for example, without Python), it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`. For an old-format module in `mcp.local/`, uninstall reads its `mcp.sh` as text, as before. Thus it still finds the secrets and images of that module.
+Uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest, it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`. For an old-format module in `mcp.local/`, uninstall reads its `mcp.sh` as text, as before. Thus it still finds the secrets and images of that module.
 
 If uninstall cannot find a name, it says so, and keeps what it cannot name. Remove those items yourself (`podman secret ls`, `podman images`). This happens in these cases:
 
-- Without Python, for a module of yours with a manifest and no index (it never started). Uninstall keeps its images and secrets.
+- For a module of yours with a manifest that uninstall cannot read, and no index (it never started). Uninstall keeps its images and secrets.
 - When uninstall cannot read the manifest of a module or `config.toml`, or a list setting fails its check. Then it removes only the `for_each` secrets of that module that its index has.
 
 If you keep the secrets, uninstall keeps `~/.cache/agentbox/modules` too. Then an `agentbox uninstall --all` of a new install or of a clone finds the names.
@@ -1837,7 +1841,7 @@ podman stop ab-egress ab-mcp-grafana ab-mcp-graylog ab-mcp-github ab-mcp-github-
 |---|---|
 | The session cannot read some files of the repo, or all of it (`Permission denied`); `git status` in the box lists files as modified that nobody changed, or `git add` fails | Another podman container mounted them with `:Z`, which gives them an SELinux label private to that container. A typical cause: your own `podman run -v .:/dst:Z ...` in the repo. For code that you also open in the box, use lowercase `:z` (shared label). If the whole repo got a new label, the next session start restores it. Single files stay private, because podman does not relabel a volume that it already relabeled with `:z`. Restore them on the host: `chcon -R -t container_file_t -l s0 <path>`. The sidecars and sessions of agentbox mount copies of the agentbox files from the cache, so they do not cause this. Also, the files of an installed version are read-only, so podman cannot relabel them |
 | `agentbox: error: no build for this system (<system>)` | agentbox runs only on Linux on x86_64 (amd64). If an update from a bash release brought this error, run `agentbox rollback` to go back to that release ([Releases](#releases), The command and the Go binary). After the rollback, do not update: the next releases also run only on Linux on x86_64. To remove agentbox from such a system, run `agentbox rollback` first, then `agentbox uninstall`. |
-| `agentbox needs Python 3.11 or newer` | Install it ([Requirements](#requirements)). `agentbox update`, `rollback` and `uninstall` work without it. |
+| `agentbox needs Python 3.11 or newer` | Install it ([Requirements](#requirements)). Only the conversion of the files of v0.1.x needs it. |
 | `... was not converted to TOML` | agentbox could not read that old file. The warning above names the line. Correct the old file. Then start again. You can also write its `.toml` file yourself. See [Conversion to TOML](#conversion-to-toml). |
 | `missing podman secrets` | No Claude Code token yet: `agentbox login`. |
 | `MCP module '...' left out of this session` | The reason follows. A missing setting or secret: `agentbox setup` adds them. A failed start: the error above shows the cause. No such module in this version: it is from another version, or `AB_MCP` has a typo. Its `mcp.sh` does not parse: `bash -n` on it shows where. A setting that is not correct: the reason names it, with its place and the check (`config.toml:12: GRAFANA_URL: ... (url)`); `agentbox setup` shows it too. `... the value gives no port for servers.<n>.url (empty-field)`: the URL of the server is empty, because the value of the setting has no port; give a value with a port. An error in its `module.toml`: the reason gives `module.toml:<line>: <reason> (<code>)`; if it says that the file needs a newer agentbox, update agentbox. A server name that another module also has: rename one of the servers. `old format: see README, Converting a module`: the module has an `mcp.sh` and no `module.toml`; convert it ([Converting a module](#converting-a-module)). `<KEY> is a reserved name: rename this setting`: rename the setting ([Reserved names](#reserved-names)). The session starts without the module. |
@@ -1988,7 +1992,8 @@ AB_RESTART=1 agentbox .
 | `lib/*.sh` | The steps of `run.sh`: settings, agent, sidecars, MCP modules, modules from git (`lib/mcp-git.sh`), local services, skills, session |
 | `mcp/<name>/` | MCP server modules, which you enable with `AB_MCP`: the manifest `module.toml`, its `module.index`, and the code `mcp.sh` with files such as nginx templates. See [MCP servers](#mcp-servers) |
 | `config.toml.example` | The settings template. `install.sh` copies it to `~/.config/agentbox/config.toml` |
-| `lib/toml-reader.py`, `lib/toml-writer.py`, `lib/terminal_text.py`, `lib/toml-schema/` | The TOML reader of the settings, the sources and the egress groups, the writer of the [conversion](#conversion-to-toml), the rule for terminal control characters that both use, and the keys and types of each kind of file |
+| `internal/toml/`, `lib/toml-schema/` | The TOML reader (Go) of the settings, the sources, the egress groups and the manifests, and the keys and types of each kind of file |
+| `lib/toml-writer.py`, `lib/terminal_text.py` | The writer of the [conversion](#conversion-to-toml), and its rule for terminal control characters |
 | `pi.sh` | The same as `run.sh`, with pi as the agent (`AB_AGENT=pi`) |
 | `pi/models.json` | The pi configuration: the model endpoint for API-key mode. Each start makes a copy in `~/.cache/agentbox/session/pi/` and mounts the copy read-only |
 | `pi/llm-openai.conf.template` | The nginx config for the OpenAI sidecar (pi with an API key): it checks the caller and injects the API key |

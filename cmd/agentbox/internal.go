@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/kuza/agentbox/internal/records"
+	"github.com/kuza/agentbox/internal/toml"
 )
 
 // internalCommand is a command that the bash scripts call as
@@ -15,7 +17,9 @@ import (
 type internalCommand func(args []string, stdout, stderr io.Writer) int
 
 var internalCommands = map[string]internalCommand{
-	"echo": internalEcho,
+	"binary":    internalBinary,
+	"echo":      internalEcho,
+	"toml-read": internalTOMLRead,
 }
 
 // openHint helps a user who wants to open a repository named internal.
@@ -42,6 +46,23 @@ func internalNames() string {
 	return strings.Join(slices.Sorted(maps.Keys(internalCommands)), ", ")
 }
 
+// internalBinary writes the path of this binary and a newline. A bash
+// script that the agentbox command did not start runs it through the
+// launcher next to it (internal_binary, lib/internal.sh).
+func internalBinary(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "agentbox internal binary: usage: binary (no arguments)\n")
+		return 2
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbox internal binary: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, exe)
+	return 0
+}
+
 // internalEcho writes each argument as one field of the record stream.
 // The tests of the bash record reader (internal_records) use it.
 func internalEcho(args []string, stdout, stderr io.Writer) int {
@@ -54,6 +75,40 @@ func internalEcho(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(stderr, "agentbox internal echo: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// internalTOMLRead reads a TOML file with its schema, for toml_load
+// (lib/toml.sh):
+//
+//	agentbox internal toml-read <schema file> <kind> <file>
+//
+// It writes records of five fields: the type (value or error), the key or
+// the code of the error, the line, the end line, and the value for bash or
+// the message. Exit 0: the records tell whether the file is good. A bad
+// file gives error records only. Any other exit status is a failure of
+// the reader, with the reason on stderr.
+func internalTOMLRead(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 3 {
+		fmt.Fprintf(stderr, "agentbox internal toml-read: usage: toml-read <schema file> <kind> <file>\n")
+		return 2
+	}
+	recs, err := toml.Read(args[0], args[1], args[2])
+	if err != nil {
+		fmt.Fprintf(stderr, "agentbox internal toml-read: %v\n", err)
+		return 1
+	}
+	w := records.NewWriter(stdout)
+	for _, r := range recs {
+		if err := w.Record(r.Fields()...); err != nil {
+			fmt.Fprintf(stderr, "agentbox internal toml-read: %v\n", err)
+			return 1
+		}
+	}
+	if err := w.Flush(); err != nil {
+		fmt.Fprintf(stderr, "agentbox internal toml-read: %v\n", err)
 		return 1
 	}
 	return 0

@@ -65,7 +65,7 @@ OLD_PLACES=(
 # that runs on the host (rollback switches to another version; git-guard
 # runs on every git call), read the passwords in env/ or in the
 # sidecars' copies in the cache (mcp/dbhub), or change the index files and
-# the reader cache in the cache. Run once the
+# the builds of the Go binary in the cache. Run once the
 # settings are read (AB_ENV_DIR, AB_SKILLS_DIR, AB_CONFIG may move them).
 # Needs INSTALL_DIR (lib/release.sh).
 user_paths_check_repo() {  # <repo> <env dir> <skills dir> <config file>

@@ -74,6 +74,6 @@ case ":$PATH:" in
   *) [[ -e "$ENVIRONMENT_FILE" ]] \
        || echo "agentbox: add ~/.local/bin to PATH, ahead of /usr/bin (README, Git on the host)" ;;
 esac
-# Only a warning: update, rollback and uninstall work without Python.
-toml_python || toml_no_python "start a session or run agentbox setup" warning
+# Only a warning: agentbox needs Python only to convert the files of v0.1.x.
+toml_python || toml_no_python "convert the settings files of agentbox v0.1.x to TOML" warning
 echo "agentbox: $version installed. Next: README, Quick start, step 2."

@@ -1,5 +1,6 @@
-"""The rule for terminal control characters, for lib/toml-reader.py and
-lib/toml-writer.py. mcp_shown_into (lib/mcp.sh) has the same rule in bash.
+"""The rule for terminal control characters, for lib/toml-writer.py. The
+TOML reader (internal/toml) has the same rule in Go, and mcp_shown_into
+(lib/mcp.sh) has it in bash.
 
 A terminal control character can change the terminal or hide text:
 

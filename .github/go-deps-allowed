@@ -3,3 +3,7 @@
 # short: the code of each module and of its dependencies runs on your host.
 # Add a module only with a reason in the pull request, and vendor its code
 # (go mod vendor).
+
+# The TOML parser of the reader (internal/toml): TOML 1.1, no dependencies.
+# The reader also uses its unstable package for the order of the keys.
+github.com/pelletier/go-toml/v2

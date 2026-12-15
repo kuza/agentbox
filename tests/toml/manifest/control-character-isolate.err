@@ -1,1 +1,1 @@
-control-character-isolate.toml:3: control-character
+control-character-isolate.toml:3: control-character: 'egress': the control character <U+2066> in a value is not allowed

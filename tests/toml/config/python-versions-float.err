@@ -1,1 +1,1 @@
-python-versions-float.toml:2: float
+python-versions-float.toml:2: float: 'AB_PYTHON_VERSIONS': a float is not allowed; use quotes

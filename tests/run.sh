@@ -9,7 +9,8 @@
 # Each test runs in its own scratch directory with a copy of agentbox's code,
 # never the real config.toml or skills/. Needs bash 4.3+ (wait -n), git,
 # flock, Go (build.sh builds the binary one time for each run), and Python
-# 3.11+ (tomllib) for the TOML reader (lib/toml.sh). Perl
+# 3.11+ (tomllib) for the TOML writer of the conversion (lib/toml-writer.py)
+# and for some checks of the tests. Perl
 # is optional: without it, the runner does not reap orphan processes.
 set -uo pipefail
 
@@ -210,8 +211,11 @@ if ! "$ROOT/build.sh" "$BIN" > "$WORK/logs/build.log" 2>&1; then
   sed 's/^/  /' "$WORK/logs/build.log" >&2
   exit 2
 fi
+# The bash scripts read TOML through the binary (lib/internal.sh). Most
+# tests start run.sh and the other scripts directly, as the binary does.
+export AGENTBOX_BINARY="$BIN"
 # The Python of the tests themselves: the first that agentbox would use
-# (lib/toml.sh, toml_python). Ubuntu 22.04 can have python3.11 and no
+# (lib/toml.sh, toml_python, for the writer). Ubuntu 22.04 can have python3.11 and no
 # python3. Empty when there is none.
 TEST_PYTHON=""
 for p in python3 python3.13 python3.12 python3.11; do
@@ -1754,6 +1758,13 @@ test_mcp_git_consent_screen() {
     tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'n\n'
   }
+  # The start flushes the input before the question (mcp_git_flush_input):
+  # an answer typed before the question goes. Thus the answer comes only
+  # after the question.
+  consent_no() {
+    tty_wait "allow module 'jira'\\? \\[" || return 0
+    printf 'n\n'
+  }
   TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
   assert_rc 0
   assert_out "  description: +Jira – a tool"
@@ -1776,7 +1787,7 @@ test_mcp_git_consent_screen() {
   [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
   # A pending version from an earlier start: the screen again, with no
   # clone. With no terminal, no screen.
-  TTY_FEED="" tty_run 'n\n' AB_WARNINGS_ASK=0 --
+  TTY_FEED=consent_no tty_run '' AB_WARNINGS_ASK=0 --
   assert_rc 0
   assert_out "asks for your consent"
   assert_no_out "git clone"
@@ -1789,7 +1800,8 @@ test_mcp_git_consent_screen() {
   rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
   git -C "$GIT_REMOTE" rm -q mcp.sh
   remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
-  TTY_FEED="" tty_run 'n\n' AB_WARNINGS_ASK=0 --
+  TTY_FEED=consent_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
   assert_out "  code: +none \\(no mcp\\.sh\\)"
   assert_no_out "runs code on the host"
 }
@@ -1828,8 +1840,8 @@ test_mcp_git_consent_changed_files() {
 }
 
 # Not tested: mcp_git_pending_load keeps the pending version for a status
-# of mcp_load other than 2 (no Python, no module.toml). After a good fetch,
-# a test cannot make these.
+# of mcp_load other than 2 (for example no module.toml). After a good
+# fetch, a test cannot make these.
 #
 # With git rules, a literal one-label .domain refuses the module, also with
 # a required setting that has no value, with and without a terminal. No
@@ -2410,21 +2422,20 @@ test_mcp_git_lock_wait_signal() {
 # runs. B cannot remove version X, and A ends with X. The use lock is free
 # during the session. A later start removes X.
 test_mcp_git_use_lock_until_configs() {
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11"; return 0; }
   setup "${FUNCNAME[0]}"
-  local d="$CFG/mcp.git.d" y="fedcba9876543210fedcba9876543210fedcba98" real a i
-  real="$(command -v "$TEST_PYTHON")"
+  local d="$CFG/mcp.git.d" y="fedcba9876543210fedcba9876543210fedcba98" a i
   git_module jira 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"'
-  # mcp_start of X: the next read of an egress group runs Python again,
-  # and the wrapper waits there.
-  printf '%s\n' "mcp_start() { rm -f '$T/home/.cache/agentbox/toml/'*/egress-group-*; touch '$T/pause'; }" > "$GIT_VDIR/mcp.sh"
+  # mcp_start of X: at the next read of an egress group, the wrapper of
+  # the binary waits.
+  printf '%s\n' "mcp_start() { touch '$T/pause'; }" > "$GIT_VDIR/mcp.sh"
   printf '%s\n' '#!/bin/sh' \
     "case \"\$*\" in *egress-group*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
-    "exec '$real' \"\$@\"" > "$T/bin/python3"
-  chmod +x "$T/bin/python3"
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
   sed -i "2i case \"\$*\" in 'run --rm -i'*) if flock -n '$d/use.lock' true; then echo free; else echo held; fi >> '$T/session-lock' ;; esac" "$T/bin/podman"
   config "AB_MCP=jira"
   ( env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 \
+      AGENTBOX_BINARY="$T/binary-wrapper" \
       timeout 60 bash "$AB/run.sh" "$REPO" > "$T/out-a" 2>&1 < /dev/null
     echo "$?" > "$T/rc-a" ) &
   a=$!
@@ -2629,9 +2640,8 @@ test_mcp_git_source_change() {
 # the update screen stops the start before the screen. The update waits.
 test_mcp_git_update_signal() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
-  [[ -n "$TEST_PYTHON" ]] || { skip "no Python 3.11"; return 0; }
   setup "${FUNCNAME[0]}"
-  local d="$CFG/mcp.git.d" c1 c2 real
+  local d="$CFG/mcp.git.d" c1 c2
   git_remote jira
   c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
   remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
@@ -2639,11 +2649,11 @@ test_mcp_git_update_signal() {
   remote_install jira "$c1"
   git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
   config "AB_MCP=jira"
-  real="$(command -v "$TEST_PYTHON")"
+  # The wrapper of the binary waits at the read of the installed manifest.
   printf '%s\n' '#!/bin/sh' \
     "case \"\$*\" in *versions/jira*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
-    "exec '$real' \"\$@\"" > "$T/bin/python3"
-  chmod +x "$T/bin/python3"
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
   touch "$T/pause"
   consent_feed() {
     local pid i
@@ -2654,7 +2664,7 @@ test_mcp_git_update_signal() {
     touch "$T/go"
     sleep 3
   }
-  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
   assert_rc 143
   [[ -e "$T/paused" ]] || fail "the start did not read the installed manifest"
   assert_out "agentbox: stopped"
@@ -3048,25 +3058,6 @@ test_mcp_git_update_check_screen() {
   assert_no_out "looks for a new version|git clone"
   assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit ${c2:0:7}\\) is installed"
   assert_eq "$(readlink "$CFG/mcp.git/jira")" "../mcp.git.d/versions/jira.$t2" "the link after the yes"
-}
-
-# Without Python, the start cannot read a source file: it stops. It does
-# not start a shared module of the same name in place of the module from
-# git (G23).
-test_mcp_git_source_without_python() {
-  setup "${FUNCNAME[0]}"
-  config "AB_MCP=github"
-  secrets github_pat
-  ab_run --
-  assert_rc 0
-  # The cache has each other TOML file. The source file is new.
-  git_source github 'url = "https://git.example/acme/github.git"'
-  no_python_stub "$T/nopy"
-  ab_run "PATH=$T/nopy:$T/bin:$PATH" --
-  assert_rc 2
-  assert_out "agentbox needs Python 3.11 or newer .* to read $CFG/mcp-modules\.local\.d/github\.toml"
-  grep -q '^podman run' "$STUB_DIR/calls" && fail "containers started without Python"
-  return 0
 }
 
 # A TOML file that agentbox cannot read: the reason names the file, with
@@ -4719,7 +4710,7 @@ test_egress_errors() {
   done
 }
 
-# A python3 in front of the interpreter that the reader uses (lib/toml.sh,
+# A python3 in front of the interpreter that the writer uses (lib/toml.sh,
 # toml_python) that writes each call to $T/python.log.
 python_log_stub() {
   local real
@@ -4729,24 +4720,7 @@ python_log_stub() {
   chmod +x "$T/bin/python3"
 }
 
-test_egress_unchanged_start_runs_no_python() {
-  setup "${FUNCNAME[0]}"
-  python_log_stub
-  ab_run --
-  assert_rc 0
-  [[ -s "$T/python.log" ]] || fail "the first start did not read the groups"
-  : > "$T/python.log"
-  ab_run --
-  assert_rc 0
-  [[ -s "$T/python.log" ]] && fail "a start with no changed file ran Python: $(cat "$T/python.log")"
-  # A changed schema is a new reader version: the files are read again.
-  echo '# changed' >> "$AB/lib/toml-schema/egress-group.toml"
-  ab_run --
-  assert_rc 0
-  [[ -s "$T/python.log" ]] || fail "a changed schema did not run the reader again"
-}
-
-# no_python_stub <dir>: each Python that the reader looks for is too old.
+# no_python_stub <dir>: each Python that the writer looks for is too old.
 # A stub in <dir>, in front of the real one, exits 1.
 no_python_stub() {
   local p
@@ -4757,14 +4731,23 @@ no_python_stub() {
   done
 }
 
+# The Go binary reads the TOML files: a start with no file to convert
+# needs no Python. A file of v0.1.x to convert needs it: the start stops.
 test_egress_start_without_python_311() {
   setup "${FUNCNAME[0]}"
   no_python_stub "$T/nopy"
-  ab_run "PATH=$T/bin:$T/nopy:$PATH" --
+  ab_run "PATH=$T/nopy:$T/bin:$PATH" --
+  assert_rc 0
+  assert_no_out "Python"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "the session did not start"
+  assert_file_has "$(cache squid-allow.conf)" '^acl allowed dstdomain pypi.org$'
+  old_pypi_group
+  ab_run "PATH=$T/nopy:$T/bin:$PATH" --
   assert_rc 2
-  assert_out "agentbox needs Python 3.11 or newer"
+  assert_out "agentbox needs Python 3.11 or newer .* to convert your files to TOML"
   assert_out "apt install python3.11"
-  grep -q '^podman run' "$STUB_DIR/calls" && fail "containers started without Python"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started without the conversion"
+  return 0
 }
 
 test_egress_recreated_when_groups_change() {
@@ -7220,7 +7203,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: echo$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, echo, toml-read$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -7229,6 +7212,21 @@ test_command_internal_dispatcher() {
   ab_cmd "$AB/agentbox" internal echo a "b c"
   assert_rc 0
   assert_eq "$(tr '\0' '|' < "$T/out")" "a|b c|" "the record stream"
+  ab_cmd "$AB/agentbox" internal binary
+  assert_rc 0
+  assert_eq "$(cat "$T/out")" "$AB/bin/agentbox-linux-amd64" "the path of the binary"
+  # The TOML reader: the records of a good file, a failure for a file that
+  # it cannot read, and the usage.
+  printf '%s\n' 'hosts = ["a.example", "b.example"]' > "$T/g.toml"
+  ab_cmd "$AB/agentbox" internal toml-read "$AB/lib/toml-schema/egress-group.toml" egress-group "$T/g.toml"
+  assert_rc 0
+  assert_eq "$(tr '\0' '|' < "$T/out")" "value|hosts|1|1|a.example b.example|" "the records of the TOML reader"
+  ab_cmd "$AB/agentbox" internal toml-read "$AB/lib/toml-schema/egress-group.toml" egress-group "$T/none.toml"
+  assert_rc 1
+  assert_out "^agentbox internal toml-read: open .*none\\.toml: no such file or directory$"
+  ab_cmd "$AB/agentbox" internal toml-read egress-group
+  assert_rc 2
+  assert_out "usage: toml-read <schema file> <kind> <file>"
 }
 
 # internal_records (lib/internal.sh) reads the records of a Go internal
@@ -7289,8 +7287,35 @@ test_command_internal_records() {
   )"
   assert_eq "$out" "record a" "the exit of a handler"
   assert_eq "$(ls -A "$T/tmp")" "" "files of the records"
-  # With no binary from the command (./run.sh in a clone).
+  # With no binary from the command (./check-updates.sh started directly):
+  # the launcher next to the scripts gives its binary, one time.
   out="$( SCRIPT_DIR="$AB"; unset AGENTBOX_BINARY
+    source "$AB/lib/internal.sh"
+    show() { echo "record $*"; }
+    internal_records 1 show echo a 2>&1
+    echo "rc $? binary $AGENTBOX_BINARY"
+  )"
+  assert_eq "$out" "record a"$'\n'"rc 0 binary $AB/bin/agentbox-linux-amd64" "the binary of the launcher"
+  # A clone: the launcher builds its binary outside the scripts, and gives
+  # that path. internal_binary uses it, not a bin/ next to the scripts.
+  mkdir -p "$T/clone/bin" "$T/built"
+  cp "$AB/bin/agentbox-linux-amd64" "$T/built/agentbox-build"
+  printf '#!/bin/sh\necho bad\n' > "$T/clone/bin/agentbox-linux-amd64"
+  printf '%s\n' '#!/bin/sh' "echo launcher >> '$T/launcher.log'" "exec '$T/built/agentbox-build' \"\$@\"" > "$T/clone/agentbox"
+  chmod +x "$T/clone/agentbox" "$T/clone/bin/agentbox-linux-amd64"
+  out="$( SCRIPT_DIR="$T/clone"; unset AGENTBOX_BINARY
+    source "$AB/lib/internal.sh"
+    show() { echo "record $*"; }
+    internal_binary
+    internal_records 1 show echo a 2>&1
+    ( internal_records 1 show echo b 2>&1 )
+    echo "rc $? binary $AGENTBOX_BINARY"
+  )"
+  assert_eq "$out" "record a"$'\n'"record b"$'\n'"rc 0 binary $T/built/agentbox-build" "the binary of a clone"
+  assert_eq "$(grep -c launcher "$T/launcher.log")" 1 "runs of the launcher"
+  # No launcher either.
+  mkdir -p "$T/scripts"
+  out="$( SCRIPT_DIR="$T/scripts"; unset AGENTBOX_BINARY
     source "$AB/lib/internal.sh"
     show() { echo "record $*"; }
     internal_records 1 show echo a 2>&1
@@ -8408,16 +8433,15 @@ test_uninstall() {
   [[ -e "$CFG" ]] && fail "your files left after --all"
 }
 
-# Without Python 3.11: install.sh warns, update and rollback work, setup
-# stops, and uninstall --all removes all but an owner token that is not in
-# the index.
+# Without Python 3.11: install.sh warns. update, rollback, setup and
+# uninstall work: only the conversion of the files of v0.1.x needs Python.
 test_without_python_311() {
   rel_setup "${FUNCNAME[0]}"
   no_python_stub "$T/sysbin"
   make_release v1.0.0
   ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
   assert_rc 0
-  assert_out "warning: agentbox needs Python 3.11 or newer"
+  assert_out "warning: agentbox needs Python 3.11 or newer .* to convert the settings files of agentbox v0\\.1\\.x to TOML"
   assert_out "dnf install python3.11"
   assert_out "jammy-updates"
   assert_out "deadsnakes"
@@ -8430,18 +8454,14 @@ test_without_python_311() {
   assert_rc 0
   assert_eq "$(current_version)" v1.0.0 "after rollback"
   ab_cmd agentbox setup
-  assert_rc 2
-  assert_out "error: agentbox needs Python 3.11 or newer"
-  assert_out "apt install python3.11"
+  assert_rc 0
+  assert_no_out "needs Python"
   echo 'GH_OWNERS = ["MyOrg"]' >> "$CFG/config.toml"
   printf '%s\n' claude_oauth grafana_sa github_pat_myorg > "$STUB_DIR/secrets"
   ab_cmd env PATH="$T/bin:$T/sysbin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
   assert_rc 0
-  assert_out "warning: agentbox needs Python 3.11 or newer"
-  # No start put github_pat_myorg into the index of github: it stays, and
-  # uninstall says so.
-  assert_out "needs Python 3.11 or newer to read .*mcp/github/module.toml, so it removes only the secrets of the list settings of MCP module 'github' that its index has"
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_myorg" "secrets after --all"
+  assert_no_out "needs Python"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "" "secrets after --all"
   [[ -e "$CFG" || -e "$T/home/.local/share/agentbox" ]] && fail "files left after --all"
   return 0
 }
@@ -10530,7 +10550,7 @@ test_refuses_agentbox_code_and_user_files() {
   # git-guard (it runs on every git call on the host).
   # The cache of agentbox: the sidecars' copies, which may hold passwords
   # (mcp/dbhub), the index files (uninstall removes their secrets) and the
-  # reader cache.
+  # builds of the Go binary.
   mkdir -p "$T/home/.local/share/agentbox/versions/v9.9.9" "$T/home/.local/bin" "$T/home/.cache/agentbox/sidecars" "$T/home/.cache/agentbox/modules"
   for r in "$T/home/.local/share/agentbox/versions/v9.9.9" "$T/home/.local/bin" "$T/home/.cache" "$T/home/.cache/agentbox/modules"; do
     ab_run_repo "$r"
@@ -11542,7 +11562,12 @@ test_updates_skips_pinned_source() {
 
 # toml_case <kind> <case file>: what toml_load gives, as the conformance set
 # writes it: "key line endline value" for each record, sorted, then
-# "file:line: code" for each error or warning.
+# "file:line: code: message" for each error or warning. toml_load reads
+# the file through "agentbox internal toml-read", as each script of
+# agentbox does. A syntax error is "file:line: syntax": the goldens keep
+# its kind and its line, not its message, which comes from the TOML
+# parser. An error with no line (an inline table of a manifest) is
+# "file: code: message".
 toml_case() {
   (
     cd "$(dirname "$2")" || exit 1
@@ -11554,7 +11579,7 @@ toml_case() {
     rc=0
     toml_load "$1" "$(basename "$2")" values lines 2> "$T/err" || rc=$?
     # In the kind config, settings_load warns about a key that no module
-    # has, not the reader. A later Go port must match both. The cases have GH_TOOLSETS, GH_OWNERS, TABULARIS_CMD and
+    # has, not the reader. The cases have GH_TOOLSETS, GH_OWNERS, TABULARIS_CMD and
     # TABULARIS_PORT as keys of enabled modules, and GRAFANA_URL as a key of a module that is not.
     if [[ "$1" == config && "$rc" == 0 ]]; then
       (
@@ -11571,17 +11596,16 @@ toml_case() {
       esc="${values[$k]//\\/\\\\}"
       echo "$k ${lines[$k]} ${esc//$'\n'/\\n}"
     done | LC_ALL=C sort
-    # An error with no line (an inline table of a manifest) gives the path of the key in its place.
-    sed -E -e 's/^(agentbox: warning: )?([^:]+:[0-9]+): .*\(([a-z-]+)\)$/\2: \3/' \
-      -e "s/^(agentbox: warning: )?([^:]+): [^']*'([^']+)'.*\(([a-z-]+)\)\$/\2: \3: \4/" "$T/err"
+    sed -E -e 's/^(agentbox: warning: )?([^:]+(:[0-9]+)?): .* \(syntax\)$/\2: syntax/' -e t \
+      -e 's/^(agentbox: warning: )?([^:]+(:[0-9]+)?): (.*) \(([a-z-]+)\)$/\2: \5: \4/' "$T/err"
     exit "$rc"
   )
 }
 
 # The conformance set of the reader: each tests/toml/<kind>/<case>.toml has the expected
-# records (<case>.out) or errors (<case>.err: file, line, code). A later Go
-# reader must give the same results. A kind for the tests only has its
-# schema in tests/toml/<kind>.schema.toml.
+# records (<case>.out) or errors (<case>.err: file, line, code, message). The Go
+# reader gives the results of the Python reader of v0.5.0. A kind for the
+# tests only has its schema in tests/toml/<kind>.schema.toml.
 test_toml_conformance() {
   setup "${FUNCNAME[0]}"
   local f want got rc
@@ -11613,7 +11637,7 @@ test_toml_control_character_messages() {
   local f kind want got
   while IFS='|' read -r f want; do
     kind="${f%%/*}"
-    got="$("$TEST_PYTHON" -I "$AB/lib/toml-reader.py" "$AB/lib/toml-schema/$kind.toml" "$kind" "$ROOT/tests/toml/$f.toml" | tr '\0' '\n')"
+    got="$("$BIN" internal toml-read "$AB/lib/toml-schema/$kind.toml" "$kind" "$ROOT/tests/toml/$f.toml" | tr '\0' '\n')"
     grep -qxF -- "$want" <<< "$got" || fail "$f: no message '$want' in"$'\n'"$got"
     LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]\\|\xc2[\x80-\x9f]\\|\xe2\x80[\x8e\x8f\xaa-\xae]\\|\xe2\x81[\xa6-\xa9]\\|\xd8\x9c' <<< "$got" \
       && fail "$f: a raw control character in the records"
@@ -11630,18 +11654,6 @@ skill-source/control-character|'url': the control character <U+2069> in a value 
 pi-extension-source/control-character|'ref': the control character <U+061C> in a value is not allowed
 mcp-module-source/control-character|'subdir': the control character <U+202E> in a value is not allowed
 EOF
-}
-
-# The reader version (the key of the reader cache) changes when the rule
-# of lib/terminal_text.py changes, so a new rule takes effect at the next
-# start.
-test_toml_version_has_terminal_text() {
-  setup "${FUNCNAME[0]}"
-  local before after
-  before="$(SCRIPT_DIR="$AB"; source "$AB/lib/toml.sh"; toml_version; echo "$TOML_VERSION")"
-  echo '# changed' >> "$AB/lib/terminal_text.py"
-  after="$(SCRIPT_DIR="$AB"; source "$AB/lib/toml.sh"; toml_version; echo "$TOML_VERSION")"
-  [[ -n "$before" && "$before" != "$after" ]] || fail "the reader version does not change with lib/terminal_text.py: $before"
 }
 
 # Prints mcp_shown_into of each <text>, with a NUL after each, in the
@@ -11686,12 +11698,12 @@ test_shown_into_bytes_not_utf8() {
   done
 }
 
-# The reader (lib/terminal_text.py) and mcp_shown_into (lib/mcp.sh) give
-# the same visible form for each character of the rule, and keep the
+# The reader (internal/toml) and mcp_shown_into (lib/mcp.sh) give the
+# same visible form for each character of the rule, and keep the
 # characters next to the ranges as they are. The reader gets each one in a
 # quoted key of an unknown-key error. The bash part runs in the C locale
 # and in C.UTF-8: the result does not depend on the locale of the caller.
-test_terminal_text_rule_same_in_python_and_bash() {
+test_terminal_text_rule_same_in_go_and_bash() {
   setup "${FUNCNAME[0]}"
   local cps=() cp i chars=() recs=() shown=() loc
   for (( cp = 1; cp <= 0x20; cp++ )); do cps+=("$cp"); done
@@ -11704,7 +11716,7 @@ test_terminal_text_rule_same_in_python_and_bash() {
   # The characters as UTF-8, without the locale of bash.
   mapfile -d '' chars < <("$TEST_PYTHON" -I -c 'import sys
 sys.stdout.buffer.write(b"".join(chr(int(c, 0)).encode() + b"\0" for c in sys.argv[1:]))' "${cps[@]}")
-  mapfile -d '' recs < <("$TEST_PYTHON" -I "$AB/lib/toml-reader.py" "$AB/lib/toml-schema/manifest.toml" manifest "$T/m.toml")
+  mapfile -d '' recs < <("$BIN" internal toml-read "$AB/lib/toml-schema/manifest.toml" manifest "$T/m.toml")
   assert_eq "${#recs[@]}" "$(( 5 * ${#cps[@]} ))" "fields of the records"
   for loc in C C.UTF-8; do
     mapfile -d '' shown < <(shown_into_in "$loc" "${chars[@]/#/k}")
@@ -11715,7 +11727,7 @@ sys.stdout.buffer.write(b"".join(chr(int(c, 0)).encode() + b"\0" for c in sys.ar
   done
   # A NUL cannot be in a bash value: the reader only.
   printf '%s\n' 'format = 1' '"k\u0000" = 1' > "$T/m.toml"
-  "$TEST_PYTHON" -I "$AB/lib/toml-reader.py" "$AB/lib/toml-schema/manifest.toml" manifest "$T/m.toml" > "$T/recs"
+  "$BIN" internal toml-read "$AB/lib/toml-schema/manifest.toml" manifest "$T/m.toml" > "$T/recs"
   tr '\0' '\n' < "$T/recs" | grep -qxF "unknown key 'k\\x00'" || fail "NUL in a key: no \\x00 in the message"
 }
 
@@ -12198,7 +12210,7 @@ uninstall_all() {
   RC=$?
 }
 
-# Uninstall with Python: the manifests, the for_each secrets of the values
+# Uninstall: the manifests, the for_each secrets of the values
 # in config.toml (not of the environment), and the for_each names of the
 # index. A module of the old format: its mcp.sh, read as text.
 test_uninstall_manifest_with_python() {
@@ -12211,7 +12223,7 @@ test_uninstall_manifest_with_python() {
   config "AB_MCP=ix" "IX_TEAMS=gone"
   ab_run --
   sed -i 's/^IX_TEAMS = .*/IX_TEAMS = ["A", "b"]/' "$CFG/config.toml"
-  # A module of yours with no index: Python reads its manifest.
+  # A module of yours with no index: uninstall reads its manifest.
   manifest_module yours 'format = 1' '[secrets.tok]' '[[servers]]' 'name = "yours"' 'url = "https://yours.example/mcp"'
   # A module with git rules: its values in config.toml by the full names.
   manifest_module gm 'format = 1' 'rules = "git"' '[settings.TEAMS]' 'list = true' 'check = "name"' \
@@ -12222,7 +12234,6 @@ test_uninstall_manifest_with_python() {
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$T/sysbin:$PATH" \
     bash "$T/tree/agentbox" uninstall --yes > "$T/out" 2>&1 < /dev/null
   [[ -f "$(cache modules/ix)" ]] || fail "the cache index removed by an uninstall that keeps the secrets"
-  [[ -e "$(cache toml)" ]] && fail "the cache of the reader left"
   uninstall_all IX_TEAMS=env
   assert_rc 0
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x git_gm_team_d" "secrets after --all"
@@ -12230,10 +12241,11 @@ test_uninstall_manifest_with_python() {
   assert_no_out "no index|cannot read|command not found"
 }
 
-# Uninstall without Python: the union of the index of the release and the
-# cache files, also of a module that is gone and of a file that setup wrote
-# before the first start. A temporary file of the cache does not count.
-test_uninstall_manifest_without_python() {
+# Uninstall with manifests that it cannot read: the union of the index of
+# the release and the cache files, also of a module that is gone and of a
+# file that setup wrote before the first start. A temporary file of the
+# cache does not count.
+test_uninstall_manifest_unreadable() {
   setup "${FUNCNAME[0]}"
   index_tree
   ix_manifest "$T/tree"
@@ -12253,10 +12265,10 @@ test_uninstall_manifest_without_python() {
   # A module of yours with a manifest and no index.
   manifest_module yours 'format = 1' '[secrets.tok]' '[[servers]]' 'name = "yours"' 'url = "https://yours.example/mcp"'
   secrets ix_tok ix_db ix_mcp_caller ix_team_x gone_tok yours_tok old_s junk_s
-  no_python_stub "$T/nopy"
-  # Without the cache of the reader, the manifests cannot be read.
-  rm -rf -- "$(cache toml)"
-  uninstall_all "PATH=$T/nopy:$T/bin:$T/sysbin:$PATH"
+  # A syntax error: the TOML reader refuses the manifests.
+  echo '[[' >> "$T/tree/mcp/ix/module.toml"
+  echo '[[' >> "$CFG/mcp.local/yours/module.toml"
+  uninstall_all
   assert_rc 0
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_x yours_tok junk_s" "secrets after --all"
   grep -Eq '^podman secret (inspect|rm) (ix_\*|-x)$' "$STUB_DIR/calls" && fail "a secret name that the filter must refuse"
@@ -12268,8 +12280,8 @@ test_uninstall_manifest_without_python() {
 # Uninstall and the modules from git: their secrets follow the rule of the
 # other modules. Their images (git-images) get a separate question: --yes
 # keeps them, --all removes them. An image that a shared module names too
-# goes with the first yes. Without Python, the names come from modules/git/
-# of the cache.
+# goes with the first yes. For a module that is gone, the names come from
+# modules/git/ of the cache.
 test_uninstall_modules_from_git() {
   setup "${FUNCNAME[0]}"
   index_tree
@@ -12312,16 +12324,15 @@ test_uninstall_modules_from_git() {
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "mine" "secrets after --all"
   [[ -e "$CFG" ]] && fail "your files left after --all"
   assert_no_out "no index|cannot read|command not found"
-  # Without Python, and with the module gone: the index in modules/git/.
+  # With the module gone: the index in modules/git/.
   mkdir -p "$(cache modules/git)"
   printf '%s\0' index.format 1 images docker.io/x/jira:2 secrets git_jira_tok secrets.for_each git_jira_team_c \
     > "$(cache modules/git/jira)"
   secrets git_jira_tok git_jira_team_c
-  no_python_stub "$T/nopy"
-  uninstall_all "PATH=$T/nopy:$T/bin:$T/sysbin:$PATH"
+  uninstall_all
   assert_rc 0
-  grep -qx 'podman rmi docker.io/x/jira:2' "$STUB_DIR/calls" || fail "the image of the index kept without Python"
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "mine" "secrets after --all without Python"
+  grep -qx 'podman rmi docker.io/x/jira:2' "$STUB_DIR/calls" || fail "the image of the index kept for a module that is gone"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "mine" "secrets after --all for a module that is gone"
   # At a terminal: no to the secrets and to your files, yes to the images.
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   mkdir -p "$(cache modules/git)"
@@ -12355,8 +12366,8 @@ test_uninstall_index_unreadable() {
   assert_no_out "Permission denied"
 }
 
-# After a rollback, uninstall without Python reads the index of the
-# installed release.
+# After a rollback, uninstall reads the module of the installed release,
+# not of the newer release.
 test_uninstall_manifest_after_rollback() {
   rel_setup "${FUNCNAME[0]}"
   make_release v1.0.0
@@ -12369,15 +12380,13 @@ test_uninstall_manifest_after_rollback() {
   ab_cmd agentbox rollback
   assert_eq "$(current_version)" v1.0.0 "after rollback"
   printf '%s\n' ix_one ix_two > "$STUB_DIR/secrets"
-  no_python_stub "$T/nopy"
-  rm -rf -- "$(cache toml)"
-  ab_cmd env PATH="$T/nopy:$T/bin:$T/sysbin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
+  ab_cmd env PATH="$T/bin:$T/sysbin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
   assert_rc 0
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_two" "secrets after --all"
 }
 
 # The owner tokens of github: the index keeps the names of each start and of
-# setup. Uninstall with Python and without it removes the token of each
+# setup. Uninstall with config.toml and without it removes the token of each
 # owner that GH_OWNERS had, also of an owner that setup stored and that left
 # GH_OWNERS before a start, and no other github_pat_ secret.
 test_uninstall_github_owner_tokens() {
@@ -12404,17 +12413,15 @@ test_uninstall_github_owner_tokens() {
   printf '%s\n' $all > "$STUB_DIR/secrets"
   uninstall_all
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci" "secrets after --all with Python"
-  # Without Python: the index files only. No config.toml is left.
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci" "secrets after --all with config.toml"
+  # No config.toml is left: the index files give the names of the owners.
   mkdir -p "$(cache "")"
   cp -r -- "$T/modules" "$(cache modules)"
   printf '%s\n' $all > "$STUB_DIR/secrets"
-  no_python_stub "$T/nopy"
-  rm -rf -- "$(cache toml)"
-  uninstall_all "PATH=$T/nopy:$T/bin:$T/sysbin:$PATH"
+  uninstall_all
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci" "secrets after --all without Python"
-  # With Python, one bad owner in config.toml: no names from config.toml,
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci" "secrets after --all without config.toml"
+  # One bad owner in config.toml: no names from config.toml,
   # and uninstall says so.
   mkdir -p "$CFG"
   config 'GH_OWNERS = ["e", "b_x"]'

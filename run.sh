@@ -75,6 +75,9 @@ for lib in config toml convert release images agent sidecars mcp mcp-git egress 
   # shellcheck source=/dev/null
   source "$SCRIPT_DIR/lib/$lib.sh"
 done
+# The binary of the TOML reader, one time in this shell: each subshell
+# gets it (lib/internal.sh). ./run.sh of a clone has no AGENTBOX_BINARY.
+internal_binary || exit 2
 
 # This start's warnings, for warnings_review before the session. The EXIT
 # trap removes the file when the start or the session stops; warnings_review

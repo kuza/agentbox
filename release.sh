@@ -115,6 +115,9 @@ if [[ "${1:-}" == --index ]]; then
   source "$SCRIPT_DIR/lib/egress.sh"
   # shellcheck source=lib/mcp.sh
   source "$SCRIPT_DIR/lib/mcp.sh"
+  # The binary of the TOML reader, one time in this shell: the launcher of
+  # the clone builds it (lib/internal.sh).
+  internal_binary || exit 2
   mcp_index_tree "$SCRIPT_DIR"
   exit
 fi

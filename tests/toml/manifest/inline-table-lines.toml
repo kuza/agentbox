@@ -1,0 +1,7 @@
+# TOML 1.1: an inline table on more than one line, with a comma after
+# the last pair. TOML 1.0 (agentbox v0.5.0) refuses it.
+format = 1
+servers = [
+  { url = "https://a.example/mcp",
+    name = "a", },
+]

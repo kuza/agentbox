@@ -1,1 +1,1 @@
-wrong-type.toml:1: type
+wrong-type.toml:1: type: 'count' must be an integer

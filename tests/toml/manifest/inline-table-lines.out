@@ -1,0 +1,4 @@
+format 3 3 1
+servers.# 4 4 1
+servers.0.name 0 0 a
+servers.0.url 0 0 https://a.example/mcp

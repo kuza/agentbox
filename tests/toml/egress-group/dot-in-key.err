@@ -1,1 +1,1 @@
-dot-in-key.toml:2: dot-in-key
+dot-in-key.toml:2: dot-in-key: a key with a dot is not allowed
