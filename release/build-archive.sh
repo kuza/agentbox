@@ -3,7 +3,7 @@
 # release.sh and CI (.github/workflows/archive.yml) use it, so that both
 # make the archive the same way.
 #
-#   release/build-archive.sh <version> <file>   make the archive in <file>
+#   release/build-archive.sh <version> <file> [expected-commit]
 #   release/build-archive.sh --check            check the pin and the tools only
 #
 # The archive (agentbox-<version>.tar.gz):
@@ -14,7 +14,7 @@
 #   - bin/agentbox-linux-amd64, the Go binary.
 #
 # The host makes only the tree of git archive. One run of the pinned Go
-# container GO_IMAGE, with no network, does the rest:
+# container GO_IMAGE does the rest:
 #   1. build.sh of the tree builds the binary;
 #   2. GNU tar of the image packs the tree and the binary;
 #   3. gzip of the image compresses the tar.
@@ -37,7 +37,7 @@ set -euo pipefail
 GO_IMAGE=docker.io/library/golang:1.26.12@sha256:18ca4da30c300da23df0aa5a8e4c2bd2d1bffdebdd157069347b9460a121273a
 
 # The files that older versions read from the archive, and the binary.
-REQUIRED_FILES=(agentbox VERSION CHANGELOG.md git-guard completions/agentbox.bash release/allowed_signers
+REQUIRED_FILES=(agentbox VERSION CHANGELOG.md THIRD_PARTY_NOTICES git-guard completions/agentbox.bash release/allowed_signers
                 install.sh bin/agentbox-linux-amd64)
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -90,7 +90,7 @@ check_pin() {
     || die "GO_IMAGE in release/build-archive.sh is not a pin of the form" \
            "docker.io/library/golang:<version>@sha256:<64 hex digits>: '$GO_IMAGE' (README, Releases, The archive)"
   tag="${BASH_REMATCH[1]}"
-  toolchain="$(git -C "$ROOT" --no-replace-objects show HEAD:go.mod | sed -n 's/^toolchain go//p')"
+  toolchain="$(git -C "$ROOT" --no-replace-objects show "$commit:go.mod" | sed -n 's/^toolchain go//p')"
   [[ -n "$toolchain" ]] || die "go.mod of HEAD has no toolchain line"
   [[ "$tag" == "$toolchain" ]] \
     || die "GO_IMAGE in release/build-archive.sh has Go $tag, but the toolchain line of go.mod has go$toolchain"
@@ -108,14 +108,19 @@ check_host() {
            "it changes the archive, and another build would not give the same bytes; move it away"
 }
 
+# Use one commit for the toolchain, the source tree and the archive time.
+commit="$(git -C "$ROOT" rev-parse HEAD)"
 if [[ "${1:-}" == --check ]] && (( $# == 1 )); then
   check_pin
   check_host
   exit 0
 fi
-if (( $# != 2 )) || [[ ! "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ -z "$2" ]]; then
-  echo "usage: $0 <version> <file> | --check" >&2
+if (( $# != 2 && $# != 3 )) || [[ ! "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ -z "$2" ]]; then
+  echo "usage: $0 <version> <file> [expected-commit] | --check" >&2
   exit 2
+fi
+if (( $# == 3 )) && [[ "$commit" != "$3" ]]; then
+  die "HEAD is not $3 any more; run release.sh again"
 fi
 version="$1"
 # Before the cd: a relative path is relative to the directory of the caller.
@@ -136,17 +141,17 @@ mkdir -- "$stage/tree" "$stage/out"
 #   - no line-end conversion (core.autocrlf, core.eol).
 GIT_ATTR_NOSYSTEM=1 git --no-replace-objects -c core.attributesFile=/dev/null \
   -c core.autocrlf=false -c core.eol=lf \
-  archive --format=tar --prefix="$top/" HEAD | tar -x -C "$stage/tree"
-mtime="$(git --no-replace-objects log -1 --format=%ct HEAD)"
+  archive --format=tar --prefix="$top/" "$commit" | tar -x -C "$stage/tree"
+mtime="$(git --no-replace-objects log -1 --format=%ct "$commit")"
 
-# The container: the tree is read-only, and the network is off (the
-# modules come from vendor/). GOPROXY=off stops any download. The user is
+# The source tree is read-only. Go uses the public module proxy without
+# a fallback to direct downloads from source repositories. The user is
 # root of the user namespace of the caller: in rootless podman, that is
 # you. Thus a userns setting in containers.conf does not change the owner
 # of the output. GOCACHE is in /tmp of the container.
 echo "build-archive: the build of the binary and the archive in $GO_IMAGE starts" >&2
-podman run --rm --network=none --userns=host --user 0:0 \
-  -e GOPROXY=off -e GOCACHE=/tmp/go-build \
+podman run --rm --userns=host --user 0:0 \
+  -e GOPROXY=https://proxy.golang.org -e GOCACHE=/tmp/go-build \
   -v "$stage/tree:/src:ro,Z" \
   -v "$stage/out:/out:Z" \
   --entrypoint "/src/$top/release/build-archive.sh" \

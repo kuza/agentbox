@@ -1,7 +1,5 @@
 # Fast checks on every change: the tests with the podman stand-in,
-# shellcheck, and the checks of the Go code. No podman. Network only for
-# the checkout, the pinned Go, and the go job (the module proxy and the
-# vulnerability database).
+# shellcheck, and the checks of the Go code. No real Podman.
 name: Checks
 
 on:
@@ -33,8 +31,7 @@ jobs:
 
   tests-git-guard:
     runs-on: ubuntu-24.04
-    # As release.sh runs them on a maintainer's host: git in PATH is
-    # git-guard, with a record of mounted repositories.
+    # Use git-guard as git in PATH with a record of mounted repositories.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -100,7 +97,7 @@ jobs:
           "$actionlint" -version
           "$actionlint" .github/workflows/*.yml
       - name: The query of the release gate with the real gh
-        # The same gh command as the gate of release.sh (box_runs). The
+        # The same gh command as the gate of release.sh (ci_runs). The
         # step fails if gh does not know a flag or a JSON field. An empty
         # result is correct: the commit of a pull request has no box.yml
         # run on main.
@@ -142,7 +139,7 @@ jobs:
       - name: The direct dependencies against the allowlist
         # Each module that go.mod requires directly must be in
         # .github/go-deps-allowed. A new dependency needs a change of
-        # that file in the same pull request, and vendor/ holds its code.
+        # that file in the same pull request.
         # No replace directive and no go.work file.
         run: |
           export GOTOOLCHAIN=local
@@ -159,13 +156,7 @@ jobs:
             exit 1
           fi
           go mod verify
-          # vendor/ is what go mod vendor makes from go.mod and go.sum.
-          go mod vendor
-          if [ -n "$(git status --porcelain -- vendor)" ]; then
-            echo "vendor/ differs from go.mod: run go mod vendor and commit vendor/" >&2
-            git status --short -- vendor >&2
-            exit 1
-          fi
+          go mod tidy -diff
           go list -mod=mod -m -f '{{if not (or .Main .Indirect)}}{{.Path}}{{end}}' all | sed '/^$/d' | sort -u > "$RUNNER_TEMP/direct"
           sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .github/go-deps-allowed | sort -u > "$RUNNER_TEMP/allowed"
           extra="$(comm -23 "$RUNNER_TEMP/direct" "$RUNNER_TEMP/allowed")"

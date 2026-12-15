@@ -1642,7 +1642,7 @@ AMQP_URI=amqp://dev:dev@rabbitmq:5672/%2f
 
 ### Releases
 
-Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release on GitHub contains `agentbox-vX.Y.Z.tar.gz` and `agentbox-vX.Y.Z.tar.gz.sig`. `release/build-archive.sh` makes the archive. It contains exactly what git tracks (`git archive`), with the version written into `VERSION`, and the Go binary `bin/agentbox-linux-amd64`. The `.sig` file is an SSH signature (`ssh-keygen -Y sign`, namespace `agentbox-release`).
+Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release on GitHub contains `agentbox-vX.Y.Z.tar.gz` and `agentbox-vX.Y.Z.tar.gz.sig`. `release/build-archive.sh` makes the archive. It contains exactly what git tracks (`git archive`), with the version written into `VERSION`, and the Go binary `bin/agentbox-linux-amd64`. The archive includes `THIRD_PARTY_NOTICES` with the licenses of the third-party code in the binary: the Go runtime, the Go standard library and the Go modules. The `.sig` file is an SSH signature (`ssh-keygen -Y sign`, namespace `agentbox-release`).
 
 | Command | What it does |
 |---|---|
@@ -1673,7 +1673,7 @@ A release has the binary `bin/agentbox-linux-amd64`. A clone has no binary in gi
 
 Each build there has the name `agentbox-linux-amd64.<sha256 of the binary>`. Thus a new build does not replace the binary of a session that runs. A build that no start used for 7 days goes. The Go build cache makes a build with no change short.
 
-The build needs Go, at least the version of the `go` line in `go.mod`. It uses only that Go (`GOTOOLCHAIN=local`) and only the modules in `vendor/`. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release.
+The build needs Go, at least the version of the `go` line in `go.mod`. It uses the local Go toolchain (`GOTOOLCHAIN=local`). Go downloads modules that are not in its cache and checks them against `go.sum`. A build with an empty module cache needs network access. If there is no `go` command, the launcher stops. It tells you to install Go or to use a release.
 
 A script that you start directly gets the binary through the launcher in the same directory (`./agentbox`). These scripts are `./run.sh`, `./pi.sh`, `./check-updates.sh` and `./release.sh --index`. In a clone, the launcher builds the binary first, so these scripts need Go too.
 
@@ -1683,23 +1683,20 @@ A script that you start directly gets the binary through the launcher in the sam
 ./release.sh vX.Y.Z
 ```
 
-It checks the version, the pin of the Go image, podman, Go, `gh`, the clean and pushed `main`, the CHANGELOG section and the tests. It also checks that your signing key (`AB_RELEASE_KEY`, else `git config user.signingkey`, else `~/.ssh/agentbox-release`) is in `release/allowed_signers`. Before the tests, it checks the runs of `box.yml` on `main` for the commit (see [CI](#ci)):
+The script checks the version, the Go image, Podman, `gh`, the CHANGELOG section and the state of `main`. It checks that your signing key is in `release/allowed_signers`. It uses `AB_RELEASE_KEY`, then `git config user.signingkey`, then `~/.ssh/agentbox-release`.
 
-- If one of the listed runs is not complete, `release.sh` waits. It queries again every 30 seconds (`AB_RELEASE_POLL`). Ctrl-C stops the wait.
-- When each listed run is complete, the newest run decides. If the newest run passed, the release continues.
-- If the newest run failed, was cancelled or has another result, `release.sh` stops.
-- If there is no run, `release.sh` stops. To start a run, use `gh workflow run box.yml --ref main`.
+The script checks `checks.yml`, `box.yml` and `archive.yml` on `main` for the exact commit (see [CI](#ci)). It does not run the tests on your host.
 
-To see the runs that the gate sees, use `./release.sh --box-runs <commit>`.
+- If a run is incomplete, the script waits. It checks again every 30 seconds (`AB_RELEASE_POLL`). Ctrl-C stops the wait.
+- For each workflow, the newest run must pass. If a run is missing, the script shows the command to start it.
+- Review the three results at the links that the script shows. Confirm that you want to create the signed tag. Without confirmation, the script stops before it creates the tag.
 
-`release.sh` itself runs no update test with real podman.
+After confirmation, `release.sh` checks the commit again. `HEAD` must be the commit that the gate accepted, on `main`, and the same as `origin/main`. The tree must be clean, and the tag must not exist in the clone or in origin. If not, it stops before the tag. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. It asks for a second confirmation before it pushes the tag and creates the GitHub release with `gh`. `AB_RELEASE_YES=1` skips only this second confirmation. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
 
-After the gate and the tests, `release.sh` checks the commit again. `HEAD` must be the commit that the gate accepted, on `main`, and the same as `origin/main`. The tree must be clean, and the tag must not exist in the clone or in origin. If not, it stops before the tag. Then it makes a signed tag, the archive and its signature in `dist/`, and verifies the signature the same way as `agentbox update`. After you confirm, it pushes the tag and creates the GitHub release with `gh`. To add a new signing key to `release/allowed_signers`, use a release that a key already in the list signed.
+**The archive.** `release/build-archive.sh <version> <file> [expected-commit]` reads `HEAD` one time. If you give `expected-commit` and `HEAD` is another commit, the script stops. `release.sh` gives the commit that passed the CI checks. `release.sh` and CI use the script. It needs git, tar and podman on the host, and no Go. The publication command `./release.sh vX.Y.Z` also needs no Go on the host. The script does these steps:
 
-**The archive.** `release/build-archive.sh <version> <file>` makes the archive of the commit `HEAD`. `release.sh` and CI use it. It needs git, tar and podman on the host, and no Go. `release.sh` needs Go too, because it runs the tests, and the tests build the binary with the Go of the host. The script does these steps:
-
-1. It puts the tree of `git archive HEAD` into the directory `agentbox-<version>/`. It disables the settings of your host that can change the tree: the line-end conversion of your git config, the global and the system attributes files, and replace refs. If `.git/info/attributes` exists, it stops, because no setting disables that file.
-2. In one run of the pinned Go container `GO_IMAGE`, with no network, it builds the binary with `build.sh` of that tree.
+1. It puts the tree of `git archive <commit>` into the directory `agentbox-<version>/`. It disables the settings of your host that can change the tree: the line-end conversion of your git config, the global and the system attributes files, and replace refs. If `.git/info/attributes` exists, it stops, because no setting disables that file.
+2. In the pinned Go container `GO_IMAGE`, it builds the binary with `build.sh` of that tree. The container needs access to `https://proxy.golang.org` for Go modules. Go checks the downloads against `go.sum`.
 3. In the same run, the GNU tar and gzip of the image pack the tree and the binary in a fixed form:
    - The entries are in name order.
    - Each entry has the owner `0:0` and the mode 644 or 755.
@@ -2109,7 +2106,7 @@ While at least one old file can go, a start shows `agentbox: <N> old files of v0
 ./tests/run.sh test_mcp_  # tests whose name starts with test_mcp_
 ```
 
-The tests need no podman, network or registry: `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `sync-skills.sh` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
+The tests need no podman or registry. The first run with an empty Go module cache needs access to the Go module proxy. `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `sync-skills.sh` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
 
 The podman stand-in is strict. It refuses a command or a flag that it does not know, as podman does, and the test fails. If you add a podman call to the code, teach the stand-in the call (`flags_of` in `tests/stub/podman`).
 
@@ -2161,14 +2158,14 @@ GitHub Actions runs these workflows on every push to `main` and on every pull re
 
 - `.github/workflows/checks.yml`: five jobs that run at the same time. With 16 CPUs, one run of `tests/run.sh` takes 2.5 to 3 minutes (16 tests at a time). A runner has fewer CPUs and takes longer.
   - `tests` runs `tests/run.sh`.
-  - `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`, as `release.sh` does on the host of a maintainer.
+  - `tests-git-guard` runs `tests/run.sh` with `git-guard` as `git`.
   - `shellcheck` checks the shell scripts.
-  - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It checks that `vendor/` matches `go.mod`, and runs `govulncheck`.
+  - `go` checks the Go code: `gofmt`, `go vet`, `go test` and the build. It compares the direct dependencies in `go.mod` with the allowlist `.github/go-deps-allowed`. It refuses a `replace` directive and a `go.work` file. It runs `go mod verify`, `go mod tidy -diff` and `govulncheck`.
   - `workflows` runs actionlint on the workflow files. The version of actionlint is pinned in the job (`go install ...@vX.Y.Z`). This job also runs `./release.sh --box-runs <commit>` with the real `gh` and the token of the workflow (`actions: read`). That is the same `gh` query as the gate of `release.sh`. Thus a `gh` that does not know a flag or a JSON field of the query fails the job. An empty result is not an error: the commit of a pull request has no `box.yml` run on `main`.
   - The jobs that need Go use the Go of the `toolchain` line of `go.mod`, with `GOTOOLCHAIN=local`.
 - `.github/workflows/archive.yml`: builds the release archive two times on the runner's rootless podman and compares the checksums. For a published release, it also compares the archive with the release asset ([Releases](#releases), The archive).
 - `.github/workflows/box.yml`: a real box on the runner's rootless podman. It has two jobs. This workflow also runs daily, to find failures that outside changes cause (new squid or nginx images, podman or Ubuntu updates on the runner). `release.sh` makes a release only of a commit with a passed run of this workflow on `main` ([Releases](#releases), Publishing).
-  - `escape` builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. Each start goes through the launcher `./agentbox` and the Go binary, as on the host of a user, not through `./run.sh`.
+  - `escape` builds the image, starts squid and the `AB_FORWARD` sidecars of two repos, and runs `tests/escape.sh` in a session of one repo. The forward sidecar of the other repo is a target that must stay out of reach. Each start uses the launcher and the Go binary from the archive of the commit under test.
   - `transition` runs `tests/transition.sh`: the update from the previous release to the archive of this commit, and back. See below.
 
 **The transition job.** `tests/transition.sh` does these steps:

@@ -7,9 +7,8 @@
 #
 # Each call builds. The Go build cache makes a build with no change short.
 # Needs Go, at least the version of the go line in go.mod.
-# GOTOOLCHAIN=local: go never downloads another Go. GOFLAGS=-mod=vendor and
-# GOWORK=off: the modules come only from vendor/, also with a go.work file
-# in a parent directory or GOFLAGS of your own.
+# Use the local Go toolchain. Ignore parent workspaces and user GOFLAGS.
+# Download missing modules without changes to go.mod or go.sum.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
@@ -34,7 +33,7 @@ mkdir -p -- "$(dirname -- "$out")"
 # builds at the same time each give a full one.
 tmp="$out.tmp.$$"
 trap 'rm -f -- "$tmp"' EXIT
-GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=vendor CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$tmp" ./cmd/agentbox
 chmod 700 -- "$tmp"
 mv -f -- "$tmp" "$out"

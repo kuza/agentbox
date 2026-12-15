@@ -11,7 +11,7 @@
 #
 # --box-runs prints the box.yml runs on main for <commit>, one line for
 # each run, the newest first: "<status>/<conclusion> <url>". It is the
-# query of the release gate (box_runs below), and does no release. CI
+# query of the release gate (ci_runs below), and does no release. CI
 # (checks.yml, job workflows) runs it with the real gh. An empty result
 # is not an error there.
 #
@@ -19,15 +19,12 @@
 #   - the version is vX.Y.Z, new, and has a "## vX.Y.Z" section in CHANGELOG.md;
 #   - the pin of the Go container is good, podman is there, and no local
 #     git setting changes the archive (release/build-archive.sh --check);
-#   - go is there: tests/run.sh builds the binary with the Go of the host;
 #   - gh is there;
 #   - you are on main, the tree is clean, and main is what origin has;
 #   - the signing key's public half is in release/allowed_signers;
-#   - a run of .github/workflows/box.yml on main passed for the commit
-#     (box_gate below). The script waits until each listed run is
-#     complete, and then the newest run decides;
-#   - tests/run.sh passes;
-#   - after the gate and the tests, the checks of the commit again. HEAD
+#   - the newest runs of checks.yml, box.yml and archive.yml passed on main
+#     for this commit, and the maintainer confirmed the results;
+#   - after confirmation, the script checks the commit again. HEAD
 #     is still the commit that the gate accepted, on main. HEAD is still
 #     what origin/main has. The tree is clean. The tag does not exist in
 #     the clone or in origin.
@@ -49,7 +46,7 @@
 #                   and the passphrase is asked once; without, ssh-keygen and
 #                   git ask for it at each signature.
 #   AB_RELEASE_YES  1: do not ask before pushing and publishing
-#   AB_RELEASE_POLL the seconds between two queries of a box.yml run that
+#   AB_RELEASE_POLL the seconds between two queries of a CI run that
 #                   is not complete (default 30)
 set -euo pipefail
 
@@ -60,47 +57,46 @@ cd "$SCRIPT_DIR"
 
 die() { echo "error: $*" >&2; exit 1; }
 
-# box_runs <commit>: the box.yml runs on main for <commit>, as
-# --box-runs prints them. The exit status is the status of gh.
-box_runs() {
-  gh run list --workflow box.yml --branch main --commit "$1" --limit 20 \
+# ci_runs <workflow> <commit>: newest first. Return the exit status of gh.
+ci_runs() {
+  gh run list --workflow "$1" --branch main --commit "$2" --limit 20 \
     --json status,conclusion,url --jq '.[] | "\(.status)/\(.conclusion) \(.url)"'
 }
 
-# box_gate <commit>: a run of box.yml on main passed for <commit>. box.yml
-# runs the real podman and the transition from the previous release. While
-# one of the listed runs for the commit is not complete, the script waits,
-# and then queries again. When each listed run is complete, the newest run
-# decides. No run, or a newest run with another result than success
-# (failure, cancelled and others), stops the release.
-box_gate() {
-  local sha="$1" poll="${AB_RELEASE_POLL:-30}" runs state url waiting=""
+# ci_gate <commit>: each workflow must have a run on main for the commit.
+# The newest run of each workflow decides. Wait while a run is not complete.
+ci_gate() {
+  local sha="$1" poll="${AB_RELEASE_POLL:-30}" workflow runs state url waiting="" results
   [[ "$poll" =~ ^[0-9]+$ ]] || die "AB_RELEASE_POLL must be a number of seconds, not '$poll'"
   while :; do
-    runs="$(box_runs "$sha")" \
-      || die "gh cannot list the box.yml runs of $sha (check gh auth status)"
-    [[ -n "$runs" ]] \
-      || die "no box.yml run on main for $sha; start one with 'gh workflow run box.yml --ref main', then run release.sh again"
-    if grep -qv '^completed/' <<<"$runs"; then
-      if [[ -z "$waiting" ]]; then
-        echo "release: a box.yml run for $sha is not complete; the script waits for it (Ctrl-C stops it)"
-        waiting=1
+    results=()
+    for workflow in box.yml checks.yml archive.yml; do
+      runs="$(ci_runs "$workflow" "$sha")" \
+        || die "gh cannot list the $workflow runs of $sha (check gh auth status)"
+      [[ -n "$runs" ]] \
+        || die "no $workflow run on main for $sha; start one with 'gh workflow run $workflow --ref main', then run release.sh again"
+      if grep -qv '^completed/' <<<"$runs"; then
+        if [[ "$waiting" != "$workflow" ]]; then
+          echo "release: a $workflow run for $sha is not complete; the script waits for it (Ctrl-C stops it)"
+          waiting="$workflow"
+        fi
+        sleep "$poll"
+        # Query all workflows again after the wait.
+        continue 2
       fi
-      sleep "$poll"
-      continue
-    fi
-    # The first line is the newest run.
-    read -r state url <<<"$runs"
-    [[ "$state" == completed/success ]] \
-      || die "the newest box.yml run for $sha did not pass (${state#completed/}): $url"
-    echo "release: box.yml passed for $sha: $url"
+      read -r state url <<<"$runs"
+      [[ "$state" == completed/success && -n "$url" ]] \
+        || die "the newest $workflow run for $sha did not pass (${state#completed/}): $url"
+      results+=("release: $workflow passed for $sha: $url")
+    done
+    printf '%s\n' "${results[@]}"
     return 0
   done
 }
 
 if [[ "${1:-}" == --box-runs ]]; then
   [[ $# == 2 && "$2" =~ ^[0-9a-f]{40}$ ]] || die "usage: $0 --box-runs <commit: 40 hex digits>"
-  box_runs "$2"
+  ci_runs box.yml "$2"
   exit
 fi
 
@@ -124,12 +120,8 @@ fi
 
 v="${1:-}"
 [[ "$v" =~ $VERSION_RE ]] || die "usage: $0 vX.Y.Z"
-# Before the tests and the tag: the archive needs the pinned Go container.
 release/build-archive.sh --check || exit 1
-command -v go > /dev/null \
-  || die "no go command: tests/run.sh builds the Go binary with the Go of the host" \
-         "(Go $(sed -n 's/^toolchain go//p' go.mod), README, Releases, Publishing)"
-command -v gh > /dev/null || die "no gh command: release.sh checks the box.yml run and publishes the release with gh"
+command -v gh > /dev/null || die "no gh command: release.sh checks CI and publishes the release with gh"
 key="${AB_RELEASE_KEY:-$(git config user.signingkey || true)}"
 key="${key:-$HOME/.ssh/agentbox-release}"
 key="${key/#\~/$HOME}"
@@ -157,16 +149,15 @@ git rev-parse -q --verify "refs/tags/$v" >/dev/null && die "tag $v exists"
 [[ -n "$(release_notes CHANGELOG.md "$v")" ]] || die "CHANGELOG.md has no '## $v' section"
 grep -v '^#' release/allowed_signers | grep -qF -- "$blob" \
   || die "the key of $pubfile is not in release/allowed_signers; add it in a commit first"
-# The commit that the gate accepts. The wait can be long: after the gate
-# and the tests, the script checks again that it tags this commit.
 sha="$(git rev-parse HEAD)"
-box_gate "$sha"
-echo "release: running the tests..."
-./tests/run.sh > /dev/null || die "tests/run.sh fails"
-[[ "$(git rev-parse HEAD)" == "$sha" ]] \
-  || die "HEAD is not $sha any more, the commit that the gate accepted; run release.sh again"
-[[ "$(git branch --show-current)" == main ]] || die "not on main any more; run release.sh again"
-[[ -z "$(git status --porcelain)" ]] || die "the working tree is not clean any more; run release.sh again"
+ci_gate "$sha"
+echo "Confirm that you reviewed the CI results."
+echo "release: create signed tag $v? [y/N]"
+if ! read -r reply || [[ ! "$reply" =~ ^[yY]([eE][sS])?$ ]]; then
+  echo "release: stopped"
+  exit 0
+fi
+# The wait and the review can take time. Check the commit again.
 git fetch -q origin main --tags || die "git fetch origin main failed; check the network, then run release.sh again"
 [[ "$(git rev-parse origin/main)" == "$sha" ]] \
   || die "origin/main is not $sha any more; run release.sh again"
@@ -175,16 +166,20 @@ remote_tag="$(git ls-remote --tags origin "refs/tags/$v")" \
   || die "git ls-remote origin failed; check the network, then run release.sh again"
 [[ -z "$remote_tag" ]] || die "tag $v exists in origin now; run release.sh with another version"
 
+[[ "$(git rev-parse HEAD)" == "$sha" ]] \
+  || die "HEAD is not $sha any more, the commit that the gate accepted; run release.sh again"
+[[ "$(git branch --show-current)" == main ]] || die "not on main any more; run release.sh again"
+[[ -z "$(git status --porcelain)" ]] || die "the working tree is not clean any more; run release.sh again"
+
 dist="$SCRIPT_DIR/dist"
 mkdir -p "$dist"
 tarball="$dist/agentbox-$v.tar.gz"
-git -c gpg.format=ssh -c user.signingkey="$signer" tag -s "$v" -m "agentbox $v"
+git -c gpg.format=ssh -c user.signingkey="$signer" tag -s "$v" -m "agentbox $v" "$sha"
 # Until the tag is pushed, any stop takes it back, so that a rerun can make
 # it again.
 pushed=""
 trap '[[ -n "$pushed" ]] || { git tag -d "$v" >/dev/null 2>&1 && echo "release: tag $v deleted again" >&2; }' EXIT
-# The tag is at HEAD: build-archive.sh makes the archive of HEAD.
-sum="$(release/build-archive.sh "$v" "$tarball")"
+sum="$(release/build-archive.sh "$v" "$tarball" "$sha")"
 echo "release: $tarball, sha256 $sum (CI, archive.yml, compares it with its own build)"
 # The launcher of the archive starts this binary. Without it, the release
 # and a rollback to it do not start.
@@ -195,11 +190,12 @@ grep -qE -- "^-rwxr-xr-x .* agentbox-$v/bin/agentbox-linux-amd64\$" <<<"$list" \
   || die "the archive has no executable bin/agentbox-linux-amd64"
 rm -f -- "$tarball.sig"
 ssh-keygen -q -Y sign -f "$signer" -n "$RELEASE_NAMESPACE" "$tarball"
-git show "$v:release/allowed_signers" > "$dist/allowed_signers"
+git --no-replace-objects show "$sha:release/allowed_signers" > "$dist/allowed_signers"
 release_verify "$tarball" "$tarball.sig" "$dist/allowed_signers" \
   || die "the signature does not verify against allowed_signers of $v"
 [[ "$(tar -xzOf "$tarball" "agentbox-$v/VERSION")" == "$v" ]] || die "VERSION in the archive is not $v"
-release_notes CHANGELOG.md "$v" > "$dist/notes-$v.md"
+changelog="$(git --no-replace-objects show "$sha:CHANGELOG.md")"
+release_notes - "$v" <<<"$changelog" > "$dist/notes-$v.md"
 echo "release: $tarball, signed and verified"
 
 if [[ "${AB_RELEASE_YES:-}" != 1 ]]; then

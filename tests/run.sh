@@ -202,10 +202,11 @@ PATH="$WORK/realgit:$PATH"
 FILTER="${1:-}"
 # The Go binary, built one time for this run from the sources of this
 # clone. Thus a change of the Go sources is in the next run. copy_command
-# copies it into a test. GO_CACHE: the build cache of Go for the builds of
-# the tests, which have their own HOME.
+# copies it into a test. Tests with their own HOME reuse both Go caches.
 BIN="$WORK/bin/agentbox-linux-amd64"
 GO_CACHE="$(GOTOOLCHAIN=local go env GOCACHE 2>/dev/null)"
+GOMODCACHE="$(GOTOOLCHAIN=local go env GOMODCACHE 2>/dev/null)"
+export GOMODCACHE
 if ! "$ROOT/build.sh" "$BIN" > "$WORK/logs/build.log" 2>&1; then
   echo "tests/run.sh: cannot build the Go binary (build.sh):" >&2
   sed 's/^/  /' "$WORK/logs/build.log" >&2
@@ -7336,8 +7337,7 @@ clone_copy() {
   C="$T/clone"
   mkdir -p "$C"
   cp -R "$ROOT/agentbox" "$ROOT/build.sh" "$ROOT/go.mod" "$ROOT/cmd" "$ROOT/internal" "$ROOT/lib" "$ROOT/VERSION" "$C/"
-  [[ -e "$ROOT/go.sum" ]] && cp "$ROOT/go.sum" "$C/"
-  [[ -d "$ROOT/vendor" ]] && cp -R "$ROOT/vendor" "$C/"
+  cp "$ROOT/go.sum" "$C/"
   cat > "$C/run.sh" <<'EOF'
 #!/usr/bin/env bash
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7512,11 +7512,10 @@ test_release_archive_same_bytes() {
   assert_rc 0
   assert_eq "$(tail -n1 "$T/out")" "$(sha256sum < "$a" | cut -d' ' -f1)" "the printed checksum"
   pin="$(sed -n 's/^GO_IMAGE=//p' "$R/release/build-archive.sh")"
-  # The one podman call, flag by flag: no network, the tree read-only, no
-  # proxy for Go, the user and the cache fixed, the pinned image.
+  # Check the read-only tree, the Go proxy, the user, the cache and the pinned image.
   local stage call
   stage="$(sed -n 's#^podman run .* -v \([^ ]*\)/tree:/src:ro,Z .*#\1#p' "$STUB_DIR/calls")"
-  call="podman run --rm --network=none --userns=host --user 0:0 -e GOPROXY=off -e GOCACHE=/tmp/go-build"
+  call="podman run --rm --userns=host --user 0:0 -e GOPROXY=https://proxy.golang.org -e GOCACHE=/tmp/go-build"
   call+=" -v $stage/tree:/src:ro,Z -v $stage/out:/out:Z --entrypoint /src/agentbox-v1.1.0/release/build-archive.sh"
   call+=" $pin --in-container /src/agentbox-v1.1.0 /out $(git -C "$R" log -1 --format=%ct)"
   [[ -n "$stage" ]] || fail "no read-only /src mount in the podman call"
@@ -7699,19 +7698,17 @@ test_release_transition_failed_update_restores() {
 # it, signs it, and publishes it. The archive is the one that another
 # build of the tag gives (CI, archive.yml).
 # release_sh_repo: R for release.sh, with no tag, pushed to a bare origin,
-# and with tests that pass at once. A gh stand-in writes its calls into
+# and with tests that must not run. A gh stand-in writes its calls into
 # $T/gh.calls. Its answer to call N of "gh run list" is the file
-# $T/gh.runs.N, else $T/gh.runs: one box.yml run that passed. With the
+# $T/gh.runs.N, else $T/gh.runs: one CI run that passed. With the
 # file $T/gh.fail, "gh run list" fails. Call 11 and each later call of
 # "gh run list" fails: a gate that does not stop gives a failed test, not
 # a hang. A program in $T/gh.hook runs one time, at the next call of
 # "gh run list".
 release_sh_repo() {
   archive_repo v1.1.0 notag
-  # The tests of R run the program $T/tests.hook if it exists, and give
-  # its exit status.
-  printf '%s\n' '#!/bin/sh' "[ ! -f '$T/tests.hook' ] || exec sh '$T/tests.hook'" 'exit 0' > "$R/tests/run.sh"
-  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am "no tests"
+  printf '%s\n' '#!/bin/sh' 'exit 1' > "$R/tests/run.sh"
+  git -C "$R" -c user.name=t -c user.email=t@t commit -q -am "fail if the release runs local tests"
   git init -q --bare "$T/origin.git"
   git -C "$R" remote add origin "$T/origin.git"
   git -C "$R" push -q origin main
@@ -7729,14 +7726,14 @@ release_sh_repo() {
 # gh_run_list_call: the gh call of the release gate for HEAD of R, as the
 # stand-in writes it.
 gh_run_list_call() {
-  printf 'gh run list --workflow box.yml --branch main --commit %s --limit 20 --json status,conclusion,url --jq %s\n' \
+  printf 'gh run list --workflow %s --branch main --commit %s --limit 20 --json status,conclusion,url --jq %s\n' "${1:-box.yml}" \
     "$(git -C "$R" rev-parse HEAD)" '.[] | "\(.status)/\(.conclusion) \(.url)"'
 }
-# release_sh <version>: release.sh of R, with KEY and no question. The
-# time limit stops a gate that waits forever.
+# release_sh <version> [answers] [AB_RELEASE_YES]: confirm CI by default. Limit the wait for CI.
 release_sh() {
-  ab_cmd timeout 300 env PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 AB_RELEASE_POLL=0 \
-    GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t bash "$R/release.sh" "$1"
+  timeout 300 env HOME="$T/home" PATH="$T/bin:$PATH" GOCACHE="$GO_CACHE" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES="${3:-1}" AB_RELEASE_POLL=0 \
+    GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t bash "$R/release.sh" "$1" <<< "${2-y}" > "$T/out" 2>&1
+  RC=$?
 }
 
 test_release_sh_publishes_the_archive() {
@@ -7748,8 +7745,11 @@ test_release_sh_publishes_the_archive() {
   local tarball="$R/dist/agentbox-v1.1.0.tar.gz"
   assert_out "^release: $tarball, sha256 $(sha256sum < "$tarball" | cut -d' ' -f1) "
   assert_out "^release: box\\.yml passed for $(git -C "$R" rev-parse HEAD): https://ci\\.example/runs/1$"
+  assert_out "^release: checks\.yml passed for $(git -C "$R" rev-parse HEAD): https://ci\.example/runs/1$"
+  assert_out "^release: archive\.yml passed for $(git -C "$R" rev-parse HEAD): https://ci\.example/runs/1$"
+  assert_out "^Confirm that you reviewed the CI results\.$"
   assert_eq "$(cat "$T/gh.calls")" \
-    "$(gh_run_list_call)"$'\n'"gh release create v1.1.0 $tarball $tarball.sig --title agentbox v1.1.0 --notes-file $R/dist/notes-v1.1.0.md" "gh"
+    "$(gh_run_list_call; gh_run_list_call checks.yml; gh_run_list_call archive.yml)"$'\n'"gh release create v1.1.0 $tarball $tarball.sig --title agentbox v1.1.0 --notes-file $R/dist/notes-v1.1.0.md" "gh"
   ssh-keygen -Y verify -f "$R/release/allowed_signers" -I test -n agentbox-release -s "$tarball.sig" < "$tarball" > /dev/null 2>&1 \
     || fail "the signature does not verify"
   git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null || fail "the tag is not pushed"
@@ -7780,28 +7780,26 @@ test_release_sh_failed_build_deletes_the_tag() {
   return 0
 }
 
-# release.sh runs tests/run.sh, which needs Go: with no go command, it
-# stops before the tests and the tag.
-test_release_sh_needs_go() {
+# AB_RELEASE_YES skips only the publication prompt. EOF must not create a tag.
+test_release_sh_requires_ci_confirmation() {
   rel_setup "${FUNCNAME[0]}"
   release_sh_repo
-  local d p="$T/bin"
-  local -a dirs
-  IFS=: read -ra dirs <<< "$PATH"
-  for d in "${dirs[@]}"; do
-    [[ -x "$d/go" ]] || p+=":$d"
-  done
-  # On some hosts (the GitHub runner), go is in the directory of bash or
-  # git. Then no PATH has these tools without go.
-  if [[ -n "$(PATH="$p" command -v go)" || -z "$(PATH="$p" command -v git)" \
-        || -z "$(PATH="$p" command -v bash)" ]]; then
-    skip "go is in a directory of PATH with git or bash: no test with no go"; return 0
-  fi
-  ab_cmd env PATH="$p" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 bash "$R/release.sh" v1.1.0
-  assert_rc 1
-  assert_out "^error: no go command: tests/run\\.sh builds the Go binary with the Go of the host"
-  assert_eq "$(git -C "$R" tag -l v1.1.0)" "" "the tag"
-  [[ -e "$T/gh.calls" ]] && fail "gh ran"
+  release_sh v1.1.0 n
+  assert_rc 0
+  assert_out "create signed tag v1\.1\.0\?"
+  assert_out "^release: stopped$"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags after a no"
+  ab_cmd env PATH="$T/bin:$PATH" AB_RELEASE_KEY="$KEY" AB_RELEASE_YES=1 bash "$R/release.sh" v1.1.0
+  assert_rc 0
+  assert_out "release: stopped"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags after EOF"
+  [[ ! -e "$R/dist/agentbox-v1.1.0.tar.gz" ]] || fail "an archive before confirmation"
+  release_sh v1.1.0 $'yes\nn' 0
+  assert_rc 0
+  assert_out "signed and verified"
+  assert_out "release: stopped"
+  assert_eq "$(git -C "$R" tag -l)" "" "the tags after a publication refusal"
+  grep -q '^gh release' "$T/gh.calls" && fail "gh made a release"
   return 0
 }
 
@@ -7817,7 +7815,7 @@ test_release_sh_waits_for_box_run() {
   assert_rc 0
   assert_eq "$(grep -c 'is not complete; the script waits' "$T/out")" 1 "the message about the wait"
   assert_out "^release: box\\.yml passed for $(git -C "$R" rev-parse HEAD): https://ci\\.example/runs/3$"
-  assert_eq "$(grep -c '^gh run list ' "$T/gh.calls")" 3 "the queries of the runs"
+  assert_eq "$(grep -c '^gh run list ' "$T/gh.calls")" 5 "the queries of the runs"
   assert_out "^release: v1\\.1\\.0 published$"
 }
 
@@ -7864,11 +7862,10 @@ test_release_sh_box_runs() {
   assert_eq "$(git -C "$R" tag -l)" "" "the tags"
 }
 
-# After the gate and the tests, release.sh checks the commit again. HEAD
+# After confirmation, release.sh checks the commit again. HEAD
 # must be the commit that the gate accepted, on main, and the same as
 # origin/main. The tree must be clean, and the tag must not exist. The gh
-# stand-in changes the clone or origin during the gate. The tests of R
-# change the clone during the tests (case tests).
+# stand-in changes the clone or origin during the gate.
 test_release_sh_commit_changes_during_gate() {
   rel_setup "${FUNCNAME[0]}"
   release_sh_repo
@@ -7877,12 +7874,11 @@ test_release_sh_commit_changes_during_gate() {
   parent="$(git -C "$R" rev-parse HEAD~1)"
   git clone -q -b main "$T/origin.git" "$T/other"
   # The case origin moves origin/main forward: it must stay the last case.
-  for case in commit branch dirty tests tag origin; do
+  for case in commit branch dirty tag origin; do
     case "$case" in
       commit) echo "git -C '$R' -c user.name=t -c user.email=t@t commit -q --allow-empty -m new" > "$T/gh.hook" ;;
       branch) echo "git -C '$R' checkout -q -b other" > "$T/gh.hook" ;;
       dirty) echo "echo x > '$R/new-file'" > "$T/gh.hook" ;;
-      tests) echo "git -C '$R' -c user.name=t -c user.email=t@t commit -q --allow-empty -m new" > "$T/tests.hook" ;;
       tag) echo "git -C '$T/other' tag v1.1.0 '$parent' && git -C '$T/other' push -q origin v1.1.0" > "$T/gh.hook" ;;
       origin) echo "git -C '$T/other' -c user.name=t -c user.email=t@t commit -q --allow-empty -m new && git -C '$T/other' push -q origin main" > "$T/gh.hook" ;;
     esac
@@ -7890,7 +7886,7 @@ test_release_sh_commit_changes_during_gate() {
     release_sh v1.1.0
     assert_rc 1
     case "$case" in
-      commit|tests) assert_out "^error: HEAD is not $sha any more, the commit that the gate accepted; run release\.sh again$" ;;
+      commit) assert_out "^error: HEAD is not $sha any more, the commit that the gate accepted; run release\.sh again$" ;;
       branch) assert_out "^error: not on main any more; run release\.sh again$" ;;
       dirty) assert_out "^error: the working tree is not clean any more; run release\.sh again$" ;;
       tag) assert_out "^error: tag v1\.1\.0 exists now; run release\.sh with another version$" ;;
@@ -7909,7 +7905,7 @@ test_release_sh_commit_changes_during_gate() {
     # a failed case: thus the next case stops for its own reason.
     git -C "$R" checkout -q main
     git -C "$R" reset -q --hard "$sha"
-    rm -f "$R/new-file" "$T/tests.hook" "$T/gh.hook"
+    rm -f "$R/new-file" "$T/gh.hook"
     git -C "$R" tag -d v1.1.0 > /dev/null 2>&1
     git -C "$T/origin.git" tag -d v1.1.0 > /dev/null 2>&1
     git -C "$T/other" tag -d v1.1.0 > /dev/null 2>&1
@@ -7917,17 +7913,50 @@ test_release_sh_commit_changes_during_gate() {
   return 0
 }
 
-# Tests of the release that fail stop the release before the tag.
-test_release_sh_failed_tests_stop() {
+# Move HEAD at the end of the last network request or just after the tag.
+test_release_sh_head_moves_after_ci() {
   rel_setup "${FUNCNAME[0]}"
   release_sh_repo
-  printf '%s\n' 'echo "a test fails" >&2' 'exit 1' > "$T/tests.hook"
+  local sha point
+  sha="$(git -C "$R" rev-parse HEAD)"
+  for point in ls-remote tag; do
+    cat > "$T/bin/git" <<EOF
+#!/bin/bash
+set -e
+real="$(command -v git)"
+"\$real" "\$@"
+if [[ "\$1" == ls-remote && "$point" == ls-remote || " \$* " == *" tag -s "* && "$point" == tag ]]; then
+  "\$real" checkout -q --detach HEAD~1
+fi
+EOF
+    chmod +x "$T/bin/git"
+    : > "$T/gh.calls"
+    release_sh v1.1.0
+    assert_rc 1
+    assert_out "HEAD is not $sha"
+    assert_eq "$(git -C "$R" tag -l)" "" "the tags after $point"
+    [[ ! -e "$R/dist/agentbox-v1.1.0.tar.gz" ]] || fail "an archive after $point"
+    grep -q '^gh release' "$T/gh.calls" && fail "gh made a release after $point"
+    rm "$T/bin/git"
+    git -C "$R" checkout -q main
+  done
+}
+
+test_release_sh_requires_checks_and_archive() {
+  rel_setup "${FUNCNAME[0]}"
+  release_sh_repo
+  echo "completed/failure https://ci.example/runs/2" > "$T/gh.runs.2"
   release_sh v1.1.0
   assert_rc 1
-  assert_out "^error: tests/run\.sh fails$"
+  assert_out "^error: the newest checks\.yml run .* did not pass"
+  rm "$T/gh.runs.2"
+  : > "$T/gh.calls"
+  : > "$T/gh.runs.3"
+  release_sh v1.1.0
+  assert_rc 1
+  assert_out "^error: no archive\.yml run on main"
   assert_eq "$(git -C "$R" tag -l)" "" "the tags"
   grep -q '^gh release' "$T/gh.calls" && fail "gh made a release"
-  git -C "$T/origin.git" rev-parse -q --verify refs/tags/v1.1.0 > /dev/null && fail "the tag is pushed"
   return 0
 }
 
@@ -12759,7 +12788,7 @@ inner_runner() {
   chmod 755 "$T" "$rt"; chmod 700 "$rt/td"
   cp -R "$ROOT/tests/stub" "$rt/tests/"
   # The Go sources: the copy builds the binary as each run does.
-  for m in build.sh go.mod go.sum cmd internal vendor; do
+  for m in build.sh go.mod go.sum cmd internal; do
     [[ -e "$ROOT/$m" ]] && cp -R "$ROOT/$m" "$rt/"
   done
   for m in "$ROOT"/mcp/*/module.toml; do

@@ -6,6 +6,16 @@ the steps a release needs from you, such as a rebuild.
 
 ## v0.6.0
 
+- Changed, for maintainers: you can publish a release without Go on the
+  host. `release.sh` checks the CI workflows `checks.yml`, `box.yml` and
+  `archive.yml`. It does not run the tests on your host. Review the links
+  and confirm the tag even if you set `AB_RELEASE_YES=1`.
+
+- Changed: in a clone, Go downloads the modules that are not in the Go
+  module cache. The first build with an empty Go module cache needs
+  network access.
+  An installed release needs no Go module downloads.
+
 - Changed: agentbox needs no Python on the host. The Go binary reads each
   TOML file of agentbox: your settings, the sources, the egress groups
   and the manifests of the modules. It also edits the lines of
