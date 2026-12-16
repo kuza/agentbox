@@ -4,16 +4,28 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
-## Unreleased
+## v0.7.0
 
 - Changed: the Go binary runs `agentbox update` and `agentbox rollback`.
-  The files, links and modes in `~/.local/share/agentbox` stay the same
-  as before. Thus you can roll back to an older version, and that version
-  can update or roll back to this version again. On a system other than
-  Linux on x86_64, `agentbox rollback` still runs in bash.
+  v0.6.0 and older ran them in bash. The files, links and modes in
+  `~/.local/share/agentbox` stay the same as before. Thus you can roll
+  back to an older version, and that version can update or roll back to
+  this version again. On a system other than Linux on x86_64,
+  `agentbox rollback` still runs in bash.
 - Changed: `agentbox rollback` with no previous version now gives the
   message `error: no previous version to go back to`. v0.6.0 stopped with
   no message.
+- Changed: if `agentbox update` cannot unpack the archive, it now gives
+  the message `error: cannot unpack the archive of <version>` after the
+  messages of `tar`. The exit status is the status of `tar`, as before.
+- Changed: if Ctrl-C, SIGTERM or SIGHUP stops `agentbox update`, the
+  update first stops the running `curl`, `ssh-keygen` or `tar` and waits
+  for it. Then it removes its temporary files, and exits with the status
+  128 plus the number of the signal.
+
+Action: none. The update from v0.6.0 or older runs the bash code of that
+version, as before. A rollback to v0.5.0 or older still needs the steps
+under "Action" of v0.6.0.
 
 ## v0.6.0
 

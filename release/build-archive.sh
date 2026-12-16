@@ -7,8 +7,9 @@
 #   release/build-archive.sh --check            check the pin and the tools only
 #
 # The archive (agentbox-<version>.tar.gz):
-#   - the top directory agentbox-<version>/, as older versions of
-#     `agentbox update` expect (lib/release.sh, release_update);
+#   - the top directory agentbox-<version>/, as `agentbox update` expects
+#     (internal/release, Update; release_update in lib/release.sh of
+#     v0.6.0 and older);
 #   - the tree of `git archive HEAD`: only what git tracks, with export-subst
 #     applied (VERSION gets the tag of HEAD);
 #   - bin/agentbox-linux-amd64, the Go binary.
