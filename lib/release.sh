@@ -1,4 +1,5 @@
-# Releases: the installed agentbox, its version, update and rollback.
+# Releases: the installed agentbox, its version, and the switch between
+# versions.
 #
 #   <AB_INSTALL_DIR>                 default ~/.local/share/agentbox
 #     versions/<version>/            one release each, read-only
@@ -11,8 +12,16 @@
 # release/allowed_signers of the version running now, so a new signing key
 # becomes trusted only through a release signed by a key trusted already.
 #
-# Sourced by the agentbox command, install.sh and check-updates.sh; needs
-# SCRIPT_DIR.
+# The Go binary runs agentbox update and agentbox rollback (package
+# internal/release). It reads and writes the same files, links and modes
+# as the functions below, and gives the environment.d file the same text.
+# Change both, or neither. The bash code stays for install.sh, for the
+# start of each command of bash (lib/command.sh), and for agentbox
+# rollback on a system with no build, where the launcher gives rollback to
+# bash.
+#
+# Sourced by the agentbox command, install.sh, check-updates.sh, release.sh
+# and tests/transition.sh; needs SCRIPT_DIR.
 
 RELEASE_NAMESPACE=agentbox-release
 INSTALL_DIR="${AB_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agentbox}"
@@ -60,23 +69,6 @@ release_notes() {  # <changelog> <version>
     { sub(/\r$/, "") }
     /^## / { if (on) exit; on = ($2 == v) }
     on { print }' "$1"
-}
-
-# The CHANGELOG sections of the releases after <current> up to <new>, newest
-# first, each once: what an update brings, also from releases it skips. A
-# heading is read as release_notes reads it (its second field), so text
-# after the version does not hide a section. Nothing in that range: <new>'s
-# own section.
-release_notes_since() {  # <changelog> <current> <new>
-  local v found=""
-  while IFS= read -r v; do
-    [[ "$v" =~ $VERSION_RE ]] || continue
-    version_newer "$v" "$2" && ! version_newer "$v" "$3" || continue
-    release_notes "$1" "$v"
-    found=1
-  done < <(awk '/^## / { sub(/\r$/, "", $2); print $2 }' "$1" | sort -urV)
-  [[ -n "$found" ]] || release_notes "$1" "$3"
-  return 0
 }
 
 release_installed() {  # 0 if this copy is an installed version
@@ -150,6 +142,7 @@ release_sync_environment() {
        "'command -v git' prints ~/.local/bin/git (README, Git on the host)" >&2
 }
 
+# The same text as EnvironmentContent of internal/release (Go).
 release_environment_content() {
   cat <<CONF
 $ENVIRONMENT_HEADER
@@ -163,55 +156,6 @@ GIT_CONFIG_COUNT=1
 GIT_CONFIG_KEY_0=core.fsmonitor
 GIT_CONFIG_VALUE_0=false
 CONF
-}
-
-release_update() {  # [--yes]
-  local yes="" latest tag tar_url sig_url current tmp v
-  [[ "${1:-}" == --yes ]] && yes=1
-  if ! release_installed; then
-    echo "error: this agentbox is a clone ($SCRIPT_DIR), not an installed version; update it with git pull" >&2
-    return 2
-  fi
-  current="$(agentbox_version)"
-  latest="$(release_latest)"
-  if [[ -z "$latest" ]]; then
-    echo "error: could not find the latest release of $RELEASE_REPO" >&2
-    return 1
-  fi
-  read -r tag tar_url sig_url <<<"$latest"
-  if ! version_newer "$tag" "$current"; then
-    echo "agentbox: $current is the latest release"
-    return 0
-  fi
-  tmp="$(mktemp -d)"
-  # EXIT, not RETURN: a failing step ends the agentbox command (set -e)
-  # without returning, and the download would stay behind.
-  # shellcheck disable=SC2064  # expand now: tmp is local
-  trap "rm -rf -- '$tmp'" EXIT
-  curl -fsSL --max-time 120 -o "$tmp/release.tar.gz" "$tar_url" \
-    && curl -fsSL --max-time 30 -o "$tmp/release.tar.gz.sig" "$sig_url" \
-    || { echo "error: download of $tag failed" >&2; return 1; }
-  if ! release_verify "$tmp/release.tar.gz" "$tmp/release.tar.gz.sig" "$SCRIPT_DIR/release/allowed_signers"; then
-    echo "error: the signature of $tag does not verify against $SCRIPT_DIR/release/allowed_signers;" \
-         "not installed. Report it: the release or the download may have been tampered with." >&2
-    return 1
-  fi
-  mkdir "$tmp/x"
-  tar -xzf "$tmp/release.tar.gz" -C "$tmp/x"
-  v="$(agentbox_version "$tmp/x/agentbox-$tag")"
-  if [[ "$v" != "$tag" ]]; then
-    echo "error: the archive of $tag does not contain agentbox-$tag/ with that version" >&2
-    return 1
-  fi
-  echo "agentbox: $current -> $tag (signature verified)"
-  release_notes_since "$tmp/x/agentbox-$tag/CHANGELOG.md" "$current" "$tag" | sed 's/^/  /'
-  if [[ -z "$yes" ]]; then
-    local reply=""
-    if [[ -t 0 ]]; then read -r -p "agentbox: install $tag? [y/N] " reply || reply=""; fi
-    [[ "$reply" == [yY]* ]] || { echo "agentbox: not installed"; return 0; }
-  fi
-  release_place "$tmp/x/agentbox-$tag" "$tag"
-  release_switch "$tag"
 }
 
 # release_place <tree> <version>: copy a release into versions/, read-only.

@@ -1648,7 +1648,7 @@ Versions are git tags `vX.Y.Z`, each with a section in `CHANGELOG.md`. A release
 |---|---|
 | `agentbox version` | Shows the version that you run; `dev` in a clone |
 | `agentbox update` | Finds the latest release and downloads it. Verifies the signature against `release/allowed_signers` of the version that you run now. Shows its CHANGELOG section. After you confirm, installs it next to the old one (`--yes`: no question) |
-| `agentbox rollback` | Goes back to the version before the last switch. It also works on a system with no build (see below). A rollback to v0.5.0 or older needs Python 3.11 or newer on the host ([Requirements](#requirements)) |
+| `agentbox rollback` | Goes back to the version before the last switch. If there is no such version, it stops with `error: no previous version to go back to`. It also works on a system with no build (see below). A rollback to v0.5.0 or older needs Python 3.11 or newer on the host ([Requirements](#requirements)) |
 | `agentbox uninstall` | Removes agentbox from the host; see [Uninstall](#uninstall) |
 
 `check-updates.sh` tells you about a newer release, at most every 6 hours; it never installs one. Installed versions are read-only; `agentbox uninstall` removes them with the rest.
@@ -1667,7 +1667,7 @@ Fingerprint `SHA256:KESk+phlkaooJLO6Kk6vP2qWGmGrYrFmU66JIcJ3YBY` (ED25519). To c
 
 The one exception is `agentbox rollback`. On another system, the launcher gives it directly to bash (`lib/command.sh`), with no binary. The bash releases up to v0.4.2 also run on other systems, for example on aarch64. Their `agentbox update` can install a version with the Go binary, which then stops each command. Use `agentbox rollback` to go back to the bash release. After the rollback, do not update: the next releases also run only on Linux on x86_64. On such a system, `agentbox uninstall` also needs the bash release: run `agentbox rollback` first.
 
-The binary gives each command to the bash scripts (`lib/command.sh`, then `run.sh` and `lib/`). It replaces its own process with bash. Thus bash gets the arguments, the environment, the terminal and the signals. The exit status of bash is the status of the command.
+From v0.7.0, the binary runs `agentbox update` and `agentbox rollback` itself. v0.6.0 and older run them in bash. The binary keeps the files, links and modes of these older versions in `~/.local/share/agentbox`: the link `current`, the file `previous`, the read-only versions, the copy of git-guard, the completion link and the environment.d file. Thus an older version can update to v0.7.0 or newer and roll back from it, and the other way. If you stop `agentbox update` with Ctrl-C, it stops the running `curl`, `ssh-keygen` or `tar` and removes its temporary files. The binary gives each other command to the bash scripts (`lib/command.sh`, then `run.sh` and `lib/`). It replaces its own process with bash. Thus bash gets the arguments, the environment, the terminal and the signals. The exit status of bash is the status of the command.
 
 A release has the binary `bin/agentbox-linux-amd64`. A clone has no binary in git, and the launcher never runs a binary in the clone. A session that has the clone open could write such a file, and hide it from `git status` (`.git/info/exclude`). Thus, at each start, the launcher of a clone runs `build.sh`. It builds the binary into `${XDG_CACHE_HOME:-~/.cache}/agentbox/build/<hash of the path of the clone>/`, with modes for you only, and runs it.
 
@@ -2176,8 +2176,9 @@ GitHub Actions runs these workflows on every push to `main` and on every pull re
 4. It signs the archive with a new throwaway key. A fake API in a directory names the archive as the latest release, with `file://` URLs (`AB_RELEASE_API`).
 5. It runs `agentbox update --yes` of the installed release, and starts a session through the new launcher and Go binary.
 6. It runs `agentbox rollback`, and starts a session again.
+7. It runs `agentbox rollback` of the previous release, which goes forward to the new version. Then it runs `agentbox rollback` of the new version again. It checks the version after each rollback.
 
-The update and the rollback run the code of the installed versions, not the code of the commit. The previous release trusts only the keys in its own `release/allowed_signers`, and CI has no release key. Thus, for the update only, the script adds the throwaway key to that file of the installed release. Then it puts the file and its mode back. This is the one difference from a real update. `tests/run.sh` runs the same script with the podman stand-in (`test_release_transition`).
+The update and the rollbacks run the code of the installed versions, not the code of the commit. The previous release trusts only the keys in its own `release/allowed_signers`, and CI has no release key. Thus, for the update only, the script adds the throwaway key to that file of the installed release. Then it puts the file and its mode back. This is the one difference from a real update. `tests/run.sh` runs the same script with the podman stand-in (`test_release_transition`).
 
 The workflows have read-only access to the repo and no secrets. The transition job gives the read-only token of the workflow to one API request. The actions are pinned to a commit, not a tag.
 

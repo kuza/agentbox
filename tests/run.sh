@@ -7140,10 +7140,11 @@ test_command_version_update_rollback_in_a_copy() {
   ab_cmd "$AB/agentbox" update --yes
   assert_rc 2
   assert_out "is a clone \\($AB\\), not an installed version"
-  # With no file "previous", the rollback of today stops with status 1
-  # and no message (set -e on the cat in release_rollback).
+  # With no file "previous", the rollback stops with status 1. The bash
+  # code of v0.6.0 gave no message.
   ab_cmd "$AB/agentbox" rollback
   assert_rc 1
+  assert_out "^error: no previous version to go back to$"
   # bash on the launcher, as tests and old notes do it.
   ab_cmd bash "$AB/agentbox" version
   assert_eq "$(cat "$T/out")" dev "version with bash"
@@ -7459,6 +7460,18 @@ make_release() {
   printf 'test namespaces="agentbox-release" %s\n' "$(cut -d' ' -f1,2 "$pubkey")" > "$d/release/allowed_signers"
   printf '## %s\n\n- changes of %s\n\n' "$v" "$v" > "$d/CHANGELOG.md"
 }
+# make_bash_release <version> [allowed key]: as make_release, but bash
+# runs update and rollback, as in v0.6.0 and older: the files of
+# tests/bash-release go into the tree.
+make_bash_release() {
+  make_release "$@"
+  local d="$T/rel/agentbox-$1"
+  mv "$d/agentbox" "$d/agentbox.launcher"
+  cp "$ROOT/tests/bash-release/agentbox" "$d/agentbox"
+  cp "$ROOT/tests/bash-release/lib/release.sh" "$ROOT/tests/bash-release/lib/command.sh" "$d/lib/"
+}
+# tree_modes <dir>: the type, the mode and the path of each entry, sorted.
+tree_modes() { (cd "$1" && find . -printf '%y %m %p\n' | LC_ALL=C sort -k3); }
 # pack <version> [key]: archive and signature, and the API naming it latest.
 pack() {
   local v="$1" key="${2:-$KEY}"
@@ -7561,12 +7574,11 @@ test_release_archive_same_bytes() {
   assert_eq "$(head -c8 "$a" | od -An -tx1 | tr -d ' \n')" 1f8b080000000000 "the gzip header"
 }
 
-# An older agentbox updates to the new archive, starts its binary, and
-# rolls back. The update code of the older version is lib/release.sh,
-# which the Go core does not change.
+# An older bash version updates to the new archive, starts its binary,
+# and the binary rolls back.
 test_release_archive_update_and_rollback() {
   rel_setup "${FUNCNAME[0]}"
-  make_release v1.0.0
+  make_bash_release v1.0.0
   ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
   assert_rc 0
   archive_repo v1.1.0
@@ -7585,6 +7597,7 @@ test_release_archive_update_and_rollback() {
   [[ -x "$T/home/.local/share/agentbox/versions/v1.1.0/bin/agentbox-linux-amd64" ]] || fail "no binary in the installed version"
   ab_cmd agentbox rollback
   assert_rc 0
+  assert_out "^agentbox: now v1\\.0\\.0$"
   ab_cmd agentbox version
   assert_eq "$(cat "$T/out")" v1.0.0 "version after the rollback"
 }
@@ -7606,7 +7619,7 @@ transition() {
 # for the update.
 test_release_transition() {
   rel_setup "${FUNCNAME[0]}"
-  make_release v1.0.0
+  make_bash_release v1.0.0
   # Each command of the previous release writes the token that it gets.
   printf '%s\n' 'echo "${GH_TOKEN-unset}" >> "$HOME/token.seen"' >> "$T/rel/agentbox-v1.0.0/lib/release.sh"
   pack v1.0.0
@@ -7621,8 +7634,11 @@ test_release_transition() {
   assert_out "v1\\.0\\.0 -> v1\\.0\\.1 \\(signature verified\\)"
   assert_out "^agentbox: now v1\\.0\\.1$"
   assert_out "^agentbox: now v1\\.0\\.0$"
-  # The stand-in ends the output of a session with no new line.
-  assert_out "transition: passed: install v1\\.0\\.0, update to v1\\.0\\.1, rollback to v1\\.0\\.0, a start after each$"
+  # The second rollback of v1.0.0 goes forward to v1.0.1, and v1.0.1 goes
+  # back.
+  assert_out "transition: roll forward v1\\.0\\.0 -> v1\\.0\\.1 with agentbox rollback of v1\\.0\\.0$"
+  assert_eq "$(grep -c '^agentbox: now v1\.0\.1$' "$T/out")" 2 "the switches to v1.0.1"
+  assert_out "^transition: passed: install v1\\.0\\.0, update to v1\\.0\\.1, rollback to v1\\.0\\.0, a start after each; rollback by v1\\.0\\.0 to v1\\.0\\.1 and back$"
   # Three sessions: after the install, the update and the rollback.
   assert_eq "$(grep -o 'STUB-SESSION-END' "$T/out" | wc -l)" 3 "the sessions"
   assert_eq "$(current_version)" v1.0.0 "current"
@@ -7676,10 +7692,10 @@ test_release_transition_verifies_previous_release() {
 # and deletes the local tag.
 test_release_transition_failed_update_restores() {
   rel_setup "${FUNCNAME[0]}"
-  make_release v1.0.0
+  make_bash_release v1.0.0
   pack v1.0.0
   archive_repo v1.0.1 notag
-  # The previous release has an update that always fails.
+  # The previous release (bash) has an update that always fails.
   local u="$T/rel/agentbox-v1.0.0/lib/release.sh"
   printf '%s\n' 'release_update() { echo "update fails" >&2; return 1; }' >> "$u"
   pack v1.0.0
@@ -8136,6 +8152,32 @@ test_release_environment_file_settled() {
   assert_out "kept .*not as agentbox wrote it"
 }
 
+# The Go command writes the same environment.d file as bash, once, and
+# uninstall knows it as its own.
+test_release_environment_file_by_go() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  local envf="$T/home/.config/environment.d/agentbox.conf"
+  [[ -e "$envf" ]] && fail "written without git-guard"
+  install -m 755 "$ROOT/git-guard" "$T/home/.local/bin/git"
+  ab_cmd agentbox rollback
+  assert_rc 1
+  assert_out "^error: no previous version to go back to$"
+  assert_out "log out and back in"
+  assert_eq "$(cat "$envf")" "$(bash -c "source '$ROOT/lib/release.sh'; release_environment_content")" "the file of Go"
+  [[ -e "$T/home/.local/share/agentbox/environment-written" ]] || fail "no stamp"
+  rm "$envf"
+  ab_cmd agentbox update --yes
+  [[ -e "$envf" ]] && fail "written again after you deleted it"
+  ab_cmd agentbox version
+  rm "$T/home/.local/share/agentbox/environment-written"
+  ab_cmd agentbox rollback
+  ab_cmd agentbox uninstall --yes
+  [[ -e "$envf" ]] && fail "the file of Go left by uninstall"
+  return 0
+}
+
 # The README shows exactly what agentbox writes.
 test_environment_file_in_readme() {
   local readme
@@ -8327,6 +8369,248 @@ test_release_update_and_rollback() {
   ab_cmd agentbox update
   assert_out "not installed"
   assert_eq "$(current_version)" v1.0.0 "update without confirmation"
+}
+
+# An older bash version (v0.6.0 and older) and this version update and
+# roll back to each other, in each direction: they keep the same current
+# link, previous file, read-only versions and copy of git-guard.
+test_release_bash_version_forward_and_back() {
+  rel_setup "${FUNCNAME[0]}"
+  local inst="$T/home/.local/share/agentbox" guard="$T/home/.local/bin/git"
+  make_bash_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh" --git-guard
+  assert_rc 0
+  make_release v1.1.0
+  echo "# git-guard of v1.1.0" >> "$T/rel/agentbox-v1.1.0/git-guard"
+  pack v1.1.0
+  # The update by bash.
+  ab_cmd agentbox update --yes
+  assert_rc 0
+  assert_out "^agentbox: v1\\.0\\.0 -> v1\\.1\\.0 \\(signature verified\\)$"
+  assert_eq "$(current_version)" v1.1.0 "after the update by bash"
+  assert_eq "$(readlink "$inst/current")" versions/v1.1.0 "the current link"
+  assert_eq "$(cat "$inst/previous")" v1.0.0 "previous"
+  cmp -s "$guard" "$T/rel/agentbox-v1.1.0/git-guard" || fail "git-guard of v1.1.0 not installed"
+  local bash_placed; bash_placed="$(tree_modes "$inst/versions/v1.1.0")"
+  # The rollback by Go.
+  ab_cmd agentbox rollback
+  assert_rc 0
+  assert_out "^agentbox: now v1\\.0\\.0$"
+  assert_out "^agentbox: updated git-guard in $guard$"
+  assert_eq "$(current_version)" v1.0.0 "after the rollback by Go"
+  assert_eq "$(readlink "$inst/current")" versions/v1.0.0 "the current link"
+  assert_eq "$(cat "$inst/previous")" v1.1.0 "previous"
+  cmp -s "$guard" "$T/rel/agentbox-v1.0.0/git-guard" || fail "git-guard of v1.0.0 not back"
+  assert_eq "$(stat -c %a "$guard")" 755 "the mode of git-guard"
+  # The rollback by bash goes forward again, and Go goes back.
+  ab_cmd agentbox rollback
+  assert_rc 0
+  assert_out "^agentbox: now v1\\.1\\.0$"
+  assert_eq "$(current_version)" v1.1.0 "after the rollback by bash"
+  assert_eq "$(cat "$inst/previous")" v1.0.0 "previous"
+  ab_cmd agentbox rollback
+  assert_rc 0
+  assert_eq "$(current_version)" v1.0.0 "after the second rollback by Go"
+  ab_cmd agentbox version
+  assert_eq "$(cat "$T/out")" v1.0.0 "version"
+  # Go places a version with the same files and modes as bash: an
+  # installation of v1.0.0 (Go) in another directory, updated by Go.
+  rm -rf "$T/rel/agentbox-v1.0.0"
+  make_release v1.0.0
+  local inst2="$T/inst2"
+  ab_cmd env AB_INSTALL_DIR="$inst2" bash "$T/rel/agentbox-v1.0.0/install.sh"
+  assert_rc 0
+  ab_cmd env AB_INSTALL_DIR="$inst2" agentbox update --yes
+  assert_rc 0
+  assert_out "^agentbox: v1\\.0\\.0 -> v1\\.1\\.0 \\(signature verified\\)$"
+  assert_eq "$(readlink "$inst2/current")" versions/v1.1.0 "the current link of Go"
+  assert_eq "$(cat "$inst2/previous")" v1.0.0 "previous of Go"
+  assert_out "^agentbox: updated git-guard in $guard$"
+  cmp -s "$guard" "$T/rel/agentbox-v1.1.0/git-guard" || fail "git-guard of v1.1.0 not installed by Go"
+  assert_eq "$(tree_modes "$inst2/versions/v1.1.0")" "$bash_placed" "the files and modes of the version that Go placed"
+  ls "$inst2/versions" | grep -q tmp && fail "a temporary directory stays in versions/"
+  return 0
+}
+
+# At a terminal, update asks, and installs only after a yes.
+test_release_update_asks_at_a_terminal() {
+  rel_setup "${FUNCNAME[0]}"
+  if ! command -v script > /dev/null; then
+    skip "no script command (util-linux) for a terminal"
+    return 0
+  fi
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  make_release v1.1.0
+  pack v1.1.0
+  local answer
+  for answer in n " y"; do
+    printf '%s\n' "$answer" | env HOME="$T/home" AB_RELEASE_API="file://$T/api" PATH="$T/home/.local/bin:$T/sysbin:$PATH" \
+      script -qec "agentbox update" /dev/null > "$T/out" 2>&1
+    RC=$?
+    assert_rc 0
+    assert_out "agentbox: install v1\\.1\\.0\\? \\[y/N\\] "
+    if [[ "$answer" == n ]]; then
+      assert_out "agentbox: not installed"
+      assert_eq "$(current_version)" v1.0.0 "after no"
+    else
+      assert_out "agentbox: now v1\\.1\\.0"
+      assert_eq "$(current_version)" v1.1.0 "after yes"
+    fi
+  done
+}
+
+# The Go update and rollback keep a git of yours in ~/.local/bin/git (no
+# git-guard there) and an environment.d file or link of yours, also with
+# git-guard there.
+test_release_keeps_your_git_and_environment_file() {
+  rel_setup "${FUNCNAME[0]}"
+  local guard="$T/home/.local/bin/git" envf="$T/home/.config/environment.d/agentbox.conf"
+  local stamp="$T/home/.local/share/agentbox/environment-written"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  printf '#!/bin/sh\n# my own git\n' > "$guard"
+  chmod 700 "$guard"
+  cp -p "$guard" "$T/mygit"
+  mkdir -p "$(dirname "$envf")"
+  echo "# mine" > "$envf"
+  cp "$envf" "$T/myenv"
+  make_release v1.1.0
+  pack v1.1.0
+  ab_cmd agentbox update --yes
+  assert_rc 0
+  ab_cmd agentbox rollback
+  assert_rc 0
+  assert_no_out "updated git-guard"
+  cmp -s "$guard" "$T/mygit" || fail "your git changed"
+  assert_eq "$(stat -c %a "$guard")" 700 "the mode of your git"
+  cmp -s "$envf" "$T/myenv" || fail "your environment.d file changed"
+  # With git-guard there: your file, and your dangling link, stay.
+  install -m 755 "$ROOT/git-guard" "$guard"
+  rm -f "$stamp"
+  ab_cmd agentbox rollback
+  assert_rc 0
+  assert_no_out "log out and back in"
+  cmp -s "$envf" "$T/myenv" || fail "your environment.d file changed with git-guard there"
+  rm "$envf"; ln -s "$T/target" "$envf"; rm -f "$stamp"
+  ab_cmd agentbox rollback
+  assert_rc 0
+  [[ -L "$envf" && ! -e "$T/target" ]] || fail "your link changed or was followed"
+  return 0
+}
+
+# Each update removes its temporary directory: after no, after a wrong
+# archive, after a rejected signature, and after --yes.
+test_release_update_removes_its_temporary_directory() {
+  rel_setup "${FUNCNAME[0]}"
+  mkdir -p "$T/tmp"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  make_release v1.1.0
+  pack v1.1.0
+  ab_cmd env TMPDIR="$T/tmp" agentbox update
+  assert_out "agentbox: not installed"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after no"
+  # A wrong version in the archive: refused.
+  echo v1.0.9 > "$T/rel/agentbox-v1.1.0/VERSION"
+  pack v1.1.0
+  ab_cmd env TMPDIR="$T/tmp" agentbox update --yes
+  assert_rc 1
+  assert_out "^error: the archive of v1\\.1\\.0 does not contain agentbox-v1\\.1\\.0/ with that version$"
+  assert_eq "$(current_version)" v1.0.0 "after a wrong archive"
+  [[ -e "$T/home/.local/share/agentbox/versions/v1.1.0" ]] && fail "a wrong archive went into versions/"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after a wrong archive"
+  echo v1.1.0 > "$T/rel/agentbox-v1.1.0/VERSION"
+  pack v1.1.0
+  # A rejected signature.
+  echo 'echo changed' >> "$T/rel/agentbox-v1.1.0/run.sh"
+  tar -czf "$T/rel/agentbox-v1.1.0.tar.gz" -C "$T/rel" agentbox-v1.1.0
+  ab_cmd env TMPDIR="$T/tmp" agentbox update --yes
+  assert_rc 1
+  assert_out "does not verify"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after a rejected signature"
+  pack v1.1.0
+  ab_cmd env TMPDIR="$T/tmp" agentbox update --yes
+  assert_rc 0
+  assert_eq "$(current_version)" v1.1.0 "after --yes"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after --yes"
+}
+
+# An archive that tar cannot unpack: a message, and the exit status of
+# tar, as in bash.
+test_release_update_bad_archive() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  make_release v1.1.0
+  pack v1.1.0
+  echo "not an archive" > "$T/rel/agentbox-v1.1.0.tar.gz"
+  rm -f "$T/rel/agentbox-v1.1.0.tar.gz.sig"
+  ssh-keygen -q -Y sign -f "$KEY" -n agentbox-release "$T/rel/agentbox-v1.1.0.tar.gz"
+  local want
+  mkdir -p "$T/x"
+  tar -xzf "$T/rel/agentbox-v1.1.0.tar.gz" -C "$T/x" 2>/dev/null
+  want=$?
+  (( want != 0 )) || fail "tar unpacked the bad archive"
+  ab_cmd agentbox update --yes
+  assert_rc "$want"
+  assert_out "^error: cannot unpack the archive of v1\\.1\\.0$"
+  assert_eq "$(current_version)" v1.0.0 "after a bad archive"
+}
+
+# A signal during the download stops curl, waits for it, removes the
+# temporary directory, and ends with 128 + the number of the signal.
+test_release_update_stopped_by_a_signal() {
+  rel_setup "${FUNCNAME[0]}"
+  mkdir -p "$T/tmp" "$T/curlbin"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  make_release v1.1.0
+  pack v1.1.0
+  # curl waits in each download, after a handshake file. On TERM, it
+  # writes a file after a short delay: an agentbox that does not wait for
+  # curl ends before the file is there.
+  cat > "$T/curlbin/curl" <<CURL
+#!/usr/bin/env bash
+case " \$* " in
+  *" -o "*)
+    sleep 60 & s=\$!
+    trap 'kill \$s 2>/dev/null; sleep 0.5; echo stopped > "$T/curl.stopped"; exit 143' TERM
+    touch "$T/curl.started"
+    wait \$s ;;
+esac
+exec "$(command -v curl)" "\$@"
+CURL
+  chmod +x "$T/curlbin/curl"
+  local pid i
+  env HOME="$T/home" AB_RELEASE_API="file://$T/api" TMPDIR="$T/tmp" PATH="$T/curlbin:$T/home/.local/bin:$T/sysbin:$PATH" \
+    agentbox update --yes > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 200; i++ )); do [[ -e "$T/curl.started" ]] && break; sleep 0.05; done
+  [[ -e "$T/curl.started" ]] || fail "curl did not start"
+  kill -TERM "$pid"
+  wait "$pid"
+  RC=$?
+  assert_rc 143
+  [[ -e "$T/curl.stopped" ]] || fail "agentbox did not stop curl and wait for it"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after the signal"
+  assert_eq "$(current_version)" v1.0.0 "after the signal"
+}
+
+# A file previous with a path, with no version, or with a version that is
+# not installed: no rollback.
+test_release_rollback_refuses_bad_previous() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh"
+  local inst="$T/home/.local/share/agentbox" p
+  for p in ../v1.0.0 versions/v1.0.0 v1.0 "" v0.9.0; do
+    echo "$p" > "$inst/previous"
+    ab_cmd agentbox rollback
+    assert_rc 1
+    assert_out "^error: no previous version to go back to$"
+    assert_eq "$(readlink "$inst/current")" versions/v1.0.0 "the current link after previous '$p'"
+  done
 }
 
 # On Linux that is not x86_64, an update from an older bash release can
