@@ -4862,29 +4862,58 @@ test_convert_broken_old_file_warns() {
   assert_out '\[x\] bad +\(yours\) ok.example$'
 }
 
-# Two starts at the same time. The writer of the first start is slow (a
-# wrapper of the binary that waits), so the first start holds the lock for
-# a while. The second start waits for the lock, then finds the file in the
-# list.
+# The number of starts that wait in flock for <lock>, in their conversion
+# of the old files. /proc/locks shows each waiter with "->", when the
+# kernel shows the locks there. Else each process of
+# "agentbox internal convert-old-files" with <home> in its arguments counts
+# when a thread waits in flock. The system call 73 (flock on x86_64) shows
+# it. Where ptrace_scope hides the system call, the wait channel shows it.
+convert_waiting() {  # <home> <lock>
+  local p n=0 t ino w
+  ino="$(stat -c %i "$2")"
+  if grep -q . /proc/locks 2>/dev/null; then
+    n="$(grep -c -- "-> FLOCK .*:$ino " /proc/locks || true)"
+    (( n == 0 )) || { echo "$n"; return 0; }
+  fi
+  for p in /proc/[0-9]*; do
+    grep -qaF convert-old-files "$p/cmdline" 2>/dev/null && grep -qaF -- "$1" "$p/cmdline" 2>/dev/null || continue
+    for t in "$p"/task/*; do
+      w="$(cat "$t/wchan" 2>/dev/null)" || w=""
+      if [[ "$(cut -d' ' -f1 "$t/syscall" 2>/dev/null)" == 73 || "$w" == locks_lock_inode_wait || "$w" == *flock* ]]; then
+        n=$((n + 1))
+        break
+      fi
+    done
+  done
+  echo "$n"
+}
+
+# Two starts at the same time. The test holds the lock of the conversion
+# until both starts wait for it (convert_waiting), then frees it. The start
+# that gets the lock second reads the list again, and finds the file in
+# it.
 test_convert_two_starts_one_converts() {
   setup "${FUNCNAME[0]}"
-  # The writer marks that it runs (the first start holds the lock), then
-  # waits. Each run of the writer goes into writer.log.
-  printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *toml-convert*) echo \"\$*\" >> '$T/writer.log'; touch '$T/writing'; sleep 1 ;; esac" \
-    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
-  chmod +x "$T/binary-wrapper"
   old_pypi_group
-  ab_run AGENTBOX_BINARY="$T/binary-wrapper" -- &
-  local first=$!
-  local i
-  for i in $(seq 50); do [[ -e "$T/writing" ]] && break; sleep 0.1; done
-  [[ -e "$T/writing" ]] || fail "the first start did not reach the writer"
-  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
-    AGENTBOX_BINARY="$T/binary-wrapper" bash "$AB/run.sh" "$REPO" > "$T/out.second" 2>&1 < /dev/null
-  wait "$first"
+  local lock first second i waiting=0
+  exec {lock}>> "$CFG/convert.lock"
+  flock "$lock"
+  # The starts must not get the open lock of the test.
+  ( exec {lock}>&-; ab_run -- ) &
+  first=$!
+  ( exec {lock}>&-
+    env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+      bash "$AB/run.sh" "$REPO" > "$T/out.second" 2>&1 < /dev/null ) &
+  second=$!
+  for i in $(seq 100); do
+    waiting="$(convert_waiting "$CFG" "$CFG/convert.lock")"
+    (( waiting >= 2 )) && break
+    sleep 0.1
+  done
+  exec {lock}>&-
+  wait "$first" "$second"
+  assert_eq "$waiting" 2 "starts that waited for the lock"
   assert_eq "$(cat "$T/out" "$T/out.second" | grep -c 'pypi.conf -> pypi.toml')" 1 "conversions"
-  assert_eq "$(grep -c 'toml-convert' "$T/writer.log")" 1 "writer runs"
   assert_eq "$(grep -c . "$CFG/converted.list")" 1 "lines in the list"
 }
 
@@ -4903,6 +4932,10 @@ test_convert_settings() {
     "GH_OWNERS=a"$'\xe2\x80\x8e'"b" > "$CFG/config.env"
   # A wrong type in a repo file warned in v0.1.x: a comment, not a stop.
   printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' 'AB_UPDATE_EVERY=6h' > "$CFG/myenv/repo.conf"
+  # The TOML file gets the mode of the old file. Two modes: with each
+  # umask, one of them is not the default mode of a new file.
+  chmod 600 "$CFG/config.env"
+  chmod 640 "$CFG/myenv/repo.conf"
   secrets github_pat grafana_sa
   # No AB_CHECK_UPDATES in the environment: the converted file turns the
   # update check off.
@@ -4940,6 +4973,7 @@ GRAYLOG_URL = \"https://l.example/#frag\"
   assert_out "warning: .*repo.conf:2: a value that is not a number of 'AB_UPDATE_EVERY', kept as a comment"
   assert_eq "$(cat "$CFG/myenv/repo.toml")" 'AB_FORWARD = ["db=db.test.example:5432"]
 # AB_UPDATE_EVERY=6h'
+  assert_eq "$(stat -c %a "$CFG/config.toml") $(stat -c %a "$CFG/myenv/repo.toml")" "600 640" "modes of the TOML files"
   # The start reads the converted files: a typo warns, as in v0.1.x.
   assert_out "config.toml:10: unknown key 'TYPO', ignored"
   [[ -e "$T/checked" ]] && fail "AB_CHECK_UPDATES=0 did not stay off"
@@ -4981,6 +5015,93 @@ test_convert_settings_of_ab_config() {
   assert_rc 2
   assert_out "other.env:1: not valid UTF-8"
   assert_out "other.env was not converted to TOML"
+}
+
+# convert_old_files in a shell that sources lib/convert.sh, with the
+# arguments as variables of the environment. It prints CONVERT_ENV_DIR.
+convert_env_dir() {  # [<VAR=value>...]
+  env "$@" SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" bash -c '
+    source "$SCRIPT_DIR/lib/paths.sh"; source "$SCRIPT_DIR/lib/config.sh"; source "$SCRIPT_DIR/lib/toml.sh"
+    source "$SCRIPT_DIR/lib/convert.sh"
+    convert_old_files
+    echo "$CONVERT_ENV_DIR"'
+}
+
+# CONVERT_ENV_DIR is the result of realpath -m, as in old_files_place: a
+# link comes before "..", and a link to a missing path is followed.
+test_convert_env_dir_full_path() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$CFG/a/b"
+  ln -s "$CFG/a/b" "$CFG/lnk"
+  ln -s "$CFG/nowhere/x" "$CFG/dangle"
+  assert_eq "$(convert_env_dir AB_ENV_DIR="$CFG/lnk/../envx")" "$CFG/a/envx" "a link, then .."
+  assert_eq "$(convert_env_dir AB_ENV_DIR="$CFG/dangle")" "$CFG/nowhere/x" "a link to a missing path"
+}
+
+# AB_ENV_DIR from the environment wins over the AB_ENV_DIR of config.toml:
+# the conversion reads the environment directory of the environment.
+test_convert_env_dir_from_environment() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$CFG/fileenv" "$CFG/myenv"
+  config "AB_ENV_DIR=$CFG/fileenv"
+  printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' > "$CFG/fileenv/other.conf"
+  printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' > "$CFG/myenv/other.conf"
+  ab_run "AB_ENV_DIR=$CFG/myenv" --
+  assert_rc 0
+  assert_out "myenv/other.conf -> other.toml"
+  [[ -f "$CFG/myenv/other.toml" ]] || fail "the directory of the environment was not converted"
+  [[ -e "$CFG/fileenv/other.toml" ]] && fail "the directory of config.toml was converted"
+  return 0
+}
+
+# A NUL byte in converted.list does not stop the start: it goes, as with
+# the read of bash.
+test_convert_list_with_nul_byte() {
+  setup "${FUNCNAME[0]}"
+  old_pypi_group
+  printf '%s\0\n' "$CFG/egress.local.d/pypi.conf" > "$CFG/converted.list"
+  ab_run --
+  assert_rc 0
+  assert_no_out "pypi.conf -> pypi.toml"
+  [[ -e "$CFG/egress.local.d/pypi.toml" ]] && fail "a listed file was converted"
+  return 0
+}
+
+# When the conversion fails, the warnings before the failure still go
+# through ab_warn, into AB_WARNINGS_FILE, and the start stops.
+test_convert_failure_keeps_the_warnings() {
+  setup "${FUNCNAME[0]}"
+  rm "$CFG/config.toml"
+  printf '%s\n' 'not a setting' 'AB_GO_VERSION=1.22' > "$CFG/config.env"
+  # The list cannot be written: it is a directory.
+  mkdir -p "$CFG/converted.list"
+  local out rc=0
+  out="$(env SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" WARN="$T/warnings" bash -c '
+    source "$SCRIPT_DIR/lib/paths.sh"; source "$SCRIPT_DIR/lib/config.sh"; source "$SCRIPT_DIR/lib/toml.sh"
+    source "$SCRIPT_DIR/lib/convert.sh"
+    AB_WARNINGS_FILE="$WARN"
+    convert_old_files
+    echo "not stopped"' 2>&1)" || rc=$?
+  assert_eq "$rc" 2 "exit status"
+  [[ "$out" == *"error: the conversion of your files to TOML: "* ]] || fail "no error: $out"
+  [[ "$out" == *"not stopped"* ]] && fail "the start did not stop"
+  assert_eq "$(cat "$T/warnings" 2>/dev/null)" "$CFG/config.env:1: not KEY=VALUE, kept as a comment" "the warnings file"
+}
+
+# A conversion that the read-back rejects (here: a schema of the copy that
+# wants a string for hosts) leaves <name>.toml.rejected. The rejected file
+# has the mode of the old file, and no .new file stays.
+test_convert_rejected_file_keeps_the_mode() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' '[hosts]' 'type = "string"' 'required = true' > "$AB/lib/toml-schema/egress-group.toml"
+  mkdir -p "$CFG/egress.local.d"
+  printf '%s\n' 'a.example' > "$CFG/egress.local.d/corp.conf"
+  chmod 600 "$CFG/egress.local.d/corp.conf"
+  ab_run --
+  assert_out "agentbox wrote .*corp.toml.rejected from .*corp.conf"
+  assert_eq "$(stat -c %a "$CFG/egress.local.d/corp.toml.rejected" 2>&1)" 600 "mode of the rejected file"
+  [[ -e "$CFG/egress.local.d/corp.toml.new" || -e "$CFG/egress.local.d/corp.toml" ]] && fail "a .new or .toml file stayed"
+  return 0
 }
 
 # --- the old files of v0.1.x: the item o of agentbox setup ---
@@ -7013,6 +7134,13 @@ test_config_lists() {
   assert_rc 0
   assert_file_has "$(cache squid-allow.conf)" 'dstdomain pypi.org$'
   assert_file_has "$(cache squid-allow.conf)" 'golang'
+  # With no settings file, a list from the environment splits at new
+  # lines and carriage returns too.
+  mv "$CFG/config.toml" "$CFG/config.saved"
+  ab_run AB_EGRESS=$'anthropic\r\npypi' --
+  assert_rc 0
+  assert_file_has "$(cache squid-allow.conf)" 'dstdomain pypi.org$'
+  mv "$CFG/config.saved" "$CFG/config.toml"
   config 'AB_PYTHON_VERSIONS = [3.12, 3.13]'
   ab_run --
   assert_rc 2
@@ -7193,7 +7321,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, echo, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, settings-read, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -11949,17 +12077,15 @@ test_toml_conformance() {
     [[ "$got" == "$want" ]] || fail "${f#"$ROOT/"}: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
     if [[ -f "${f%.toml}.out" ]]; then assert_eq "$rc" 0 "${f#"$ROOT/"}"; else assert_eq "$rc" 2 "${f#"$ROOT/"}"; fi
   done
-  # The schema of config names the keys of CONFIG_KEYS, and gives the type
-  # list to the keys of CONFIG_LIST_KEYS.
+  # The schema of config names the keys of CONFIG_KEYS. The Go reader of
+  # the settings takes the list keys from the schema.
   # shellcheck source=/dev/null
   got="$(source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"
-    printf '%s\n' "${CONFIG_KEYS[@]}" | LC_ALL=C sort | paste -sd' ' -
-    printf '%s\n' "${CONFIG_LIST_KEYS[@]}" | LC_ALL=C sort | paste -sd' ' -)"
+    printf '%s\n' "${CONFIG_KEYS[@]}" | LC_ALL=C sort | paste -sd' ' -)"
   want="$("$TEST_PYTHON" -I -c 'import sys, tomllib
 s = tomllib.load(open(sys.argv[1], "rb"))
-print(" ".join(sorted(s)))
-print(" ".join(sorted(k for k in s if s[k]["type"] == "list")))' "$ROOT/lib/toml-schema/config.toml")"
-  assert_eq "$got" "$want" "CONFIG_KEYS and CONFIG_LIST_KEYS against the schema"
+print(" ".join(sorted(s)))' "$ROOT/lib/toml-schema/config.toml")"
+  assert_eq "$got" "$want" "CONFIG_KEYS against the schema"
 }
 
 # The messages of the reader for the cases of terminal control characters

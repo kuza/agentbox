@@ -56,6 +56,34 @@ func Read(schemaPath, kind, path string) ([]Record, error) {
 	return r.result(), nil
 }
 
+// SchemaKeys gives the keys of the flat schema at schemaPath that have the
+// type typ, in the order of the schema.
+func SchemaKeys(schemaPath, typ string) (keys []string, err error) {
+	raw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		return nil, err
+	}
+	schema, err := parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the schema %s: %w", schemaPath, err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			se, ok := p.(*schemaError)
+			if !ok {
+				panic(p)
+			}
+			keys, err = nil, fmt.Errorf("%s: %w", schemaPath, se)
+		}
+	}()
+	for _, key := range schema.keys {
+		if ruleString(ruleTable(schema.get(key)), "type") == typ {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
 // The schema has a fault: Read returns it as an error.
 type schemaError struct{ message string }
 
@@ -488,7 +516,7 @@ func (r *reader) flat() {
 		} else if r.kind == "config" {
 			// A setting of a module has no type: each type is good, and an
 			// array joins with a comma. The checks in module.toml validate
-			// the value. settings_load (lib/config.sh) warns about a key
+			// the value. internal/settings warns about a key
 			// that no module has.
 			converted, message = forBash(key, v, "any")
 		} else {

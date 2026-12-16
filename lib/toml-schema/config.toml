@@ -1,8 +1,9 @@
 # The schema of the settings (config.toml, env/<repo>.toml): for each key
 # of agentbox, its type (string, int, bool or list) and whether it is
-# required. lib/toml.sh reads the files of this kind with it. A key outside
-# the schema is a setting of a module. CONFIG_KEYS and CONFIG_LIST_KEYS in
-# lib/config.sh name the same keys.
+# required. The Go reader (internal/toml, internal/settings) reads the
+# files of this kind with it. A key outside the schema is a setting of a
+# module. CONFIG_KEYS in lib/config.sh names the same keys. The keys of the
+# type list are the lists that settings_load splits.
 [AB_MCP]
 type = "list"
 

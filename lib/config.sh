@@ -1,7 +1,8 @@
-# lib/toml.sh reads the settings in config.toml. It does not source the
-# file, so the file cannot run code. Only known keys are read: the keys of agentbox
-# (CONFIG_KEYS) and the keys that the enabled MCP modules declare. A
-# variable in the environment wins over the file (settings_load).
+# The Go binary reads the settings in config.toml (settings_load). Bash
+# does not source the file, so the file cannot run code. Only known keys
+# are read: the keys of agentbox (CONFIG_KEYS) and the keys that the
+# enabled MCP modules declare. A variable in the environment wins over the
+# file (settings_load).
 
 # Warnings of a start: printed, and kept in AB_WARNINGS_FILE (made by
 # run.sh; a file, so that warnings from subshells count too) for
@@ -62,9 +63,6 @@ conf_find() {  # <name> <extension> <dirs...>
 
 CONFIG_KEYS=(AB_MCP AB_EGRESS AB_FORWARD AB_LLM_LOCAL_PORT AB_SKILLS AB_SKILLS_DIR AB_PI_EXTENSIONS AB_UPDATE_EVERY AB_SERVICES AB_ENV_DIR AB_CHECK_UPDATES AB_GRAPHIFY_EXTRAS AB_TRIVY
   AB_PYTHON_VERSIONS AB_GO_VERSION AB_GOLANGCI_LINT_VERSION AB_WARNINGS_ASK)
-# The keys of CONFIG_KEYS that are lists. lib/toml-schema/config.toml gives
-# them the type list.
-CONFIG_LIST_KEYS=(AB_MCP AB_EGRESS AB_SKILLS AB_PI_EXTENSIONS AB_SERVICES AB_FORWARD AB_PYTHON_VERSIONS)
 # The names that a setting of a module cannot have, as globs: a setting
 # becomes a shell variable, so it must not change agentbox, bash or the
 # tools that the start runs. The list is fixed: the names of the host
@@ -154,65 +152,64 @@ if [[ "$CONFIG_FILE" == *.env ]]; then CONFIG_FILE="${CONFIG_FILE%.env}.toml"; f
 CONFIG_OLD_FILE="${CONFIG_FILE%.toml}.env"
 
 # Reads the settings in <file> (TOML, the kind config) into variables of
-# the same names, for <keys> only. A variable in the environment wins over
-# the file. For a key of CONFIG_LIST_KEYS, this function splits the value at
-# spaces, commas and new lines (settings_split_lists). With <warn> 1, a key
-# of the file that is not in <keys> or <quiet keys> gets a warning. A quiet
-# key that ends with "*" is a prefix: it covers each key that starts with
-# it (the GITMOD_<MODULE>__ keys of a module from git with no link). Returns
-# the status of toml_load. This is the only place that reads the settings
-# from the environment, together with settings_split_lists: without a
-# settings file, the two passes call only settings_split_lists. Thus put a
-# new rule for a value from the environment in both places, or in
-# settings_split_lists. SETTING_AT[<key>] keeps the place of a value, for
-# the message of a failed check: "<file>:<line>", or "environment" for a
-# value from the environment.
+# the same names, for <keys> only. Go reads the file (agentbox internal
+# settings-read, internal/settings). A variable that bash has wins over the
+# file, also a variable from an earlier read. Go splits the value of each
+# list key of the schema (lib/toml-schema/config.toml). It splits at
+# spaces, commas and new lines, also a value from the environment. An
+# empty <file> is no file: then only that split runs.
+# With <warn> 1, a key of the file gets a warning when it is not in <keys>
+# or <quiet keys>. A quiet key that ends with "*" is a prefix: it covers
+# each key that starts with it. The GITMOD_<MODULE>__ keys of a module from
+# git with no link use this. Returns 2 for a bad file, with its errors on
+# stderr. Returns 1 or 2 when the reader fails.
+# SETTING_AT[<key>] keeps the place of a value, for the message of a
+# failed check. The place is "<file>:<line>", or "environment" for a value
+# that bash had before.
 declare -gA SETTING_AT=()
 settings_load() {  # <file> <warn: 0|1> <keys...> [-- <quiet keys...>]
-  local file="$1" warn="$2" key keys=" " q hush
-  local -A values=() lines=()
-  local -a prefixes=()
+  local _sl_file="$1" _sl_warn="$2" _sl_key
+  local -a _sl_keys=()
   shift 2
-  while (( $# )) && [[ "$1" != -- ]]; do keys+="$1 "; shift; done
+  while (( $# )) && [[ "$1" != -- ]]; do _sl_keys+=("$1"); shift; done
   if (( $# )); then shift; fi
-  local quiet=" $* "
-  for q in "$@"; do [[ "$q" != *'*' ]] || prefixes+=("${q%'*'}"); done
-  toml_load config "$file" values lines || return
-  for key in "${!values[@]}"; do
-    if [[ "$keys" != *" $key "* ]]; then
-      hush=0
-      [[ "$quiet" != *" $key "* ]] || hush=1
-      for q in ${prefixes[@]+"${prefixes[@]}"}; do
-        [[ "$key" != "$q"* ]] || hush=1
-      done
-      [[ "$warn" == 1 && "$hush" == 0 ]] && ab_warn "$file:${lines[$key]%% *}: unknown key '$key', ignored (unknown-key)"
-      continue
-    fi
-    if [[ -n "${!key+x}" ]]; then
-      SETTING_AT[$key]="${SETTING_AT[$key]:-environment}"
-    else
-      printf -v "$key" '%s' "${values[$key]}"
-      SETTING_AT[$key]="$file:${lines[$key]%% *}"
-    fi
-  done
-  settings_split_lists "$keys"
+  internal_records 4 settings_record settings-read "$SCRIPT_DIR/lib/toml-schema/config.toml" "$_sl_file" "$_sl_warn" \
+    ${_sl_keys[@]+"${_sl_keys[@]}"} -- "$@" < <(
+      for _sl_key in ${_sl_keys[@]+"${_sl_keys[@]}"}; do
+        [[ -z "${!_sl_key+x}" ]] || printf '%s\0%s\0' "$_sl_key" "${!_sl_key}"
+      done)
 }
 
-# Splits the value of each key of CONFIG_LIST_KEYS that is in <keys> at
-# spaces, commas and new lines, and joins the items with a space.
-# settings_load calls it, and the two passes call it when there is no
-# settings file.
-settings_split_lists() {  # <keys: one string, with a space before and after each key>
-  local keys="$1" key val items
-  for key in "${CONFIG_LIST_KEYS[@]}"; do
-    if [[ "$keys" == *" $key "* && -n "${!key:-}" ]]; then
-      # A new line or a carriage return (only the environment gives them)
-      # separates items, as a space or a comma does.
-      val="${!key//[$'\r\n']/ }"
-      read -ra items <<< "${val//,/ }"
-      printf -v "$key" '%s' "${items[*]}"
-    fi
-  done
+# The handler of settings_load for one record (internal/settings): a
+# value goes into its variable, a warning to ab_warn.
+settings_record() {  # <type> <key> <value or message> <place>
+  case "$1" in
+    warning) ab_warn "$3" ;;
+    value)
+      if [[ -z "${!2+x}" || "${!2}" != "$3" ]]; then printf -v "$2" '%s' "$3"; fi
+      case "$4" in
+        "") ;;
+        environment) SETTING_AT[$2]="${SETTING_AT[$2]:-environment}" ;;
+        *) SETTING_AT[$2]="$4" ;;
+      esac ;;
+  esac
+}
+
+# Reads the settings in <file> (TOML, the kind config) into the
+# associative array named <values>, for <keys> only: the file only, not
+# the variables of bash. A key of the file that is not in <keys> gets a
+# warning. Returns as settings_load.
+settings_file() {  # <file> <values> <keys...>
+  local -n _sf_values="$2"
+  _sf_values=()
+  internal_records 4 settings_file_record settings-read "$SCRIPT_DIR/lib/toml-schema/config.toml" "$1" 1 "${@:3}" -- < /dev/null
+}
+
+settings_file_record() {  # <type> <key> <value or message> <place>
+  case "$1" in
+    warning) ab_warn "$3" ;;
+    value) _sf_values[$2]="$3" ;;
+  esac
 }
 
 # Sets <key> in <file> (TOML, the kind config) to <value>, as bash gives
@@ -274,7 +271,7 @@ config_first_pass() {
     echo "error: AB_CONFIG: $CONFIG_FILE does not exist" >&2
     exit 2
   else
-    settings_split_lists " ${CONFIG_KEYS[*]} "
+    settings_load "" 0 "${CONFIG_KEYS[@]}" || exit 2
   fi
   return 0
 }
@@ -283,7 +280,7 @@ config_second_pass() {  # <module keys...> -- <quiet keys: the keys of the modul
   if [[ -f "$CONFIG_FILE" ]]; then
     settings_load "$CONFIG_FILE" 1 "${CONFIG_KEYS[@]}" "$@" || exit 2
   else
-    settings_split_lists " ${CONFIG_KEYS[*]} "
+    settings_load "" 0 "${CONFIG_KEYS[@]}" || exit 2
   fi
   return 0
 }

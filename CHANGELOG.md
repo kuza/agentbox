@@ -4,6 +4,17 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## Unreleased
+
+- Changed: the conversion of your files of v0.1.x to TOML runs in Go.
+  The files in one directory now come in byte order, as with `LC_ALL=C`.
+  Before, the order came from your locale. This order applies to the
+  messages of the conversion and to the new lines of `converted.list`.
+- Fixed: when agentbox cannot read back a file that it converted, it
+  keeps the file as `<name>.toml.rejected`. That file now has the mode of
+  the old file. Before, it had the default mode, and other users could
+  read it.
+
 ## v0.7.0
 
 - Changed: the Go binary runs `agentbox update` and `agentbox rollback`.
