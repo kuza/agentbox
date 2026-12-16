@@ -24,6 +24,10 @@
 #      previous release, run `agentbox update --yes` of that release, and
 #      put the file and its mode back. Start a session.
 #   6. Run `agentbox rollback`, and start a session again.
+#   7. Run `agentbox rollback` of the previous release: it goes forward
+#      to the new version. Then run `agentbox rollback` of the new version
+#      again. Each checks the version. No start: the switches are the
+#      same as in steps 5 and 6.
 #
 # Step 5 changes an installed version, which is read-only otherwise. This
 # is a deviation from a real update: a real release has a signature of a
@@ -178,4 +182,13 @@ say "roll back $new -> $prev"
 "$cmd" rollback < /dev/null
 version_is "$prev" rollback
 start rollback
-say "passed: install $prev, update to $new, rollback to $prev, a start after each"
+
+# 7. The previous release goes forward with its own rollback, and the new
+# version goes back again.
+say "roll forward $prev -> $new with agentbox rollback of $prev"
+"$cmd" rollback < /dev/null
+version_is "$new" "rollback of $prev"
+say "roll back $new -> $prev again"
+"$cmd" rollback < /dev/null
+version_is "$prev" "second rollback of $new"
+say "passed: install $prev, update to $new, rollback to $prev, a start after each; rollback by $prev to $new and back"

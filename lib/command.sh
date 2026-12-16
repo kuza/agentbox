@@ -40,7 +40,12 @@ case "${1:-}" in
   shell)    shift; exec env AB_AGENT=shell "$SCRIPT_DIR/run.sh" "$@" ;;
   login)    shift; exec env AB_LOGIN=1 "$SCRIPT_DIR/run.sh" "$@" ;;
   version)  agentbox_version ;;
-  update)   shift; release_update "$@" ;;
+  # The binary runs update and rollback. The launcher gives rollback to
+  # bash only on a system with no build of the binary. Thus only a direct
+  # call of this script gets update here.
+  update)
+    echo "error: agentbox update needs the Go binary of agentbox. This system has no build of it: only Linux on x86_64 has one." >&2
+    exit 2 ;;
   rollback) release_rollback ;;
   setup)
     shift

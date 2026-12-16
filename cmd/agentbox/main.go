@@ -1,7 +1,8 @@
 // Command agentbox is the entry point of agentbox. The shell launcher (the
 // file agentbox at the top of a release or a clone) starts it.
 //
-// For now, the binary gives each command to the bash scripts: it replaces
+// "agentbox update" and "agentbox rollback" run in Go (release.go). The
+// binary gives each other command to the bash scripts: it replaces
 // itself with "bash lib/command.sh <arguments>" (execve). Thus bash gets
 // the same process, the arguments, the environment, the open files
 // (stdin, stdout, stderr) and the signals. The exit status of bash is the
@@ -42,8 +43,13 @@ const binaryEnv = "AGENTBOX_BINARY"
 
 func main() {
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "internal" {
-		os.Exit(runInternal(args[1:], os.Stdout, os.Stderr))
+	if len(args) > 0 {
+		switch args[0] {
+		case "internal":
+			os.Exit(runInternal(args[1:], os.Stdout, os.Stderr))
+		case "update", "rollback":
+			os.Exit(runRelease(args))
+		}
 	}
 	status, err := delegate(args)
 	fmt.Fprintf(os.Stderr, "agentbox: error: %v\n", err)
@@ -54,15 +60,9 @@ func main() {
 // only on an error, with the exit status for it: 127 when there is no
 // bash, as from "env bash", else 126.
 func delegate(args []string) (int, error) {
-	exe, err := os.Executable()
+	exe, root, err := paths()
 	if err != nil {
-		return 126, fmt.Errorf("cannot find the path of the agentbox binary: %w", err)
-	}
-	// On Linux, the path has no links: it comes from /proc/self/exe.
-	root, ok := os.LookupEnv(rootEnv)
-	if !ok {
-		// A release: <root>/bin/agentbox-<os>-<arch>.
-		root = filepath.Dir(filepath.Dir(exe))
+		return 126, err
 	}
 	script := filepath.Join(root, "lib", "command.sh")
 	if _, err := os.Stat(script); err != nil {
@@ -81,6 +81,22 @@ func delegate(args []string) (int, error) {
 	argv := append([]string{"bash", script}, args...)
 	err = syscall.Exec(bash, argv, env)
 	return 126, fmt.Errorf("cannot start %s: %w", bash, err)
+}
+
+// paths gives the path of this binary and the directory of the bash
+// scripts of agentbox.
+func paths() (exe, root string, err error) {
+	exe, err = os.Executable()
+	if err != nil {
+		return "", "", fmt.Errorf("cannot find the path of the agentbox binary: %w", err)
+	}
+	// On Linux, the path has no links: it comes from /proc/self/exe.
+	root, ok := os.LookupEnv(rootEnv)
+	if !ok {
+		// A release: <root>/bin/agentbox-<os>-<arch>.
+		root = filepath.Dir(filepath.Dir(exe))
+	}
+	return exe, root, nil
 }
 
 // ignoreInherited ignores each signal of the mask in sigIgnEnv. A bad
