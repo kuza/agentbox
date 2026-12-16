@@ -54,7 +54,10 @@ internal_records() {  # <fields> <handler> <command> [args...]
     exec {_ir_r}<&-
     return "$_ir_rc"
   fi
-  while IFS= read -r -d '' -u "$_ir_r" _ir_f; do
+  # LC_ALL=C for read only. In a UTF-8 locale, read takes a byte that is
+  # not UTF-8 as the start of a character. It then eats the NUL after it,
+  # and two fields become one.
+  while LC_ALL=C IFS= read -r -d '' -u "$_ir_r" _ir_f; do
     _ir_rec+=("$_ir_f")
     (( ${#_ir_rec[@]} == _ir_n )) || continue
     "$_ir_handler" "${_ir_rec[@]}" {_ir_r}<&- || { _ir_rc=$?; break; }

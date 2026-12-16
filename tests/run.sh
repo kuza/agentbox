@@ -7362,6 +7362,17 @@ test_command_internal_records() {
     echo "end"
   )"
   assert_eq "$out" "[value][a b][line 1"$'\n'"line 2]"$'\n'"[error][][é \\ \$x]"$'\n'"end" "the records"
+  # A byte that is not UTF-8, in a UTF-8 locale: the NUL after it still
+  # ends the field. The tests of CI run in C.UTF-8.
+  if locale -a 2>/dev/null | grep -qix 'c\.utf-\?8'; then
+    out="$( SCRIPT_DIR="$AB"
+      export LC_ALL=C.UTF-8
+      source "$AB/lib/internal.sh"
+      show() { printf '[%s]' "$@"; echo; }
+      internal_records 2 show echo $'caf\xe9' b $'\xc3' d
+    )"
+    assert_eq "$out" "[caf"$'\xe9'"][b]"$'\n'"["$'\xc3'"][d]" "bytes that are not UTF-8 in a UTF-8 locale"
+  fi
   # The handler keeps the stdin of the caller.
   out="$( SCRIPT_DIR="$AB"
     source "$AB/lib/internal.sh"
