@@ -3,10 +3,10 @@
 // read, the records of an install (KEY=VALUE lines), and the clone of a
 // git repository on the host.
 //
-// The rules are the rules of the bash code that they replace
-// (convert_toml_find and source_load of lib/convert.sh and lib/skills.sh,
-// git_source_clone and git_source_subdir of lib/git-source.sh). The
-// messages are the same.
+// The rules are the rules of the bash code of v0.7.0: convert_toml_find
+// (lib/convert.sh), source_load (lib/skills.sh, removed), and
+// git_source_clone (removed) and git_source_subdir (lib/git-source.sh).
+// The messages are the same.
 package sources
 
 import (
@@ -100,7 +100,7 @@ func (f *Finder) Find(name string, dirs ...string) (string, int) {
 }
 
 // WhyMissing says why a TOML file is not there when its old file was
-// converted (convert_why_missing): you removed the TOML file.
+// converted (convert_why_missing of v0.7.0): you removed the TOML file.
 func (f *Finder) WhyMissing(old string) {
 	if _, ok := f.Listed[old]; ok && IsFile(old) {
 		fmt.Fprintf(f.Stderr, "  %s was converted before. To convert it again, remove its line from %s.\n", old, f.ListFile)
@@ -169,7 +169,7 @@ type Source struct {
 	Dirs []string
 }
 
-// Load reads the Source name (source_load, lib/skills.sh). The name must
+// Load reads the Source name (source_load of v0.7.0). The name must
 // be valid, and the url must not be empty. Otherwise it says why on
 // stderr and gives false: the caller stops the start.
 func (f *Finder) Load(s Source, name string) (*File, bool) {
@@ -305,7 +305,7 @@ func Realpath(path string) (string, error) {
 var ErrClone = errors.New("the clone failed")
 
 // Clone clones url into the new directory dir and checks out ref: a
-// branch, a tag or a commit (git_source_clone, lib/git-source.sh). Without
+// branch, a tag or a commit (git_source_clone of v0.7.0). Without
 // ref, the default branch of the remote. It gives the commit.
 //
 // The clone is new, with hooks off, and git runs outside any repository,
