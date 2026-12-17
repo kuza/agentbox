@@ -31,6 +31,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/kuza/agentbox/internal/children"
 )
 
 // Namespace is the namespace of the SSH signatures of releases.
@@ -59,7 +61,7 @@ type Env struct {
 	Stdout io.Writer
 	Stderr io.Writer
 
-	kids *children
+	kids *children.Children
 }
 
 // NewEnv reads the settings of the environment, with the defaults of
@@ -77,7 +79,7 @@ func NewEnv(root string, stdin *os.File, stdout, stderr io.Writer) *Env {
 		Stdin:      stdin,
 		Stdout:     stdout,
 		Stderr:     stderr,
-		kids:       newChildren(),
+		kids:       children.New(),
 	}
 }
 

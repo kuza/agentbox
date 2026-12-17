@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for run.sh (with lib/ and mcp/), check-updates.sh and sync-skills.sh.
+# Tests for run.sh (with lib/ and mcp/), check-updates.sh and the agentbox
+# command.
 # No podman, network or registry needed: podman, curl and the remote git
 # side are stand-ins (tests/stub/podman, fake curl, local repositories).
 #
@@ -55,8 +56,9 @@ if [[ ! "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 # Nothing from the caller's environment may point the scripts at real files:
-# agentbox's settings, sync-skills.sh's, and the XDG directories (with
-# XDG_CONFIG_HOME set, AB_HOME would be the caller's own ~/.config/agentbox).
+# agentbox's settings, the variables of agentbox sync-skills, and the XDG
+# directories (with XDG_CONFIG_HOME set, AB_HOME would be the caller's own
+# ~/.config/agentbox).
 # Nor change what git does: agentbox's environment.d file switches
 # core.fsmonitor off for the whole login session (GIT_CONFIG_*), which would
 # stop the attacks the git-guard tests first run on plain git.
@@ -2430,7 +2432,7 @@ test_mcp_git_use_lock_until_configs() {
   # the binary waits.
   printf '%s\n' "mcp_start() { touch '$T/pause'; }" > "$GIT_VDIR/mcp.sh"
   printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *egress-group*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
+    "case \"\$*\" in *egress-hosts*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
     "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
   chmod +x "$T/binary-wrapper"
   sed -i "2i case \"\$*\" in 'run --rm -i'*) if flock -n '$d/use.lock' true; then echo free; else echo held; fi >> '$T/session-lock' ;; esac" "$T/bin/podman"
@@ -2441,7 +2443,7 @@ test_mcp_git_use_lock_until_configs() {
     echo "$?" > "$T/rc-a" ) &
   a=$!
   for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
-  [[ -e "$T/paused" ]] || { fail "start A did not reach the TOML reader"$'\n'"$(sed 's/^/      | /' "$T/out-a")"; touch "$T/go"; wait "$a"; return 0; }
+  [[ -e "$T/paused" ]] || { fail "start A did not reach the read of the egress groups"$'\n'"$(sed 's/^/      | /' "$T/out-a")"; touch "$T/go"; wait "$a"; return 0; }
   git_version "$CFG" jira https://git.test/jira "$y"
   printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://y.example/mcp"' > "$GIT_VDIR/module.toml"
   ab_run --
@@ -4605,11 +4607,28 @@ test_egress_default_groups() {
   assert_file_has "$f" '^acl allowed dstdomain mcp.context7.com$'
   assert_file_lacks "$f" 'github.com|storage.googleapis.com|chatgpt.com'
   grep -q 'squid-allow.conf:/etc/squid/agentbox-allow.conf:ro,Z' "$STUB_DIR/calls" || fail "include not mounted"
+  # The squid sidecar reads the file as another user: mode 644. A start
+  # writes a new file and renames it, so squid never reads half a file.
+  assert_eq "$(stat -c %a "$f")" 644 "the mode of squid-allow.conf"
+  local inode; inode="$(stat -c %i "$f")"
   # chatgpt (pi's legacy provider) only when listed.
   config "AB_EGRESS=anthropic openai chatgpt"
   ab_run --
   assert_rc 0
   assert_file_has "$(cache squid-allow.conf)" '^acl allowed dstdomain chatgpt.com$'
+  assert_eq "$(stat -c %a "$f")" 644 "the mode of squid-allow.conf after the second start"
+  [[ "$(stat -c %i "$f")" != "$inode" ]] || fail "the second start wrote squid-allow.conf in place"
+}
+
+# If agentbox cannot write squid-allow.conf, the start stops before the
+# sidecars.
+test_egress_conf_write_fails() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$(cache squid-allow.conf)/x"
+  ab_run --
+  assert_rc 1
+  assert_out "squid-allow.conf"
+  grep -q '^podman run -d' "$STUB_DIR/calls" && fail "sidecars started after the failed write of squid-allow.conf"
 }
 
 # Each shared group in egress.d/ loads, and each of its hosts reaches the
@@ -4703,7 +4722,9 @@ test_egress_errors() {
   assert_out "bad.toml:2: 'hosts': an item of the list cannot hold a space"
   grep -q '^podman run -d' "$STUB_DIR/calls" && fail "sidecars started despite the error"
   local h
-  for h in 'x.example:99999' 'x.example:0' 'x_y.example' '*.example' 'x.example:443/path'; do
+  # $'\xe2\x84\xaa' is the Kelvin sign U+212A. Only the ASCII letters have
+  # a case, as in bash in the C locale: it does not become a "k".
+  for h in 'x.example:99999' 'x.example:0' 'x_y.example' '*.example' 'x.example:443/path' $'\xe2\x84\xaaexample.com'; do
     printf 'hosts = ["%s"]\n' "$h" > "$CFG/egress.local.d/bad.toml"
     ab_run --
     assert_rc 2
@@ -4862,29 +4883,58 @@ test_convert_broken_old_file_warns() {
   assert_out '\[x\] bad +\(yours\) ok.example$'
 }
 
-# Two starts at the same time. The writer of the first start is slow (a
-# wrapper of the binary that waits), so the first start holds the lock for
-# a while. The second start waits for the lock, then finds the file in the
-# list.
+# The number of starts that wait in flock for <lock>, in their conversion
+# of the old files. /proc/locks shows each waiter with "->", when the
+# kernel shows the locks there. Else each process of
+# "agentbox internal convert-old-files" with <home> in its arguments counts
+# when a thread waits in flock. The system call 73 (flock on x86_64) shows
+# it. Where ptrace_scope hides the system call, the wait channel shows it.
+convert_waiting() {  # <home> <lock>
+  local p n=0 t ino w
+  ino="$(stat -c %i "$2")"
+  if grep -q . /proc/locks 2>/dev/null; then
+    n="$(grep -c -- "-> FLOCK .*:$ino " /proc/locks || true)"
+    (( n == 0 )) || { echo "$n"; return 0; }
+  fi
+  for p in /proc/[0-9]*; do
+    grep -qaF convert-old-files "$p/cmdline" 2>/dev/null && grep -qaF -- "$1" "$p/cmdline" 2>/dev/null || continue
+    for t in "$p"/task/*; do
+      w="$(cat "$t/wchan" 2>/dev/null)" || w=""
+      if [[ "$(cut -d' ' -f1 "$t/syscall" 2>/dev/null)" == 73 || "$w" == locks_lock_inode_wait || "$w" == *flock* ]]; then
+        n=$((n + 1))
+        break
+      fi
+    done
+  done
+  echo "$n"
+}
+
+# Two starts at the same time. The test holds the lock of the conversion
+# until both starts wait for it (convert_waiting), then frees it. The start
+# that gets the lock second reads the list again, and finds the file in
+# it.
 test_convert_two_starts_one_converts() {
   setup "${FUNCNAME[0]}"
-  # The writer marks that it runs (the first start holds the lock), then
-  # waits. Each run of the writer goes into writer.log.
-  printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *toml-convert*) echo \"\$*\" >> '$T/writer.log'; touch '$T/writing'; sleep 1 ;; esac" \
-    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
-  chmod +x "$T/binary-wrapper"
   old_pypi_group
-  ab_run AGENTBOX_BINARY="$T/binary-wrapper" -- &
-  local first=$!
-  local i
-  for i in $(seq 50); do [[ -e "$T/writing" ]] && break; sleep 0.1; done
-  [[ -e "$T/writing" ]] || fail "the first start did not reach the writer"
-  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
-    AGENTBOX_BINARY="$T/binary-wrapper" bash "$AB/run.sh" "$REPO" > "$T/out.second" 2>&1 < /dev/null
-  wait "$first"
+  local lock first second i waiting=0
+  exec {lock}>> "$CFG/convert.lock"
+  flock "$lock"
+  # The starts must not get the open lock of the test.
+  ( exec {lock}>&-; ab_run -- ) &
+  first=$!
+  ( exec {lock}>&-
+    env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+      bash "$AB/run.sh" "$REPO" > "$T/out.second" 2>&1 < /dev/null ) &
+  second=$!
+  for i in $(seq 100); do
+    waiting="$(convert_waiting "$CFG" "$CFG/convert.lock")"
+    (( waiting >= 2 )) && break
+    sleep 0.1
+  done
+  exec {lock}>&-
+  wait "$first" "$second"
+  assert_eq "$waiting" 2 "starts that waited for the lock"
   assert_eq "$(cat "$T/out" "$T/out.second" | grep -c 'pypi.conf -> pypi.toml')" 1 "conversions"
-  assert_eq "$(grep -c 'toml-convert' "$T/writer.log")" 1 "writer runs"
   assert_eq "$(grep -c . "$CFG/converted.list")" 1 "lines in the list"
 }
 
@@ -4903,6 +4953,10 @@ test_convert_settings() {
     "GH_OWNERS=a"$'\xe2\x80\x8e'"b" > "$CFG/config.env"
   # A wrong type in a repo file warned in v0.1.x: a comment, not a stop.
   printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' 'AB_UPDATE_EVERY=6h' > "$CFG/myenv/repo.conf"
+  # The TOML file gets the mode of the old file. Two modes: with each
+  # umask, one of them is not the default mode of a new file.
+  chmod 600 "$CFG/config.env"
+  chmod 640 "$CFG/myenv/repo.conf"
   secrets github_pat grafana_sa
   # No AB_CHECK_UPDATES in the environment: the converted file turns the
   # update check off.
@@ -4940,6 +4994,7 @@ GRAYLOG_URL = \"https://l.example/#frag\"
   assert_out "warning: .*repo.conf:2: a value that is not a number of 'AB_UPDATE_EVERY', kept as a comment"
   assert_eq "$(cat "$CFG/myenv/repo.toml")" 'AB_FORWARD = ["db=db.test.example:5432"]
 # AB_UPDATE_EVERY=6h'
+  assert_eq "$(stat -c %a "$CFG/config.toml") $(stat -c %a "$CFG/myenv/repo.toml")" "600 640" "modes of the TOML files"
   # The start reads the converted files: a typo warns, as in v0.1.x.
   assert_out "config.toml:10: unknown key 'TYPO', ignored"
   [[ -e "$T/checked" ]] && fail "AB_CHECK_UPDATES=0 did not stay off"
@@ -4981,6 +5036,93 @@ test_convert_settings_of_ab_config() {
   assert_rc 2
   assert_out "other.env:1: not valid UTF-8"
   assert_out "other.env was not converted to TOML"
+}
+
+# convert_old_files in a shell that sources lib/convert.sh, with the
+# arguments as variables of the environment. It prints CONVERT_ENV_DIR.
+convert_env_dir() {  # [<VAR=value>...]
+  env "$@" SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" bash -c '
+    source "$SCRIPT_DIR/lib/paths.sh"; source "$SCRIPT_DIR/lib/config.sh"; source "$SCRIPT_DIR/lib/toml.sh"
+    source "$SCRIPT_DIR/lib/convert.sh"
+    convert_old_files
+    echo "$CONVERT_ENV_DIR"'
+}
+
+# CONVERT_ENV_DIR is the result of realpath -m, as in old_files_place: a
+# link comes before "..", and a link to a missing path is followed.
+test_convert_env_dir_full_path() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$CFG/a/b"
+  ln -s "$CFG/a/b" "$CFG/lnk"
+  ln -s "$CFG/nowhere/x" "$CFG/dangle"
+  assert_eq "$(convert_env_dir AB_ENV_DIR="$CFG/lnk/../envx")" "$CFG/a/envx" "a link, then .."
+  assert_eq "$(convert_env_dir AB_ENV_DIR="$CFG/dangle")" "$CFG/nowhere/x" "a link to a missing path"
+}
+
+# AB_ENV_DIR from the environment wins over the AB_ENV_DIR of config.toml:
+# the conversion reads the environment directory of the environment.
+test_convert_env_dir_from_environment() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$CFG/fileenv" "$CFG/myenv"
+  config "AB_ENV_DIR=$CFG/fileenv"
+  printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' > "$CFG/fileenv/other.conf"
+  printf '%s\n' 'AB_FORWARD=db=db.test.example:5432' > "$CFG/myenv/other.conf"
+  ab_run "AB_ENV_DIR=$CFG/myenv" --
+  assert_rc 0
+  assert_out "myenv/other.conf -> other.toml"
+  [[ -f "$CFG/myenv/other.toml" ]] || fail "the directory of the environment was not converted"
+  [[ -e "$CFG/fileenv/other.toml" ]] && fail "the directory of config.toml was converted"
+  return 0
+}
+
+# A NUL byte in converted.list does not stop the start: it goes, as with
+# the read of bash.
+test_convert_list_with_nul_byte() {
+  setup "${FUNCNAME[0]}"
+  old_pypi_group
+  printf '%s\0\n' "$CFG/egress.local.d/pypi.conf" > "$CFG/converted.list"
+  ab_run --
+  assert_rc 0
+  assert_no_out "pypi.conf -> pypi.toml"
+  [[ -e "$CFG/egress.local.d/pypi.toml" ]] && fail "a listed file was converted"
+  return 0
+}
+
+# When the conversion fails, the warnings before the failure still go
+# through ab_warn, into AB_WARNINGS_FILE, and the start stops.
+test_convert_failure_keeps_the_warnings() {
+  setup "${FUNCNAME[0]}"
+  rm "$CFG/config.toml"
+  printf '%s\n' 'not a setting' 'AB_GO_VERSION=1.22' > "$CFG/config.env"
+  # The list cannot be written: it is a directory.
+  mkdir -p "$CFG/converted.list"
+  local out rc=0
+  out="$(env SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" WARN="$T/warnings" bash -c '
+    source "$SCRIPT_DIR/lib/paths.sh"; source "$SCRIPT_DIR/lib/config.sh"; source "$SCRIPT_DIR/lib/toml.sh"
+    source "$SCRIPT_DIR/lib/convert.sh"
+    AB_WARNINGS_FILE="$WARN"
+    convert_old_files
+    echo "not stopped"' 2>&1)" || rc=$?
+  assert_eq "$rc" 2 "exit status"
+  [[ "$out" == *"error: the conversion of your files to TOML: "* ]] || fail "no error: $out"
+  [[ "$out" == *"not stopped"* ]] && fail "the start did not stop"
+  assert_eq "$(cat "$T/warnings" 2>/dev/null)" "$CFG/config.env:1: not KEY=VALUE, kept as a comment" "the warnings file"
+}
+
+# A conversion that the read-back rejects (here: a schema of the copy that
+# wants a string for hosts) leaves <name>.toml.rejected. The rejected file
+# has the mode of the old file, and no .new file stays.
+test_convert_rejected_file_keeps_the_mode() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' '[hosts]' 'type = "string"' 'required = true' > "$AB/lib/toml-schema/egress-group.toml"
+  mkdir -p "$CFG/egress.local.d"
+  printf '%s\n' 'a.example' > "$CFG/egress.local.d/corp.conf"
+  chmod 600 "$CFG/egress.local.d/corp.conf"
+  ab_run --
+  assert_out "agentbox wrote .*corp.toml.rejected from .*corp.conf"
+  assert_eq "$(stat -c %a "$CFG/egress.local.d/corp.toml.rejected" 2>&1)" 600 "mode of the rejected file"
+  [[ -e "$CFG/egress.local.d/corp.toml.new" || -e "$CFG/egress.local.d/corp.toml" ]] && fail "a .new or .toml file stayed"
+  return 0
 }
 
 # --- the old files of v0.1.x: the item o of agentbox setup ---
@@ -7013,6 +7155,13 @@ test_config_lists() {
   assert_rc 0
   assert_file_has "$(cache squid-allow.conf)" 'dstdomain pypi.org$'
   assert_file_has "$(cache squid-allow.conf)" 'golang'
+  # With no settings file, a list from the environment splits at new
+  # lines and carriage returns too.
+  mv "$CFG/config.toml" "$CFG/config.saved"
+  ab_run AB_EGRESS=$'anthropic\r\npypi' --
+  assert_rc 0
+  assert_file_has "$(cache squid-allow.conf)" 'dstdomain pypi.org$'
+  mv "$CFG/config.saved" "$CFG/config.toml"
   config 'AB_PYTHON_VERSIONS = [3.12, 3.13]'
   ab_run --
   assert_rc 2
@@ -7193,7 +7342,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, echo, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -7234,6 +7383,17 @@ test_command_internal_records() {
     echo "end"
   )"
   assert_eq "$out" "[value][a b][line 1"$'\n'"line 2]"$'\n'"[error][][é \\ \$x]"$'\n'"end" "the records"
+  # A byte that is not UTF-8, in a UTF-8 locale: the NUL after it still
+  # ends the field. The tests of CI run in C.UTF-8.
+  if locale -a 2>/dev/null | grep -qix 'c\.utf-\?8'; then
+    out="$( SCRIPT_DIR="$AB"
+      export LC_ALL=C.UTF-8
+      source "$AB/lib/internal.sh"
+      show() { printf '[%s]' "$@"; echo; }
+      internal_records 2 show echo $'caf\xe9' b $'\xc3' d
+    )"
+    assert_eq "$out" "[caf"$'\xe9'"][b]"$'\n'"["$'\xc3'"][d]" "bytes that are not UTF-8 in a UTF-8 locale"
+  fi
   # The handler keeps the stdin of the caller.
   out="$( SCRIPT_DIR="$AB"
     source "$AB/lib/internal.sh"
@@ -8340,12 +8500,14 @@ test_completion() {
       COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 ))
       _agentbox; printf "%s\n" "${COMPREPLY[@]}" | sort | paste -sd" "' _ "$ROOT/completions/agentbox.bash" "$@")
   }
-  assert_eq "$(comp agentbox "")" "login pi pics proj rollback setup shell uninstall update version" "first word"
+  assert_eq "$(comp agentbox "")" "login pi pics proj rollback setup shell sync-pi-extension sync-skills uninstall update version" "first word"
   assert_eq "$(comp agentbox p)" "pi pics proj" "first word, p"
   assert_eq "$(comp agentbox pi "")" "pics proj" "after pi"
   assert_eq "$(comp agentbox uninstall --)" "--all --yes" "after uninstall"
   assert_eq "$(comp agentbox update "")" "--yes" "after update"
   assert_eq "$(comp agentbox version "")" "" "after version"
+  assert_eq "$(comp agentbox sync-skills -)" "--remove" "after sync-skills"
+  assert_eq "$(comp agentbox sync-pi-extension --remove "")" "" "after sync-pi-extension --remove"
 }
 
 test_release_update_and_rollback() {
@@ -11095,6 +11257,41 @@ test_updates_skills_behind() {
   assert_out "github.com/acme/skills/compare/aaaaaaa...bbbbbbb"
 }
 
+# A yes at a terminal runs agentbox sync-skills and agentbox
+# sync-pi-extension with the values of the record.
+test_updates_yes_runs_the_sync() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  cu_setup "${FUNCNAME[0]}"
+  local s="$T/src/acme/skills" p="$T/src/acme/pi-ext" d
+  mkdir -p "$s/eng/tdd" "$p"
+  printf -- '---\nname: tdd\n---\n' > "$s/eng/tdd/SKILL.md"
+  echo 'export default function () {}' > "$p/index.ts"
+  for d in "$s" "$p"; do
+    git -C "$d" init -q -b main
+    git -C "$d" -c user.name=t -c user.email=t@t add -A
+    git -C "$d" -c user.name=t -c user.email=t@t commit -q -m init
+  done
+  git config --file "$T/home/.gitconfig" "url.file://$s.insteadOf" https://github.com/acme/skills
+  git config --file "$T/home/.gitconfig" "url.file://$p.insteadOf" https://github.com/acme/pi-ext
+  printf '%s\n' "URL=https://github.com/acme/skills" "COMMIT=$(printf 'a%.0s' {1..40})" "SKILLS_ONLY=tdd" \
+    "SKILLS_PREFIX=acme" "SKILLS_SUBDIR=" "SOURCE=acme" "REF=" > "$CFG/skills/.sources/acme__skills"
+  mkdir -p "$CFG/pi-extensions.sources"
+  printf '%s\n' "URL=https://github.com/acme/pi-ext" "COMMIT=$(printf 'a%.0s' {1..40})" "REF=" "SOURCE=1" \
+    > "$CFG/pi-extensions.sources/myext"
+  config "AB_PI_EXTENSIONS=myext"
+  printf 'b%.0s' {1..40} > "$T/remote_head"
+  printf 'y\ny\n' | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
+  assert_out "done: 1 skills from acme__skills"
+  assert_out "done: pi extension myext"
+  [[ -f "$CFG/skills/acme-tdd/SKILL.md" ]] || fail "the skill is not installed"
+  [[ -f "$CFG/pi-extensions/myext/index.ts" ]] || fail "the pi extension is not installed"
+  assert_file_has "$CFG/skills/.sources/acme__skills" "^COMMIT=$(git -C "$s" rev-parse HEAD)$"
+  assert_file_has "$CFG/skills/.sources/acme__skills" '^SOURCE=acme$'
+  assert_file_has "$CFG/pi-extensions.sources/myext" "^COMMIT=$(git -C "$p" rev-parse HEAD)$"
+  assert_file_has "$CFG/pi-extensions.sources/myext" '^SOURCE=1$'
+}
+
 test_updates_rejects_bad_sync_file() {
   cu_setup "${FUNCNAME[0]}"
   printf '%s\n' "URL=ext::sh -c id" "COMMIT=abc" > "$CFG/skills/.sources/evil"
@@ -11208,6 +11405,144 @@ test_sync_bad_prefix() {
   assert_out "must be lowercase"
 }
 
+# files_tree <dir>: each path below <dir> with its mode, and the content of
+# each file, with no commit. For a comparison of two installs.
+files_tree() {
+  (cd "$1" && find . -printf '%p %M\n' | sort && find . -type f | sort | while IFS= read -r f; do
+    echo "== $f"; sed 's/^COMMIT=.*/COMMIT=/' "$f"; done)
+}
+
+# agentbox sync-skills and the old name sync-skills.sh: the same output,
+# the same exit status, the same files.
+test_sync_subcommand_and_old_name() {
+  ss_setup "${FUNCNAME[0]}"
+  copy_command
+  local how args
+  for args in "SKILLS_ONLY=review,tdd|" "SKILLS_ONLY=tdd SKILLS_PREFIX=x|" "|--remove" "SKILLS_PREFIX=Bad|"; do
+    for how in old new; do
+      rm -rf "$CFG/skills"
+      # shellcheck disable=SC2086
+      if [[ "$how" == old ]]; then
+        env HOME="$T/home" ${args%|*} bash "$AB/sync-skills.sh" ${args#*|} "$SRC" > "$T/out.$how" 2>&1 < /dev/null
+      else
+        env HOME="$T/home" ${args%|*} bash "$AB/agentbox" sync-skills ${args#*|} "$SRC" > "$T/out.$how" 2>&1 < /dev/null
+      fi
+      echo "status $?" >> "$T/out.$how"
+      mkdir -p "$CFG/skills"
+      files_tree "$CFG/skills" > "$T/files.$how"
+    done
+    assert_eq "$(cat "$T/out.new")" "$(cat "$T/out.old")" "the output for '$args'"
+    assert_eq "$(cat "$T/files.new")" "$(cat "$T/files.old")" "the files for '$args'"
+  done
+  assert_file_has "$T/out.new" '^status 1$'
+  env HOME="$T/home" bash "$AB/agentbox" sync-skills > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 1
+  assert_out "^usage: agentbox sync-skills \[--remove\] <git-url> \[ref\]$"
+}
+
+# A signal stops the clone, and the scratch directory goes.
+test_sync_stopped_by_a_signal() {
+  ss_setup "${FUNCNAME[0]}"
+  copy_command
+  mkdir -p "$T/tmp" "$T/gitbin"
+  cat > "$T/gitbin/git" <<GIT
+#!/usr/bin/env bash
+case " \$* " in
+  *" clone "*)
+    sleep 60 & s=\$!
+    trap 'kill \$s 2>/dev/null; sleep 0.5; echo stopped > "$T/git.stopped"; exit 143' TERM
+    touch "$T/git.started"
+    wait \$s ;;
+esac
+exec "$(command -v git)" "\$@"
+GIT
+  chmod +x "$T/gitbin/git"
+  local pid i
+  env HOME="$T/home" TMPDIR="$T/tmp" PATH="$T/gitbin:$PATH" bash "$AB/agentbox" sync-skills "$SRC" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 200; i++ )); do [[ -e "$T/git.started" ]] && break; sleep 0.05; done
+  [[ -e "$T/git.started" ]] || fail "git did not start"
+  kill -TERM "$pid"
+  wait "$pid"
+  RC=$?
+  assert_rc 143
+  [[ -e "$T/git.stopped" ]] || fail "agentbox did not stop git and wait for it"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after the signal"
+}
+
+# The rules of the clone (README, Skills): git runs from "/" with no
+# hooks, and SKILLS_SUBDIR must stay in the clone. A hook of the global git
+# config writes a file, and the git stand-in writes its directory.
+test_sync_clone_rules() {
+  ss_setup "${FUNCNAME[0]}"
+  copy_command
+  mkdir -p "$T/hooks" "$T/gitbin" "$T/work"
+  printf '#!/bin/sh\ntouch "%s"\n' "$T/hook.ran" > "$T/hooks/post-checkout"
+  chmod +x "$T/hooks/post-checkout"
+  printf '[core]\n\thooksPath = %s\n' "$T/hooks" > "$T/home/.gitconfig"
+  cat > "$T/gitbin/git" <<GIT
+#!/usr/bin/env bash
+case " \$* " in *" clone "*) pwd > "$T/git.pwd" ;; esac
+exec "$(command -v git)" "\$@"
+GIT
+  chmod +x "$T/gitbin/git"
+  git -C "$T/work" init -q
+  (cd "$T/work" && env HOME="$T/home" PATH="$T/gitbin:$PATH" bash "$AB/agentbox" sync-skills "$SRC") > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  assert_eq "$(cat "$T/git.pwd")" "/" "the directory of git clone"
+  [[ -e "$T/hook.ran" ]] && fail "a git hook ran in the clone"
+  # A subdir that is a link out of the clone: the sync stops, and it
+  # installs nothing from the directory that the link names.
+  mkdir -p "$T/outside/secret"
+  printf -- '---\nname: secret\ndescription: Secret.\n---\n' > "$T/outside/secret/SKILL.md"
+  ln -s "$T/outside" "$SRC/linkout"
+  git -C "$SRC" -c user.name=t -c user.email=t@t add -A
+  git -C "$SRC" -c user.name=t -c user.email=t@t commit -q -m link
+  ss_run SKILLS_SUBDIR=linkout
+  assert_rc 1
+  assert_out "^error: SKILLS_SUBDIR 'linkout' in $SRC leads out of the repository$"
+  [[ -e "$CFG/skills/acme-secret" || -e "$CFG/skills/secret" ]] && fail "a skill from outside the clone was installed"
+}
+
+# Ctrl-C in a sync stops a bash loop that calls it, as in check-updates.sh.
+# Bash stops on SIGINT only if its child died by SIGINT, so the sync must
+# die by the signal, not only exit with 130. The loop runs in its own
+# process group, as at a terminal, and the test sends SIGINT to the group.
+# "env --default-signal=INT" undoes the ignored SIGINT of a background job.
+test_sync_signal_stops_a_caller_loop() {
+  ss_setup "${FUNCNAME[0]}"
+  copy_command
+  mkdir -p "$T/tmp" "$T/gitbin"
+  cat > "$T/gitbin/git" <<GIT
+#!/usr/bin/env bash
+case " \$* " in
+  *" clone "*)
+    if [[ -e "$T/git.started" ]]; then touch "$T/git.again"; exit 1; fi
+    touch "$T/git.started"
+    exec sleep 60 ;;
+esac
+exec "$(command -v git)" "\$@"
+GIT
+  chmod +x "$T/gitbin/git"
+  local pid i
+  # shellcheck disable=SC2016  # $1..$3 expand in the inner bash.
+  env HOME="$T/home" TMPDIR="$T/tmp" PATH="$T/gitbin:$PATH" setsid env --default-signal=INT bash -c \
+    'for i in 1 2; do bash "$1" sync-skills "$2"; echo "after $i" >> "$3"; done' \
+    _ "$AB/agentbox" "$SRC" "$T/after" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for (( i = 0; i < 200; i++ )); do [[ -e "$T/git.started" ]] && break; sleep 0.05; done
+  [[ -e "$T/git.started" ]] || fail "git did not start"
+  kill -INT -- "-$pid"
+  wait "$pid"
+  RC=$?
+  assert_rc 130
+  [[ -e "$T/after" ]] && fail "the caller loop did not stop: $(cat "$T/after")"
+  [[ -e "$T/git.again" ]] && fail "the caller loop started a second sync"
+  assert_eq "$(ls -A "$T/tmp")" "" "the temporary directory after the signal"
+}
+
 
 # --- pi extensions (AB_PI_EXTENSIONS, sync-pi-extension.sh) -----------------
 
@@ -11253,6 +11588,8 @@ test_pi_extension_sync_installs_and_records() {
   assert_file_has "$(px_rec myext)" "^URL=$SRC\$"
   assert_file_has "$(px_rec myext)" '^COMMIT=[0-9a-f]{40}$'
   assert_file_has "$(px_rec myext)" '^REF=$'
+  # Sessions mount the directory read-only as another user: mode 755.
+  assert_eq "$(stat -c %a "$(px_dir myext)")" 755 "the mode of the extension directory"
   [[ -e "$T/npm-calls" ]] && fail "npm run for an extension without dependencies"
   # The record is outside the directory that sessions mount.
   [[ -e "$CFG/pi-extensions/.sources" ]] && fail "record inside the mounted directory"
@@ -11270,6 +11607,30 @@ test_pi_extension_sync_installs_and_records() {
   assert_rc 0
   [[ -e "$(px_dir myext)" || -e "$(px_rec myext)" ]] && fail "not removed"
   return 0
+}
+
+# If the new extension cannot move into place, the old one comes back. An
+# mv stand-in fails the move of the new copy (not of the old one).
+test_pi_extension_sync_failed_move_restores() {
+  px_setup "${FUNCNAME[0]}"
+  px_run myext "$SRC"
+  assert_rc 0
+  echo 'export default function () { return 2 }' > "$SRC/src/index.ts"
+  git -C "$SRC" -c user.name=t -c user.email=t@t commit -q -am two
+  cat > "$T/bin/mv" <<MV
+#!/usr/bin/env bash
+case "\$3" in  # mv -T -- <from> <to>
+  */.pi-extension-myext.old.*) ;;
+  */.pi-extension-myext.*) exit 1 ;;
+esac
+exec "$(command -v mv)" "\$@"
+MV
+  chmod +x "$T/bin/mv"
+  px_run myext "$SRC"
+  assert_rc 1
+  assert_out "^error: could not move pi extension myext into place$"
+  assert_file_has "$(px_dir myext)/src/index.ts" '^export default function \(\) \{\}$'
+  assert_eq "$(ls -A "$CFG/pi-extensions")" "myext" "the pi extensions after the failed move"
 }
 
 test_pi_extension_sync_dependencies() {
@@ -11326,6 +11687,38 @@ test_pi_extension_sync_ref_branch_tag_commit() {
   assert_rc 1
   assert_out "must not start with '-'"
   return 0
+}
+
+# agentbox sync-pi-extension and the old name sync-pi-extension.sh: the
+# same output, the same exit status, the same files.
+test_pi_extension_subcommand_and_old_name() {
+  px_setup "${FUNCNAME[0]}" deps
+  copy_command
+  local how args
+  for args in "AB_PI_EXTENSIONS_SOURCE=1|myext" "|--remove myext" "|Bad_name" "|myext"; do
+    for how in old new; do
+      rm -rf "$CFG/pi-extensions" "$CFG/pi-extensions.sources"
+      : > "$T/npm-calls"
+      # shellcheck disable=SC2086
+      if [[ "$how" == old ]]; then
+        env HOME="$T/home" PATH="$T/bin:$PATH" ${args%|*} bash "$AB/sync-pi-extension.sh" ${args#*|} "$SRC" > "$T/out.$how" 2>&1 < /dev/null
+      else
+        env HOME="$T/home" PATH="$T/bin:$PATH" ${args%|*} bash "$AB/agentbox" sync-pi-extension ${args#*|} "$SRC" > "$T/out.$how" 2>&1 < /dev/null
+      fi
+      echo "status $?" >> "$T/out.$how"
+      mkdir -p "$CFG/pi-extensions"
+      { files_tree "$CFG/pi-extensions"; cat "$CFG/pi-extensions.sources/"* 2>/dev/null; cat "$T/npm-calls"; } \
+        | sed 's/^COMMIT=.*/COMMIT=/' > "$T/files.$how"
+    done
+    assert_eq "$(cat "$T/out.new")" "$(cat "$T/out.old")" "the output for '$args'"
+    assert_eq "$(cat "$T/files.new")" "$(cat "$T/files.old")" "the files for '$args'"
+  done
+  assert_file_has "$T/out.new" '^status 0$'
+  assert_file_has "$T/files.new" '^npm ci '
+  env HOME="$T/home" bash "$AB/agentbox" sync-pi-extension myext > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 1
+  assert_out "^usage: agentbox sync-pi-extension <name> <git-url> \[ref\]$"
 }
 
 test_pi_extension_sync_refusals() {
@@ -11879,6 +12272,12 @@ test_skills_source_sync_failure_continues() {
   assert_rc 0
   assert_out "could not sync skills from 'broken'"
   grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "session did not start"
+  # The warning also goes to the list of the warnings of the start, which
+  # agentbox shows again at a terminal.
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  tty_run 'n\n' --
+  assert_rc 1
+  assert_out "  - could not sync skills from 'broken'; continuing with what is installed"
 }
 
 test_updates_skips_pinned_source() {
@@ -11949,17 +12348,15 @@ test_toml_conformance() {
     [[ "$got" == "$want" ]] || fail "${f#"$ROOT/"}: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
     if [[ -f "${f%.toml}.out" ]]; then assert_eq "$rc" 0 "${f#"$ROOT/"}"; else assert_eq "$rc" 2 "${f#"$ROOT/"}"; fi
   done
-  # The schema of config names the keys of CONFIG_KEYS, and gives the type
-  # list to the keys of CONFIG_LIST_KEYS.
+  # The schema of config names the keys of CONFIG_KEYS. The Go reader of
+  # the settings takes the list keys from the schema.
   # shellcheck source=/dev/null
   got="$(source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"
-    printf '%s\n' "${CONFIG_KEYS[@]}" | LC_ALL=C sort | paste -sd' ' -
-    printf '%s\n' "${CONFIG_LIST_KEYS[@]}" | LC_ALL=C sort | paste -sd' ' -)"
+    printf '%s\n' "${CONFIG_KEYS[@]}" | LC_ALL=C sort | paste -sd' ' -)"
   want="$("$TEST_PYTHON" -I -c 'import sys, tomllib
 s = tomllib.load(open(sys.argv[1], "rb"))
-print(" ".join(sorted(s)))
-print(" ".join(sorted(k for k in s if s[k]["type"] == "list")))' "$ROOT/lib/toml-schema/config.toml")"
-  assert_eq "$got" "$want" "CONFIG_KEYS and CONFIG_LIST_KEYS against the schema"
+print(" ".join(sorted(s)))' "$ROOT/lib/toml-schema/config.toml")"
+  assert_eq "$got" "$want" "CONFIG_KEYS against the schema"
 }
 
 # The messages of the reader for the cases of terminal control characters

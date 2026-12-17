@@ -613,7 +613,7 @@ mcp_git_cmd() {  # [-i] <git dir or ""> <git args...>
 # "<mode> <type> <id>". Status 1: <tree> has no such entry.
 mcp_git_entry() {  # <repo> <tree> <name>
   local line
-  while IFS= read -r -d '' line; do
+  while LC_ALL=C IFS= read -r -d '' line; do
     if [[ "${line#*$'\t'}" == "$3" ]]; then
       printf '%s\n' "${line%%$'\t'*}"
       return 0
@@ -644,7 +644,7 @@ mcp_git_tree_check() {  # <repo> <tree> <list>
   local -A seen=()
   local -a trees=("$2") tree_paths=("")
   MCP_GIT_WHY=""; MCP_GIT_BAD_PATH=""; MCP_GIT_HAS_TOML=""
-  while IFS= read -r -d '' line; do
+  while LC_ALL=C IFS= read -r -d '' line; do
     path="${line#*$'\t'}"
     meta="${line%%$'\t'*}"
     mode="${meta%% *}"
@@ -822,7 +822,7 @@ mcp_git_fetch_in() {  # <name> <tmp> [commit] [update|check]
     ab_warn "cannot write in $tmp: module '$name' stays as it is"
     return 1
   fi
-  while IFS= read -r -d '' line; do
+  while LC_ALL=C IFS= read -r -d '' line; do
     path="$tmp/files/${line#*$'\t'}"
     meta="${line%%$'\t'*}"
     mode="${meta%% *}"

@@ -18,11 +18,17 @@ import (
 type internalCommand func(args []string, stdout, stderr io.Writer) int
 
 var internalCommands = map[string]internalCommand{
-	"binary":       internalBinary,
-	"echo":         internalEcho,
-	"toml-convert": internalTOMLConvert,
-	"toml-read":    internalTOMLRead,
-	"toml-set":     internalTOMLSet,
+	"binary":                internalBinary,
+	"convert-old-files":     internalConvertOldFiles,
+	"echo":                  internalEcho,
+	"egress-conf":           internalEgressConf,
+	"egress-hosts":          internalEgressHosts,
+	"pi-extensions-sources": internalPiExtensionsSources,
+	"settings-read":         internalSettingsRead,
+	"skills-sources":        internalSkillsSources,
+	"toml-convert":          internalTOMLConvert,
+	"toml-read":             internalTOMLRead,
+	"toml-set":              internalTOMLSet,
 }
 
 // openHint helps a user who wants to open a repository named internal.
@@ -118,7 +124,8 @@ func internalTOMLRead(args []string, stdout, stderr io.Writer) int {
 }
 
 // internalTOMLConvert converts an old file of agentbox v0.1.x to TOML, for
-// convert_file (lib/convert.sh) and uninstall_config (lib/uninstall.sh):
+// uninstall_config (lib/uninstall.sh). The conversion of a start runs in
+// internal/oldfiles (convert-old-files).
 //
 //	agentbox internal toml-convert <schema file> <form> <old file>
 //

@@ -1346,7 +1346,7 @@ mcp_index_read() {  # <file> <array>
   local -n _mir_out="$2"
   local _mir_x="" _mir_i _mir_rc=0
   _mir_out=()
-  { while IFS= read -r -d '' _mir_x; do _mir_out+=("$_mir_x"); done < "$1"; } 2>/dev/null || return 2
+  { while LC_ALL=C IFS= read -r -d '' _mir_x; do _mir_out+=("$_mir_x"); done < "$1"; } 2>/dev/null || return 2
   if [[ -n "$_mir_x" ]]; then _mir_out+=("$_mir_x"); _mir_rc=1; fi
   if (( ${#_mir_out[@]} % 2 )); then
     _mir_out=("${_mir_out[@]:0:${#_mir_out[@]}-1}")

@@ -250,7 +250,7 @@ agentbox --dangerously-skip-permissions          # current directory + claude fl
 agentbox ~/src/myrepo -p "say ok"                # explicit repo + claude args
 ```
 
-agentbox resolves relative paths against **your** current directory. If the first argument is the name of a directory in your current directory, agentbox uses that directory as the repo. If a claude subcommand has such a name, give the repo explicitly: `agentbox . <subcommand>`. The words `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall` and `internal` are agentbox's own commands. `internal` is for the scripts of agentbox, not for you. To open a directory with such a name, give it as a path, for example `./pi` or `./internal`.
+agentbox resolves relative paths against **your** current directory. If the first argument is the name of a directory in your current directory, agentbox uses that directory as the repo. If a claude subcommand has such a name, give the repo explicitly: `agentbox . <subcommand>`. The words `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall`, `sync-skills`, `sync-pi-extension` and `internal` are agentbox's own commands. `internal` is for the scripts of agentbox, not for you. To open a directory with such a name, give it as a path, for example `./pi` or `./internal`.
 
 `agentbox` runs `run.sh` from the installed version, through the Go binary of that version. This README uses the name `run.sh` where it describes what occurs at a start. Put settings in the environment in front of the command, as in `AB_UPGRADE=1 agentbox`.
 
@@ -628,7 +628,7 @@ pi runs with `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1` and `PI_TELEMETRY=0`: pi 
 
 #### Skills
 
-Skills come from `skills/`, the same directory that Claude Code uses, so `sync-skills.sh` covers both agents. Some skills for Claude Code use Claude-specific features such as subagents, and these skills can work less well in pi. MCP support is built into pi, so you do not need an extension for it.
+Skills come from `skills/`, the same directory that Claude Code uses, so `agentbox sync-skills` covers both agents. Some skills for Claude Code use Claude-specific features such as subagents, and these skills can work less well in pi. MCP support is built into pi, so you do not need an extension for it.
 
 #### pi extensions
 
@@ -641,14 +641,14 @@ An extension is code that pi runs in the box, with the same access as the agent.
 
 A source is TOML data, and agentbox never runs it. `url` is the git URL of the repository (required). `ref` is a branch, tag or commit to pin to (optional). Without `ref`, agentbox installs the default branch and offers updates. `needs_skills` is an array of the skill sources that the extension uses (optional). If one of them is not in `AB_SKILLS`, the start of pi says so. The extension works without it, but its skill commands fail. A missing `url` or an unknown key is an error, with its line.
 
-`AB_PI_EXTENSIONS` in `config.toml` lists the enabled sources (`AB_PI_EXTENSIONS = ["pi-subagents", "pi-prompt-history"]`), or you enable them in `agentbox setup`. At the next start of pi (not of Claude Code), `sync-pi-extension.sh` installs each source into `pi-extensions/<name>/` on the host:
+`AB_PI_EXTENSIONS` in `config.toml` lists the enabled sources (`AB_PI_EXTENSIONS = ["pi-subagents", "pi-prompt-history"]`), or you enable them in `agentbox setup`. At the next start of pi (not of Claude Code), agentbox installs each source into `pi-extensions/<name>/` on the host, as `agentbox sync-pi-extension` does:
 
 1. It makes a new clone in a scratch directory, with hooks off, and checks out `ref` or the default branch.
 2. It checks that the repository is a pi extension: a `package.json` with `pi.extensions`, or an `index.ts` or `index.js`. It refuses symlinks.
 3. If the extension has `dependencies`, it runs `npm ci --omit=dev --omit=peer --ignore-scripts --no-bin-links` from its `package-lock.json`. This needs Node.js and npm on the host. It removes the `.npmrc` of the repository first. pi gives the extension its own packages (the peer dependencies). It refuses an extension with dependencies and no lock file. It also refuses a package that is not from the npm registry (a git, file or link dependency). The reason: npm runs the scripts of a git dependency on the host, also with `--ignore-scripts`.
 4. It copies the result into place in one step, so a session that starts meanwhile does not see a part of it. It records the URL, the commit and the pin in `pi-extensions.sources/<name>`, outside the directory that sessions mount.
 
-A source that you disable is removed at the next start of pi. agentbox does not change or remove an extension that you copied into `pi-extensions/` yourself, or one that you installed with `sync-pi-extension.sh <name> <url>` yourself. The update check offers new commits of a source that is not pinned (see [Update check](#update-check)). It needs an `https://` URL for this. Read the changes before you answer `y`.
+A source that you disable is removed at the next start of pi. agentbox does not change or remove an extension that you copied into `pi-extensions/` yourself, or one that you installed with `agentbox sync-pi-extension <name> <url> [ref]` yourself. `agentbox sync-pi-extension --remove <name>` removes an extension that it installed. The old script name `./sync-pi-extension.sh` still works in this release. It goes in a later release. The update check offers new commits of a source that is not pinned (see [Update check](#update-check)). It needs an `https://` URL for this. Read the changes before you answer `y`.
 
 `pi-subagents` can give a sub-agent a git worktree in `/tmp` of the box, if the model or an agent file asks for `isolation: "worktree"` (the default is off). If that sub-agent changed files, it commits them (`git commit --no-verify`) on a new branch `pi-agent-<id>` in your repo. To prevent this in a repo, put `{ "worktreeIsolation": false }` in its `.pi/subagents.json`, or use `/agents` → Settings → Worktree isolation. To remove leftover worktree entries on the host, use `git worktree prune`.
 
@@ -736,20 +736,20 @@ At each start, `run.sh` compares each enabled source with the installed skills. 
 
 Read the skills that you enable. Skills are instructions that the agent obeys, and their bundled scripts run in the box. Before you accept an update, read the compare link that the update check shows. Put the skills of a team into a repository of their own and a source in `skills.d/`, the same as the skills of other authors.
 
-##### How a source is installed: `sync-skills.sh`
+##### How a source is installed: `agentbox sync-skills`
 
-`run.sh` calls `sync-skills.sh`, and you can also run it by hand for a one-off repository. It makes a new clone of the repository in a temporary directory. It does not keep the clone: the clone would be in a location that a session which mounts agentbox can write, and a hook planted in it would run on the host. It finds each directory with a `SKILL.md` at any depth, in the whole repository or under `subdir`. It copies each of these directories **flat** into `skills/<name>/`, because Claude Code looks only one level deep.
+The start installs the skill sources as `agentbox sync-skills` does. You can also run `agentbox sync-skills` by hand for a one-off repository. The old script name `./sync-skills.sh` still works in this release, with the same arguments and variables. It goes in a later release. It makes a new clone of the repository in a temporary directory. It does not keep the clone: the clone would be in a location that a session which mounts agentbox can write, and a hook planted in it would run on the host. It finds each directory with a `SKILL.md` at any depth, in the whole repository or under `subdir`. It copies each of these directories **flat** into `skills/<name>/`, because Claude Code looks only one level deep.
 
 It records in `skills/.sources/<owner>__<repo>` what it installed, from where and at which commit. It removes skills that the upstream repository dropped or that you deselected. It never overwrites a skill that it did not install. It does not install a skill that contains symlinks: the link could point at a file on your host, and that file would then be in the skills of the agent.
 
 Installed skills get a prefix, by default the repo owner: `code-review` from `mattpocock/skills` becomes `mattpocock-code-review`. Without the prefix, a vendored skill hides a Claude Code built-in with the same name (`/code-review`), and skills from two repos can collide. The script renames the directory and the frontmatter `name`. It also adds a note after the frontmatter of each `SKILL.md`. The text still says `/tdd` or `call the Skill tool with "code-review"`, and the note tells the agent to use `mattpocock-<name>` for the listed skills. The script does not change the text itself.
 
 ```bash
-./sync-skills.sh <git-url> [ref]               # ref: branch, tag or commit; default: remote default branch
-SKILLS_ONLY=a,b,c ./sync-skills.sh <git-url>    # install a subset; upstream names, without the prefix
-SKILLS_SUBDIR=skills ./sync-skills.sh <git-url> # look for skills only in that directory of the repo
-SKILLS_PREFIX=mp ./sync-skills.sh <git-url>     # another prefix; SKILLS_PREFIX= (empty) installs names unchanged
-./sync-skills.sh --remove <git-url>             # remove what it installed from there
+agentbox sync-skills <git-url> [ref]               # ref: branch, tag or commit; default: remote default branch
+SKILLS_ONLY=a,b,c agentbox sync-skills <git-url>    # install a subset; upstream names, without the prefix
+SKILLS_SUBDIR=skills agentbox sync-skills <git-url> # look for skills only in that directory of the repo
+SKILLS_PREFIX=mp agentbox sync-skills <git-url>     # another prefix; SKILLS_PREFIX= (empty) installs names unchanged
+agentbox sync-skills --remove <git-url>             # remove what it installed from there
 ```
 
 `run.sh` does not manage skills that you synced by hand: it does not change or remove them. Older versions kept clones and records in `vendor/`. At its next start, `run.sh` moves the records to `skills/.sources/`. agentbox no longer uses the clones (`vendor/<owner>__<repo>/`), and you can delete them.
@@ -1667,7 +1667,9 @@ Fingerprint `SHA256:KESk+phlkaooJLO6Kk6vP2qWGmGrYrFmU66JIcJ3YBY` (ED25519). To c
 
 The one exception is `agentbox rollback`. On another system, the launcher gives it directly to bash (`lib/command.sh`), with no binary. The bash releases up to v0.4.2 also run on other systems, for example on aarch64. Their `agentbox update` can install a version with the Go binary, which then stops each command. Use `agentbox rollback` to go back to the bash release. After the rollback, do not update: the next releases also run only on Linux on x86_64. On such a system, `agentbox uninstall` also needs the bash release: run `agentbox rollback` first.
 
-From v0.7.0, the binary runs `agentbox update` and `agentbox rollback` itself. v0.6.0 and older run them in bash. The binary keeps the files, links and modes of these older versions in `~/.local/share/agentbox`: the link `current`, the file `previous`, the read-only versions, the copy of git-guard, the completion link and the environment.d file. Thus an older version can update to v0.7.0 or newer and roll back from it, and the other way. If you stop `agentbox update` with Ctrl-C, it stops the running `curl`, `ssh-keygen` or `tar` and removes its temporary files. The binary gives each other command to the bash scripts (`lib/command.sh`, then `run.sh` and `lib/`). It replaces its own process with bash. Thus bash gets the arguments, the environment, the terminal and the signals. The exit status of bash is the status of the command.
+From v0.7.0, the binary runs `agentbox update` and `agentbox rollback` itself. v0.6.0 and older run them in bash. The binary keeps the files, links and modes of these older versions in `~/.local/share/agentbox`: the link `current`, the file `previous`, the read-only versions, the copy of git-guard, the completion link and the environment.d file. Thus an older version can update to v0.7.0 or newer and roll back from it, and the other way. From v0.8.0, the binary also runs `agentbox sync-skills` and `agentbox sync-pi-extension` itself. If you stop `agentbox update` or a sync with Ctrl-C, it stops the program that it runs (for example `curl`, `tar` or `git`). Then it removes its temporary files, and stops by the same signal. The binary gives each other command to the bash scripts (`lib/command.sh`, then `run.sh` and `lib/`). It replaces its own process with bash. Thus bash gets the arguments, the environment, the terminal and the signals. The exit status of bash is the status of the command.
+
+The bash scripts give parts of their work to the binary (`agentbox internal`). From v0.6.0, the binary reads and writes each TOML file. From v0.8.0, it also reads your settings, converts the files of v0.1.x, reads the egress groups, and reads and installs the skill sources and the pi extension sources.
 
 A release has the binary `bin/agentbox-linux-amd64`. A clone has no binary in git, and the launcher never runs a binary in the clone. A session that has the clone open could write such a file, and hide it from `git status` (`.git/info/exclude`). Thus, at each start, the launcher of a clone runs `build.sh`. It builds the binary into `${XDG_CACHE_HOME:-~/.cache}/agentbox/build/<hash of the path of the clone>/`, with modes for you only, and runs it.
 
@@ -1740,11 +1742,11 @@ You do not need it after you change a build setting (`AB_TRIVY`, `AB_PYTHON_VERS
 - **Sidecar images.** For each agentbox sidecar container, it asks the registry for the digest of the image tag and compares it with the local image. This is an anonymous `HEAD` request: it pulls nothing and does not count against the pull limit of Docker Hub. It also reports sidecars that still run an image older than the local one. If you answer `y`, it pulls the new images and removes the affected sidecars, and `run.sh` recreates them immediately. Other open sessions lose those MCP servers until they restart.
 - **pi extensions.** The same check for the sources in `AB_PI_EXTENSIONS` that are not pinned, from the records in `pi-extensions.sources/`. An extension is code, so it installs an update only on `y` at a terminal.
 - **Modules from git.** The start checks them itself, before this script, also with `AB_UPGRADE=1`. A manual run of `./check-updates.sh` also checks them, with no wait for their stamps, and shows the consent screens and the update screens. Its results do not change the stamp of `check-updates.sh`. See [Updates of a module from git](#updates-of-a-module-from-git).
-- **Vendored skills.** `sync-skills.sh` records each sync in `skills/.sources/<owner>__<repo>` (URL, installed commit, `SKILLS_ONLY`, `SKILLS_SUBDIR`, prefix, source, pin, installed names). The check compares that commit with the remote default branch (`git ls-remote`). It prints a GitHub compare link to read before you update. On `y`, it does the sync again with the same settings.
+- **Vendored skills.** `agentbox sync-skills` records each sync in `skills/.sources/<owner>__<repo>` (URL, installed commit, `SKILLS_ONLY`, `SKILLS_SUBDIR`, prefix, source, pin, installed names). The check compares that commit with the remote default branch (`git ls-remote`). It prints a GitHub compare link to read before you update. On `y`, it does the sync again with the same settings.
 
 Without a terminal (`run.sh -p ...` from a script), it only prints what is out of date. A failed check (no network, registry down) prints a warning and does not stop the session. `AB_CHECK_UPDATES = false` skips it, and the update check of the modules from git. `AB_UPGRADE=1` also skips it, because that updates the images anyway. To check without a session start, run `./check-updates.sh` alone.
 
-A session that has the agentbox directory mounted can write to the skills directory. Thus the check reads the records as data, accepts only `https://` URLs, and runs git outside any repository. As a result, a hook or config planted in the box does not run on the host. For the same reason, `sync-skills.sh` makes a new clone in a scratch directory.
+A session that has the agentbox directory mounted can write to the skills directory. Thus the check reads the records as data, accepts only `https://` URLs, and runs git outside any repository. As a result, a hook or config planted in the box does not run on the host. For the same reason, `agentbox sync-skills` makes a new clone in a scratch directory.
 
 #### Claude Code
 
@@ -1980,7 +1982,7 @@ AB_RESTART=1 agentbox .
 
 | File | Purpose |
 |---|---|
-| `agentbox` | The command that `install.sh` links into `~/.local/bin`: `agentbox [repo]`, `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall`. A POSIX shell launcher that starts the Go binary. See [Releases](#releases) |
+| `agentbox` | The command that `install.sh` links into `~/.local/bin`: `agentbox [repo]`, `pi`, `shell`, `login`, `setup`, `version`, `update`, `rollback`, `uninstall`, `sync-skills`, `sync-pi-extension`. A POSIX shell launcher that starts the Go binary. See [Releases](#releases) |
 | `lib/command.sh` | The bash part of the `agentbox` command: the Go binary runs it with the command |
 | `go.mod`, `cmd/agentbox/`, `internal/` | The Go code of the binary. `agentbox internal <command>` runs the commands that the bash scripts call; `lib/internal.sh` reads their records |
 | `build.sh` | Builds the Go binary from the sources of a clone: `./build.sh <file>`. The launcher of a clone runs it at each start |
@@ -2002,12 +2004,12 @@ AB_RESTART=1 agentbox .
 | `claude/statusline.py` | The Claude Code status line (context use, subscription limits, cost). A copy from `~/.cache/agentbox/session/claude/` is mounted read-only. Claude Code uses it unless you set your own `statusLine`. See [Status line](#status-line) |
 | `skills.d/<name>.toml` | Skill sources (git repositories of skills), which you enable with `AB_SKILLS`. See [Skills](#skills) |
 | `pi-extensions.d/<name>.toml` | pi extension sources, which you enable with `AB_PI_EXTENSIONS`. See [pi extensions](#pi-extensions) |
-| `sync-pi-extension.sh` | Installs a pi extension from git on the host. See [pi extensions](#pi-extensions) |
+| `sync-pi-extension.sh` | The old name of `agentbox sync-pi-extension`, which installs a pi extension from git on the host. It goes in a later release. See [pi extensions](#pi-extensions) |
 | `completions/agentbox.bash` | Tab completion for the `agentbox` command in bash. The install and every update link it into `~/.local/share/bash-completion/completions/` |
 | `git-guard` | A host-side git wrapper, installed as `~/.local/bin/git`. It refuses repositories whose `.git` a session redirected. See [Git on the host](#git-on-the-host) |
-| `sync-skills.sh` | Host-side: it installs a skills repository into your `skills/` (flattened). `run.sh` runs it for the sources in `AB_SKILLS` |
+| `sync-skills.sh` | The old name of `agentbox sync-skills`, which installs a skills repository into your `skills/` (flattened) on the host. It goes in a later release |
 | `check-updates.sh` | Host-side: `run.sh` runs it at most every 6 hours. It finds newer sidecar images and vendored skills and offers to update them. A manual run also checks the modules from git |
-| `tests/run.sh` | Tests for `run.sh`, `check-updates.sh` and `sync-skills.sh` with a podman stand-in. See [Tests](#tests) |
+| `tests/run.sh` | Tests for `run.sh`, `check-updates.sh` and `agentbox sync-skills` with a podman stand-in. See [Tests](#tests) |
 
 #### Your files
 
@@ -2017,7 +2019,7 @@ Your settings and data are apart from the code, in `~/.config/agentbox/` (`AB_HO
 |---|---|
 | `config.toml` | The settings, made from `config.toml.example` |
 | `env/` | Optional. The per-project environment files, `<repo dir name>.env`, and the per-project settings, `<repo dir name>.toml` (`AB_FORWARD`, see [Test servers](#test-servers)) |
-| `skills/` | Optional. Personal skills, mounted read-only into the agent. `skills/.sources/` records which skills `sync-skills.sh` installed and from where |
+| `skills/` | Optional. Personal skills, mounted read-only into the agent. `skills/.sources/` records which skills `agentbox sync-skills` installed and from where |
 | `AGENTS.md` | Optional. Personal instructions for both agents, made from `agents/AGENTS.md.example` |
 | `pi-models.json` | Optional. The `models.json` of pi, in place of the file of agentbox. pi gets a read-only copy. See [Setup: local model server](#setup-local-model-server) |
 | `mcp.local/<name>/` | Your own MCP modules. A module with the name of a module in `mcp/` replaces that module |
@@ -2060,6 +2062,8 @@ agentbox v0.1.x kept your settings, sources and egress groups in other formats. 
 - If agentbox cannot read an old file, it gives a warning with the line, and the next start tries again. Until then, a start that needs the file stops. agentbox does not use a shared file of the same name in its place.
 - `converted.list` in `AB_HOME` lists each converted old file. agentbox does not convert a file in this list again, also when you remove its TOML file. The next start converts a `.conf` file that you add later.
 - To convert a file again, remove its line from `converted.list`.
+- The conversion handles the files of one directory in byte order, as with `LC_ALL=C`. A new TOML file gets the mode of its old file.
+- If agentbox cannot read back a TOML file that it wrote, it keeps that file as `<name>.toml.rejected`, with the mode of the old file, and gives a warning. This is a fault of agentbox: report it with both files.
 - The conversion does not change your modules in `mcp.local/`.
 - If you change an old file after a rollback, the next start of v0.2.0 or later says that it is newer than its TOML file. agentbox reads only the TOML file: put the change there.
 - If `AB_CONFIG` names a `.env` file, change `AB_CONFIG` to the `.toml` file next to it. The start tells you this.
@@ -2106,7 +2110,7 @@ While at least one old file can go, a start shows `agentbox: <N> old files of v0
 ./tests/run.sh test_mcp_  # tests whose name starts with test_mcp_
 ```
 
-The tests need no podman or registry. The first run with an empty Go module cache needs access to the Go module proxy. `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `sync-skills.sh` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
+The tests need no podman or registry. The first run with an empty Go module cache needs access to the Go module proxy. `tests/stub/podman` replaces podman and records every call. Fake `curl` and `git ls-remote` replace the registries and GitHub, and `agentbox sync-skills` clones a local repository. Each test works on a copy of agentbox's code in a scratch directory, never on your `config.toml` or `skills/`. The tests check what `run.sh` asks podman to do (sidecars, secrets, the session's mounts and arguments), the generated MCP configs, and the error paths.
 
 The podman stand-in is strict. It refuses a command or a flag that it does not know, as podman does, and the test fails. If you add a podman call to the code, teach the stand-in the call (`flags_of` in `tests/stub/podman`).
 
@@ -2125,7 +2129,7 @@ The tests need bash 4.3+, git, `flock`, Go (the version of the `go` line in `go.
 
 Each run builds the Go binary one time into its work directory with `build.sh`. Thus the next run has each change of the Go sources. The tests that run the `agentbox` command copy the binary. The runner also uses perl to reap orphan processes of the tests. If perl is not there, the runner does not reap orphan processes.
 
-Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh`, `sync-skills.sh`, the launcher `agentbox` or the Go code. For the Go code, also run `go vet ./...` and `go test ./...`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
+Run the tests after you change `run.sh`, `lib/`, a module in `mcp/`, `check-updates.sh`, the launcher `agentbox` or the Go code. For the Go code, also run `go vet ./...` and `go test ./...`. If you add a new module or setting, add a test for it next to the existing tests in `tests/run.sh`.
 
 #### Escape checks
 

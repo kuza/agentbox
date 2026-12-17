@@ -4,6 +4,64 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## v0.8.0
+
+- Changed: the Go binary reads your settings (`config.toml` and
+  `env/<repo>.toml`), the egress groups, the skill sources and the pi
+  extension sources. It also converts your files of v0.1.x to TOML, and
+  installs the skills and the pi extensions. The messages, the exit
+  status and the files stay the same, except for the changes below.
+- New: `agentbox sync-skills` and `agentbox sync-pi-extension`. They take
+  the same arguments and environment variables as `sync-skills.sh` and
+  `sync-pi-extension.sh`, and give the same output and files. The old
+  script names run these commands for this release. A usage error now
+  gives `usage: agentbox sync-skills ...` or
+  `usage: agentbox sync-pi-extension ...`.
+- Changed: some lists now come in a fixed order, not in the order of
+  your locale or of a hash:
+  - The old files in one directory come in byte order, as with
+    `LC_ALL=C`. This applies to the messages of the conversion and to
+    the new lines of `converted.list`.
+  - The names of the skills of one repository come in byte order. This
+    applies to the install lines, to the `SKILL=` lines of the record,
+    and to the names in the note of each `SKILL.md`.
+  - The removal of disabled skill sources and pi extensions uses byte
+    order. The "removed" lines of a sync come in the order of the
+    record.
+  - The warnings about unknown keys in a settings file come in the order
+    of the file.
+- Changed: if Ctrl-C, SIGTERM or SIGHUP stops a sync of skills or of a pi
+  extension, the sync first stops the running `git`, `npm` or `cp` and
+  waits for it. Then it removes its temporary files, and stops by the
+  same signal. Thus Ctrl-C also stops a script that runs the sync in a
+  loop, for example `check-updates.sh`.
+- Fixed: if Ctrl-C, SIGTERM or SIGHUP stops `agentbox update`, the
+  command now stops by the same signal, after it removes its temporary
+  files. Before, it exited with the status 128 plus the number of the
+  signal. Thus a script that called `agentbox update` in a loop did not
+  stop on Ctrl-C.
+- Fixed: when agentbox cannot read back a file that it converted, it
+  keeps the file as `<name>.toml.rejected`. That file now has the mode of
+  the old file. Before, it had the default mode, and other users could
+  read it.
+- Fixed: in a UTF-8 locale, agentbox read a file name of a module from
+  git wrongly if the name ended with a byte that is not UTF-8. The name
+  and the next entry became one name.
+
+Action:
+
+- If a script or an alias of yours runs `sync-skills.sh` or
+  `sync-pi-extension.sh`, change it to `agentbox sync-skills` or
+  `agentbox sync-pi-extension`. The old names go in a later release.
+- If you open a repository directory with the name `sync-skills` or
+  `sync-pi-extension`, give it as a path, for example
+  `agentbox ./sync-skills`.
+- After `agentbox rollback` to v0.7.0 or older, use the old script names.
+  These versions do not know the new commands: `agentbox sync-skills`
+  starts a session and gives `sync-skills` to the agent.
+- A rollback to v0.5.0 or older still needs the steps under "Action" of
+  v0.6.0.
+
 ## v0.7.0
 
 - Changed: the Go binary runs `agentbox update` and `agentbox rollback`.

@@ -22,8 +22,8 @@
 # Reads both lists and checks them. Run after the config passes, before
 # anything starts.
 forward_init() {
-  local repo_conf entry name target seen=" " scope list entries services=" ${AB_SERVICES:-} " key
-  local -A repo=() lines=()
+  local repo_conf entry name target seen=" " scope list entries services=" ${AB_SERVICES:-} "
+  local -A repo=()
   FWD_NAMES=(); FWD_TARGETS=(); FWD_SCOPES=()
   FORWARD_NAMES=(); FORWARD_NET=()
   FWD_KEY="$(printf '%s' "$REPO" | sha256sum | cut -c1-8)"
@@ -35,11 +35,9 @@ forward_init() {
   fi
   if [[ -f "$repo_conf" ]]; then
     echo "agentbox: repo config $repo_conf" >&2
-    # Its own AB_FORWARD, from the file only: not the global one.
-    toml_load config "$repo_conf" repo lines || exit 2
-    for key in "${!repo[@]}"; do
-      [[ "$key" == AB_FORWARD ]] || ab_warn "$repo_conf:${lines[$key]%% *}: unknown key '$key', ignored (unknown-key)"
-    done
+    # Its own AB_FORWARD, from the file only: not the global one. Each
+    # other key gets a warning.
+    settings_file "$repo_conf" repo AB_FORWARD || exit 2
     FWD_REPO_LIST="${repo[AB_FORWARD]:-}"
   fi
   for scope in global repo; do
