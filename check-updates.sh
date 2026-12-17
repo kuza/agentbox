@@ -19,12 +19,12 @@
 #   agentbox for an installed version (install.sh), whether a newer release
 #            exists; it says so and leaves the update to `agentbox update`,
 #            which verifies the release's signature first.
-#   Skills   for every record sync-skills.sh keeps in
+#   Skills   for every record agentbox sync-skills keeps in
 #            <skills>/.sources/<owner>__<repo> (skills directory: AB_SKILLS_DIR,
 #            default <script dir>/skills), compares the installed commit with
 #            the remote default branch (git ls-remote). Sources pinned to a ref
 #            are skipped.
-#   pi extensions  the same, for the records sync-pi-extension.sh keeps in
+#   pi extensions  the same, for the records agentbox sync-pi-extension keeps in
 #            <AB_HOME>/pi-extensions.sources/<name>; an update is installed
 #            only on a yes at a terminal.
 #   MCP modules from git  only when run by hand. The script runs the
@@ -296,7 +296,7 @@ for f in "$SKILLS_DIR"/.sources/*; do
     env SKILLS_ONLY="$(source_value "$f" SKILLS_ONLY)" SKILLS_PREFIX="$(source_value "$f" SKILLS_PREFIX)" \
         SKILLS_SUBDIR="$(source_value "$f" SKILLS_SUBDIR)" \
         AB_SKILLS_DIR="$SKILLS_DIR" SKILLS_SOURCE="$(source_value "$f" SOURCE)" SKILLS_PIN="" \
-        "$SCRIPT_DIR/sync-skills.sh"
+        "$AGENTBOX_BINARY" sync-skills
 done
 
 # pi extensions: an extension is code that pi runs, so an update needs a
@@ -322,7 +322,7 @@ for f in ${pi_records[@]+"${pi_records[@]}"}; do
   fi
   git_source_offer "$f" "pi extension $name" 0 \
     env AB_PI_EXTENSIONS_PIN="" AB_PI_EXTENSIONS_SOURCE="$(source_value "$f" SOURCE)" \
-        "$SCRIPT_DIR/sync-pi-extension.sh" "$name"
+        "$AGENTBOX_BINARY" sync-pi-extension "$name"
 done
 
 # --- modules from git ---------------------------------------------------------

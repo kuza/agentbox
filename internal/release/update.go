@@ -34,7 +34,7 @@ func (e *Env) Update(args []string) int {
 	if err != nil {
 		return e.errorf(1, "cannot make a temporary directory: %v", err)
 	}
-	stop := e.kids.removeOnSignal(tmp)
+	stop := e.kids.RemoveOnSignal(tmp)
 	defer stop()
 	defer os.RemoveAll(tmp)
 
@@ -52,10 +52,10 @@ func (e *Env) Update(args []string) int {
 	if err := os.Mkdir(x, 0o700); err != nil {
 		return e.errorf(1, "%v", err)
 	}
-	untar := e.kids.command("tar", "-xzf", tarball, "-C", x)
+	untar := e.kids.Command("tar", "-xzf", tarball, "-C", x)
 	untar.Stdout = e.Stdout
 	untar.Stderr = e.Stderr
-	if err := e.kids.run(untar); err != nil {
+	if err := e.kids.Run(untar); err != nil {
 		// The exit status of tar, as with set -e of the bash code.
 		status := 1
 		var exit *exec.ExitError

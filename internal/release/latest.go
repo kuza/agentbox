@@ -18,8 +18,8 @@ type Latest struct {
 // false when the API cannot give it, or when the release has no version
 // tag, archive or signature.
 func (e *Env) latest() (Latest, bool) {
-	cmd := e.kids.command("curl", "-fsSL", "--max-time", "20", e.API+"/repos/"+e.Repo+"/releases/latest")
-	out, err := e.kids.output(cmd)
+	cmd := e.kids.Command("curl", "-fsSL", "--max-time", "20", e.API+"/repos/"+e.Repo+"/releases/latest")
+	out, err := e.kids.Output(cmd)
 	if err != nil {
 		return Latest{}, false
 	}
@@ -53,16 +53,16 @@ func parseLatest(answer []byte) (Latest, bool) {
 
 // download gets url into file with curl. Messages of curl go to stderr.
 func (e *Env) download(url, file, maxTime string) bool {
-	cmd := e.kids.command("curl", "-fsSL", "--max-time", maxTime, "-o", file, url)
+	cmd := e.kids.Command("curl", "-fsSL", "--max-time", maxTime, "-o", file, url)
 	cmd.Stderr = e.Stderr
-	return e.kids.run(cmd) == nil
+	return e.kids.Run(cmd) == nil
 }
 
 // verify tells whether a key of the file signers signed the file tarball
 // for agentbox releases, with the signature in the file sig.
 func (e *Env) verify(tarball, sig, signers string) bool {
-	find := e.kids.command("ssh-keygen", "-Y", "find-principals", "-s", sig, "-f", signers)
-	out, err := e.kids.output(find)
+	find := e.kids.Command("ssh-keygen", "-Y", "find-principals", "-s", sig, "-f", signers)
+	out, err := e.kids.Output(find)
 	principal, _, _ := strings.Cut(string(out), "\n")
 	if err != nil || principal == "" {
 		return false
@@ -72,9 +72,9 @@ func (e *Env) verify(tarball, sig, signers string) bool {
 		return false
 	}
 	defer in.Close()
-	verify := e.kids.command("ssh-keygen", "-Y", "verify", "-f", signers, "-I", principal, "-n", Namespace, "-s", sig)
+	verify := e.kids.Command("ssh-keygen", "-Y", "verify", "-f", signers, "-I", principal, "-n", Namespace, "-s", sig)
 	verify.Stdin = in
-	return e.kids.run(verify) == nil
+	return e.kids.Run(verify) == nil
 }
 
 // trimNewlines removes the newlines at the end, as a command

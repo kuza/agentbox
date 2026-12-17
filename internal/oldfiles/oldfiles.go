@@ -104,7 +104,7 @@ type run struct {
 func Convert(p Places) ([]Message, State, error) {
 	r := &run{
 		p:     p,
-		list:  filepath.Join(p.Home, "converted.list"),
+		list:  ListFile(p.Home),
 		lock:  filepath.Join(p.Home, "convert.lock"),
 		state: State{Found: map[string]bool{}},
 	}
@@ -188,24 +188,45 @@ func (r *run) schema(kind string) string {
 // readList reads the list. Bash read only the lines that end with a
 // newline: a last line with no newline does not count.
 func (r *run) readList() error {
-	r.state.Listed = map[string]string{}
-	if !isFile(r.list) {
-		return nil
+	var err error
+	r.state.Listed, err = ReadList(r.list)
+	return err
+}
+
+// ListFile gives the path of the list in the directory of your files.
+func ListFile(home string) string {
+	return filepath.Join(home, "converted.list")
+}
+
+// ReadList reads the list file: each old file and its mark (Converted or
+// Kept). A missing list is an empty list. As the read of bash, it reads
+// only the lines that end with a newline, and drops each NUL byte.
+func ReadList(list string) (map[string]string, error) {
+	listed := map[string]string{}
+	if !isFile(list) {
+		return listed, nil
 	}
-	data, err := os.ReadFile(r.list)
+	data, err := os.ReadFile(list)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// Bash read dropped each NUL byte of a line.
 	lines := strings.Split(strings.ReplaceAll(string(data), "\x00", ""), "\n")
 	for _, line := range lines[:len(lines)-1] {
 		if path, ok := strings.CutPrefix(line, "kept "); ok {
-			r.state.Listed[path] = Kept
+			listed[path] = Kept
 		} else if line != "" {
-			r.state.Listed[line] = Converted
+			listed[line] = Converted
 		}
 	}
-	return nil
+	return listed, nil
+}
+
+// Pending is true when the old file old is there and is not in listed
+// (convert_pending, lib/convert.sh). Then a start must not use the shared
+// file of the same name in its place.
+func Pending(listed map[string]string, old string) bool {
+	_, ok := listed[old]
+	return isFile(old) && !ok
 }
 
 func (r *run) listed(old string) bool {

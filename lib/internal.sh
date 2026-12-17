@@ -1,6 +1,12 @@
 # The bash side of "agentbox internal": the commands of the Go binary that
 # the bash scripts call.
 #
+#   internal_run <command> [args...]
+#
+# Runs "agentbox internal <command> [args...]" with the stdin, stdout and
+# stderr of the caller, for a command that gives bash no records. Returns
+# the exit status of the command, and 2 when the binary is not known.
+#
 #   internal_records <fields> <handler> <command> [args...]
 #
 # Runs "agentbox internal <command> [args...]" and reads its output as
@@ -24,6 +30,15 @@
 #
 # The binary: AGENTBOX_BINARY, which the Go binary sets for bash. See
 # internal_binary for a script that the agentbox command did not start.
+
+internal_run() {  # <command> [args...]
+  internal_binary || return 2
+  if [[ ! -x "$AGENTBOX_BINARY" ]]; then
+    echo "error: no agentbox binary (AGENTBOX_BINARY='$AGENTBOX_BINARY'); start this through the agentbox command" >&2
+    return 2
+  fi
+  "$AGENTBOX_BINARY" internal "$@"
+}
 
 internal_records() {  # <fields> <handler> <command> [args...]
   local _ir_n="$1" _ir_handler="$2" _ir_bin _ir_tmp _ir_w _ir_r _ir_rc=0 _ir_f

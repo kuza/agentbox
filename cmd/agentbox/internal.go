@@ -18,13 +18,17 @@ import (
 type internalCommand func(args []string, stdout, stderr io.Writer) int
 
 var internalCommands = map[string]internalCommand{
-	"binary":            internalBinary,
-	"convert-old-files": internalConvertOldFiles,
-	"echo":              internalEcho,
-	"settings-read":     internalSettingsRead,
-	"toml-convert":      internalTOMLConvert,
-	"toml-read":         internalTOMLRead,
-	"toml-set":          internalTOMLSet,
+	"binary":                internalBinary,
+	"convert-old-files":     internalConvertOldFiles,
+	"echo":                  internalEcho,
+	"egress-conf":           internalEgressConf,
+	"egress-hosts":          internalEgressHosts,
+	"pi-extensions-sources": internalPiExtensionsSources,
+	"settings-read":         internalSettingsRead,
+	"skills-sources":        internalSkillsSources,
+	"toml-convert":          internalTOMLConvert,
+	"toml-read":             internalTOMLRead,
+	"toml-set":              internalTOMLSet,
 }
 
 // openHint helps a user who wants to open a repository named internal.

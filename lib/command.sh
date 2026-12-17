@@ -18,10 +18,18 @@
 #                                         (lib/setup.sh)
 #   agentbox uninstall [--yes] [--all]    remove agentbox from this host
 #                                         (lib/uninstall.sh)
+#   agentbox sync-skills [--remove] <git-url> [ref]
+#                                         install skills from a git
+#                                         repository (Go, internal/skills)
+#   agentbox sync-pi-extension <name> <git-url> [ref]
+#   agentbox sync-pi-extension --remove <name>
+#                                         install a pi extension from git
+#                                         (Go, internal/piext)
 #
 # The words above are commands; a repository directory with such a name is
-# opened as ./pi, ./update and so on. The binary also keeps the word
-# internal (agentbox internal: commands for the bash scripts).
+# opened as ./pi, ./update and so on. The binary runs update, rollback,
+# sync-skills and sync-pi-extension itself, and keeps the word internal
+# (agentbox internal: commands for the bash scripts).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -40,11 +48,12 @@ case "${1:-}" in
   shell)    shift; exec env AB_AGENT=shell "$SCRIPT_DIR/run.sh" "$@" ;;
   login)    shift; exec env AB_LOGIN=1 "$SCRIPT_DIR/run.sh" "$@" ;;
   version)  agentbox_version ;;
-  # The binary runs update and rollback. The launcher gives rollback to
-  # bash only on a system with no build of the binary. Thus only a direct
-  # call of this script gets update here.
-  update)
-    echo "error: agentbox update needs the Go binary of agentbox. This system has no build of it: only Linux on x86_64 has one." >&2
+  # The binary runs update, rollback, sync-skills and sync-pi-extension.
+  # The launcher gives rollback to bash only on a system with no build of
+  # the binary. Thus only a direct call of this script gets the others
+  # here.
+  update|sync-skills|sync-pi-extension)
+    echo "error: agentbox $1 needs the Go binary of agentbox. This system has no build of it: only Linux on x86_64 has one." >&2
     exit 2 ;;
   rollback) release_rollback ;;
   setup)

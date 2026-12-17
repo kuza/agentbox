@@ -1,8 +1,9 @@
 // Command agentbox is the entry point of agentbox. The shell launcher (the
 // file agentbox at the top of a release or a clone) starts it.
 //
-// "agentbox update" and "agentbox rollback" run in Go (release.go). The
-// binary gives each other command to the bash scripts: it replaces
+// "agentbox update" and "agentbox rollback" run in Go (release.go), and
+// "agentbox sync-skills" and "agentbox sync-pi-extension" too (sources.go).
+// The binary gives each other command to the bash scripts: it replaces
 // itself with "bash lib/command.sh <arguments>" (execve). Thus bash gets
 // the same process, the arguments, the environment, the open files
 // (stdin, stdout, stderr) and the signals. The exit status of bash is the
@@ -49,6 +50,8 @@ func main() {
 			os.Exit(runInternal(args[1:], os.Stdout, os.Stderr))
 		case "update", "rollback":
 			os.Exit(runRelease(args))
+		case "sync-skills", "sync-pi-extension":
+			os.Exit(runSync(args))
 		}
 	}
 	status, err := delegate(args)

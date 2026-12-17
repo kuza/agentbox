@@ -21,7 +21,7 @@
 # does not see them. Older versions kept them next to the code; run.sh stops
 # while any is still there (user_paths_check_old).
 #
-# Sourced by run.sh, check-updates.sh and sync-skills.sh; needs SCRIPT_DIR.
+# Sourced by run.sh, check-updates.sh and agentbox setup; needs SCRIPT_DIR.
 # Sets AB_HOME_DIR and the USER_* paths below.
 
 AB_HOME_DIR="${AB_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/agentbox}"
@@ -37,7 +37,7 @@ USER_PI_EXTENSIONS="$AB_HOME_DIR/pi-extensions"
 # Your models.json for pi (lib/session.sh): when it is there, pi gets a copy
 # of it in place of agentbox's.
 USER_PI_MODELS="$AB_HOME_DIR/pi-models.json"
-# The records of the extensions that sync-pi-extension.sh installed, and
+# The records of the extensions that agentbox sync-pi-extension installed, and
 # your extension sources. The records are outside the extensions directory,
 # which sessions mount.
 USER_PI_EXTENSIONS_RECORDS="$AB_HOME_DIR/pi-extensions.sources"

@@ -14,6 +14,32 @@ the steps a release needs from you, such as a rebuild.
   keeps the file as `<name>.toml.rejected`. That file now has the mode of
   the old file. Before, it had the default mode, and other users could
   read it.
+- New: `agentbox sync-skills` and `agentbox sync-pi-extension`. They take
+  the same arguments and environment variables as `sync-skills.sh` and
+  `sync-pi-extension.sh`, and give the same output and files. The old
+  script names run these commands. They go in a later release: use the
+  new commands. To open a repository with the name `sync-skills` or
+  `sync-pi-extension`, give it as a path (`agentbox ./sync-skills`).
+- Changed: the Go binary reads the egress groups, the skill sources and
+  the pi extension sources, and installs the skills and the pi
+  extensions. The messages and the files stay the same. A usage error of
+  the sync commands now gives `usage: agentbox sync-skills ...` or
+  `usage: agentbox sync-pi-extension ...`.
+- Changed: the names of the skills of one repository now come in byte
+  order, as with `LC_ALL=C`. Before, the order came from your locale. This
+  order applies to the install lines, to the `SKILL=` lines of the record,
+  and to the names in the note of each `SKILL.md`. The removal of disabled
+  skill sources and pi extensions also uses byte order.
+- Changed: if Ctrl-C, SIGTERM or SIGHUP stops a sync of skills or of a pi
+  extension, the sync first stops the running `git`, `npm` or `cp` and
+  waits for it. Then it removes its temporary files, and stops by the
+  same signal. Thus Ctrl-C also stops a script that runs the sync in a
+  loop, for example `check-updates.sh`.
+- Fixed: if Ctrl-C, SIGTERM or SIGHUP stops `agentbox update`, the
+  command now stops by the same signal, after it removes its temporary
+  files. Before, it exited with the status 128 plus the number of the
+  signal. Thus a script that called `agentbox update` in a loop did not
+  stop on Ctrl-C.
 
 ## v0.7.0
 
