@@ -4,6 +4,20 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## Unreleased
+
+- Changed: agentbox reads the directory of each MCP module in the same
+  way: a shared module, a module of yours in `mcp.local/`, and a module
+  from git. It computes the git tree id of the directory, as it did
+  before only for a module from git. Thus these entries now make a
+  module broken, and the module stays out of the start:
+  - a symbolic link or another special file, such as a FIFO;
+  - a file or a directory that agentbox cannot read;
+  - a file name that is not UTF-8.
+
+Action: if a module of yours in `mcp.local/` has a symbolic link, replace
+the link with a copy of the file.
+
 ## v0.8.0
 
 - Changed: the Go binary reads your settings (`config.toml` and

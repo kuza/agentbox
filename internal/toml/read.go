@@ -37,6 +37,22 @@ func (r Record) Fields() []string {
 // A bad file gives its error records only, and no value. The error is for
 // a failure of the reader: a schema or a file that it cannot read.
 func Read(schemaPath, kind, path string) ([]Record, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return readData(schemaPath, kind, data, 0)
+}
+
+// ReadManifest reads the bytes of a manifest (the kind manifest) with the
+// schema at schemaPath, as Read does. newest replaces the "newest" rule of
+// each key that has one, when it is more than 0: the Go loader of
+// manifests (internal/manifest) reads format 2 with it.
+func ReadManifest(schemaPath string, data []byte, newest int64) ([]Record, error) {
+	return readData(schemaPath, "manifest", data, newest)
+}
+
+func readData(schemaPath, kind string, data []byte, newest int64) ([]Record, error) {
 	raw, err := os.ReadFile(schemaPath)
 	if err != nil {
 		return nil, err
@@ -45,11 +61,7 @@ func Read(schemaPath, kind, path string) ([]Record, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the schema %s: %w", schemaPath, err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	r := &reader{schema: schema, kind: kind, statement: map[int]bool{}}
+	r := &reader{schema: schema, kind: kind, statement: map[int]bool{}, newest: newest}
 	if err := r.read(data); err != nil {
 		return nil, err
 	}
@@ -107,6 +119,9 @@ type reader struct {
 	// headers: the flat path of a table and a dot -> the line of its header.
 	headers     map[string]int
 	firstHeader int
+	// newest: when more than 0, it replaces the "newest" rule of the
+	// schema (ReadManifest).
+	newest int64
 }
 
 func (r *reader) record(rtype, key string, line, end int, text string) {
@@ -189,6 +204,9 @@ func (r *reader) check(raw []byte) error {
 		rules := ruleTable(r.schema.get(key))
 		v := data.get(key)
 		newest := rules.get("newest")
+		if newest != nil && r.newest > 0 {
+			newest = &value{kind: kindInt, num: r.newest}
+		}
 		if newest != nil && newest.kind == kindInt && v != nil && v.kind == kindInt && v.num > newest.num {
 			line := r.keyLine(key, len(r.lines)+1)
 			if line == 0 {

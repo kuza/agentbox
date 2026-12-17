@@ -23,6 +23,7 @@ var internalCommands = map[string]internalCommand{
 	"echo":                  internalEcho,
 	"egress-conf":           internalEgressConf,
 	"egress-hosts":          internalEgressHosts,
+	"manifest-case":         internalManifestCase,
 	"pi-extensions-sources": internalPiExtensionsSources,
 	"settings-read":         internalSettingsRead,
 	"skills-sources":        internalSkillsSources,

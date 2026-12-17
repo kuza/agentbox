@@ -7342,7 +7342,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, manifest-case, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -12506,11 +12506,14 @@ manifest_view() {  # <name>
 
 # The result of the case <dir> of tests/manifest, as tests/manifest/README
 # gives it: the dump of the resolution, or the status and the error. With
-# view=declared in the context, the dump of the declared view.
-manifest_case() {  # <dir>
+# view=declared in the context, the dump of the declared view. With
+# "message", the message of mcp_load (MCP_PROBLEM) instead: empty at
+# status 0. The message of a missing setting names the settings file
+# $T/manifest/config.toml.
+manifest_case() {  # <dir> [message]
   (
     local name origin d k i server url auth desc rc
-    SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" AB_CONFIG="$T/manifest/config.toml"
     set -euo pipefail
     for k in paths config toml mcp mcp-git egress; do
       # shellcheck source=/dev/null
@@ -12526,16 +12529,22 @@ manifest_case() {  # <dir>
     MCP_DIRS=("$USER_MCP_DIR" "$USER_MCP_GIT_DIR" "$d/shared")
     # origin=git: the version directory of the tree GIT_TREE, the link and
     # the records, with no git.
-    if [[ "$origin" == git ]]; then
-      git_version "$d" "$name" "https://git.test/$name"
-    else
-      GIT_VDIR="$d/$origin/$name"
-    fi
+    [[ "$origin" != git ]] || git_version "$d" "$name" "https://git.test/$name"
+    GIT_VDIR="$(manifest_case_dir "$1")"
     mkdir -p "$GIT_VDIR"
     cp "$1/module.toml" "$GIT_VDIR/"
     [[ ! -f "$1/mcp.sh" ]] || cp "$1/mcp.sh" "$GIT_VDIR/"
+    # The file links: "<name> <target>" on each line.
+    if [[ -f "$1/links" ]]; then
+      while read -r k i; do ln -s -- "$i" "$GIT_VDIR/$k"; done < "$1/links"
+    fi
     if grep -qx 'view=declared' "$1/context"; then
-      manifest_view "$name"
+      if [[ -n "${2:-}" ]]; then
+        mcp_load "$name" --declared || true
+        printf '%s\n' "$MCP_PROBLEM"
+      else
+        manifest_view "$name"
+      fi
       exit 0
     fi
     mcp_load "$name" --declared || true
@@ -12543,6 +12552,7 @@ manifest_case() {  # <dir>
     # A relative path in settings.toml names a file of the case (check file).
     cd -- "$1"
     rc=0; mcp_load "$name" || rc=$?
+    if [[ -n "${2:-}" ]]; then printf '%s\n' "$MCP_PROBLEM"; exit 0; fi
     if (( rc )); then manifest_error "$rc"; exit 0; fi
     {
       manifest_line description "$MCP_DESCRIPTION"
@@ -12571,18 +12581,45 @@ manifest_case() {  # <dir>
   )
 }
 
-# The conformance set of the resolution (seam 3): each tests/manifest/<case>/
+# The directory of module.toml that manifest_case makes for the case <dir>.
+manifest_case_dir() {  # <dir>
+  local name origin
+  name="$(sed -n 's/^name=//p' "$1/context")"
+  origin="$(sed -n 's/^origin=//p' "$1/context")"
+  if [[ "$origin" == git ]]; then
+    echo "$T/manifest/${1##*/}/mcp.git.d/versions/$name.$GIT_TREE"
+  else
+    echo "$T/manifest/${1##*/}/$origin/$name"
+  fi
+}
+
+# The conformance set of the resolution (seam 2): each tests/manifest/<case>/
 # gives its result in "expected" or "expected.err" (tests/manifest/README).
-# A later Go core must give the same results.
+# Each case runs through mcp_load and, without an mcp.sh, through the Go
+# package manifest (agentbox internal manifest-case). The Go result must be
+# the expected result, or the content of the file go-expected. The Go
+# message must be the message of mcp_load, or the text of the file
+# go-message after the directory of the module.
 test_manifest_conformance() {
   setup "${FUNCNAME[0]}"
-  local c want got
+  local c want got msg dir go=0
   for c in "$ROOT"/tests/manifest/*/; do
     c="${c%/}"
     want="$(cat "$c/expected" "$c/expected.err" 2>/dev/null)"
     got="$(manifest_case "$c" 2>&1)"
     [[ "$got" == "$want" ]] || fail "${c#"$ROOT/"}: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+    [[ ! -f "$c/mcp.sh" ]] || continue
+    go=$((go + 1))
+    msg="$(manifest_case "$c" message 2>&1)"
+    dir="$(manifest_case_dir "$c")"
+    got="$("$BIN" internal manifest-case dump "$AB/lib/toml-schema" "$c" "$dir" "$T/manifest/config.toml" 2>&1)"
+    [[ ! -f "$c/go-expected" ]] || want="$(cat "$c/go-expected")"
+    [[ "$got" == "$want" ]] || fail "${c#"$ROOT/"}: Go: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+    got="$("$BIN" internal manifest-case message "$AB/lib/toml-schema" "$c" "$dir" "$T/manifest/config.toml" 2>&1)"
+    if [[ -f "$c/go-message" ]]; then msg="$(cat "$c/go-message")"; got="${got#"$dir/"}"; fi
+    [[ "$got" == "$msg" ]] || fail "${c#"$ROOT/"}: Go message: got"$'\n'"$got"$'\n'"expected"$'\n'"$msg"
   done
+  (( go >= 100 )) || fail "$go cases ran through Go, expected 100 or more"
 }
 
 # The cache index of a module, its fields split by a |.

@@ -1,9 +1,14 @@
-The conformance set of the resolution of a module manifest (seam 3)
+The conformance set of the resolution of a module manifest (seam 2)
 ====================================================================
 
 Each directory here is one case. The function test_manifest_conformance in
 tests/run.sh runs each case through mcp_load (lib/mcp.sh) and compares the
-result with the expected file. A later Go core must give the same results.
+result with the expected file. It also runs each case without an mcp.sh
+through the Go package internal/manifest (agentbox internal
+manifest-case). The Go result must be the same, or the content of the
+file go-expected. The message of the problem must also be the same as
+MCP_PROBLEM of mcp_load, or the text of the file go-message. The Go
+test of internal/manifest/manifesttest runs the cases too.
 
 This file gives version 2 of the dump format. Version 2 adds the full
 names of the settings of a module with git rules, the "short" lines, and
@@ -31,6 +36,15 @@ mcp.sh         Optional. The code of the module. The runner copies it
                with module.toml, and does not run it.
 expected       The dump, when the status is 0.
 expected.err   The status and the error, when the status is not 0.
+links          Optional. Lines "<name> <target>". The runner makes each link
+               in the directory of the module.
+go-expected    Optional. The result of the Go package, when it differs on
+               purpose from the result of mcp_load. Go refuses a link in
+               the directory of each module (not-a-file); mcp_load
+               refuses it only at the install of a module from git.
+go-message     Optional. The message of the Go package, after the directory
+               of the module, when it differs on purpose from the message
+               of mcp_load.
 
 The existence of a Podman secret is not an input: the start checks it,
 not the resolution. The consent of a module from git is not an input
