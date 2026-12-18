@@ -71,6 +71,9 @@ const (
 	// Setting is a missing value or a value that fails its Check
 	// (status 1 of mcp_load).
 	Setting
+	// Consent: the code of the Module has no Consent proof for its tree
+	// (Module.Allowed).
+	Consent
 )
 
 // Effect tells what a problem does to the Module at a start.
@@ -100,7 +103,7 @@ type Problem struct {
 	File string
 	Line int
 	Kind ProblemKind
-	// Effect: Keep for Broken, TakeAway for Setting.
+	// Effect: Keep for Broken, TakeAway for Setting and Consent.
 	Effect Effect
 	// Text is the message, as mcp_load gives it in MCP_PROBLEM.
 	Text string
