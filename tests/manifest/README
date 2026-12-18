@@ -3,12 +3,13 @@ The conformance set of the resolution of a module manifest (seam 2)
 
 Each directory here is one case. The function test_manifest_conformance in
 tests/run.sh runs each case through mcp_load (lib/mcp.sh) and compares the
-result with the expected file. It also runs each case without an mcp.sh
-through the Go package internal/manifest (agentbox internal
-manifest-case). The Go result must be the same, or the content of the
-file go-expected. The message of the problem must also be the same as
-MCP_PROBLEM of mcp_load, or the text of the file go-message. The Go
-test of internal/manifest/manifesttest runs the cases too.
+result with the expected file. mcp_load gets the result from the Go
+package internal/manifest as records (agentbox internal manifest-load).
+The function also runs each case without an mcp.sh directly through the
+Go package (agentbox internal manifest-case). The Go result and the
+message of the problem must be the same as the result and MCP_PROBLEM of
+mcp_load. The Go test of internal/manifest/manifesttest runs the cases
+too.
 
 This file gives version 2 of the dump format. Version 2 adds the full
 names of the settings of a module with git rules, the "short" lines, and
@@ -37,14 +38,8 @@ mcp.sh         Optional. The code of the module. The runner copies it
 expected       The dump, when the status is 0.
 expected.err   The status and the error, when the status is not 0.
 links          Optional. Lines "<name> <target>". The runner makes each link
-               in the directory of the module.
-go-expected    Optional. The result of the Go package, when it differs on
-               purpose from the result of mcp_load. Go refuses a link in
-               the directory of each module (not-a-file); mcp_load
-               refuses it only at the install of a module from git.
-go-message     Optional. The message of the Go package, after the directory
-               of the module, when it differs on purpose from the message
-               of mcp_load.
+               in the directory of the module. A link makes each module
+               broken (not-a-file).
 
 The existence of a Podman secret is not an input: the start checks it,
 not the resolution. The consent of a module from git is not an input
@@ -263,7 +258,9 @@ Then one line for each problem:
   line is the line of the key, or of its table header. A key with no
   line gives "module.toml: <code>": a key in an inline table, a table
   with no keys that is not the first table of its kind, and the errors
-  reserved-name and bad-module-name.
+  reserved-name and bad-module-name. A bad entry in the directory of the
+  module gives "<path>: <code>", with the path in the directory:
+  not-a-file (a link or a special file), unreadable, bad-file-name.
 
 The first error: the errors of the reader come first, in the order of
 the reader. Then the manifest unit checks in this order, and stops at the

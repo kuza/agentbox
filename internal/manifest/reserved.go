@@ -6,7 +6,7 @@ import (
 )
 
 // The short names that a Module with git rules cannot have, as globs
-// (MCP_RESERVED_SHORT, lib/mcp.sh). The list does not grow after v0.4.0.
+// (reserved-short-name). The list does not grow after v0.4.0.
 var reservedShort = []string{
 	"AB_*", "MCP_*", "GITMOD_*", "BASH*", "GIT_*", "LD_*", "XDG_*", "LC_*",
 	"HOME", "PATH", "IFS", "PWD", "OLDPWD", "SHELL", "USER", "LOGNAME", "TERM", "TZ", "LANG", "TMPDIR",

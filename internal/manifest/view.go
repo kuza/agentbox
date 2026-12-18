@@ -185,8 +185,7 @@ func (r *resolve) hasProblem(key, code string) bool {
 	return false
 }
 
-// missing adds the problem missing-setting of key, one time
-// (mcp_manifest_missing).
+// missing adds the problem missing-setting of key, one time.
 func (r *resolve) missing(key string) {
 	if r.hasProblem(key, "missing-setting") {
 		return

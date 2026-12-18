@@ -24,7 +24,7 @@ func TestRunInternalNoCommandFails(t *testing.T) {
 	if rc := runInternal(nil, &out, &errOut); rc != 2 {
 		t.Fatalf("exit status %d, want 2", rc)
 	}
-	if !strings.Contains(errOut.String(), "the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, manifest-case, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set") {
+	if !strings.Contains(errOut.String(), "the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set") {
 		t.Fatalf("stderr %q lacks the list of commands", errOut.String())
 	}
 }

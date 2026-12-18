@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The built-in Checks of a Setting (mcp_valid_<check>, lib/mcp.sh). A
+// The built-in Checks of a Setting (check = "<name>"). A
 // Check gives the fields of the value, or the reason why the value fails.
 
 // shortcut: no IPv6 address and no IDN host in a URL, add them when a module needs one.

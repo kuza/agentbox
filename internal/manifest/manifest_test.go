@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -395,13 +396,54 @@ func bashList(t *testing.T, file, name string) []string {
 	return out
 }
 
-// The lists of reserved names are copies of the bash lists.
+// The list of reserved names is a copy of the bash list.
 func TestReservedListsAreTheListsOfBash(t *testing.T) {
 	if got, want := strings.Join(reservedNames, " "), strings.Join(bashList(t, "config.sh", "RESERVED_NAMES"), " "); got != want {
 		t.Errorf("reservedNames\n%s\nRESERVED_NAMES\n%s", got, want)
 	}
-	if got, want := strings.Join(reservedShort, " "), strings.Join(bashList(t, "mcp.sh", "MCP_RESERVED_SHORT"), " "); got != want {
-		t.Errorf("reservedShort\n%s\nMCP_RESERVED_SHORT\n%s", got, want)
+}
+
+// The fixed list of the short names that a Module with git rules cannot
+// have (story 42). It does not grow after v0.4.0: a change of
+// reservedShort fails here. Each item is also a reserved name. Each glob
+// refuses a probe name, and a name outside the list passes.
+func TestReservedShortNamesFrozen(t *testing.T) {
+	frozen := []string{
+		"AB_*", "MCP_*", "GITMOD_*", "BASH*", "GIT_*", "LD_*", "XDG_*", "LC_*",
+		"HOME", "PATH", "IFS", "PWD", "OLDPWD", "SHELL", "USER", "LOGNAME", "TERM", "TZ", "LANG", "TMPDIR",
+		"CDPATH", "CHILD_MAX", "COLUMNS", "COMPREPLY", "COMP_*", "COPROC", "DIRSTACK", "EMACS", "ENV", "EPOCHREALTIME", "EPOCHSECONDS", "EUID",
+		"EXECIGNORE", "FCEDIT", "FIGNORE", "FUNCNAME", "FUNCNEST", "GLOBIGNORE", "GLOBSORT", "GROUPS", "HISTCMD", "HISTCONTROL", "HISTFILE",
+		"HISTFILESIZE", "HISTIGNORE", "HISTSIZE", "HISTTIMEFORMAT", "HOSTFILE", "HOSTNAME", "HOSTTYPE", "IGNOREEOF", "INPUTRC",
+		"INSIDE_EMACS", "LINENO", "LINES", "MACHTYPE", "MAIL", "MAILCHECK", "MAILPATH", "MAPFILE", "OPTARG", "OPTERR", "OPTIND", "OSTYPE",
+		"PIPESTATUS", "POSIXLY_CORRECT", "PPID", "PROMPT_COMMAND", "PROMPT_DIRTRIM", "PS0", "PS1", "PS2", "PS3", "PS4", "RANDOM", "READLINE_*",
+		"REPLY", "SECONDS", "SHELLOPTS", "SHLVL", "SRANDOM", "TIMEFORMAT", "TMOUT", "UID",
+		"TEXTDOMAIN", "TEXTDOMAINDIR", "COPROC_*",
+	}
+	if got, want := strings.Join(reservedShort, " "), strings.Join(frozen, " "); got != want {
+		t.Errorf("reservedShort\n%s\nwant\n%s", got, want)
+	}
+	for _, g := range reservedShort {
+		if !slices.Contains(reservedNames, g) {
+			t.Errorf("not in reservedNames: %s", g)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		code string
+	}{
+		{"AB_X", "reserved-short-name"}, {"MCP_X", "reserved-short-name"}, {"GITMOD_X", "reserved-short-name"},
+		{"BASHX", "reserved-short-name"}, {"GIT_X", "reserved-short-name"}, {"LD_X", "reserved-short-name"},
+		{"XDG_X", "reserved-short-name"}, {"LC_X", "reserved-short-name"}, {"COMP_X", "reserved-short-name"},
+		{"READLINE_X", "reserved-short-name"}, {"COPROC_X", "reserved-short-name"}, {"URL", ""}, {"LANGUAGE", ""},
+	} {
+		m := load(t, fstest.MapFS{"module.toml": file("format = 1\n[settings." + c.name + "]\n" + server)}, Git)
+		code := ""
+		if ps := m.Problems(); len(ps) > 0 {
+			code = ps[0].Code
+		}
+		if code != c.code {
+			t.Errorf("%s: problem %q, want %q", c.name, code, c.code)
+		}
 	}
 }
 

@@ -16,8 +16,8 @@ type token struct {
 	literal bool
 }
 
-// tokens splits a template as the regular expression of
-// mcp_manifest_subst does: ^([^{}]*)(\{\{|\}\}|\{[^{}]*\}|\{|\})(.*)$.
+// tokens splits a template as this regular expression does:
+// ^([^{}]*)(\{\{|\}\}|\{[^{}]*\}|\{|\})(.*)$.
 func tokens(t string) []token {
 	var out []token
 	for {
@@ -89,7 +89,7 @@ type substResult struct {
 	empty string
 }
 
-// subst expands the template t of the key path (mcp_manifest_subst):
+// subst expands the template t of the key path:
 // {SETTING}, {SETTING.field}, {item} with item (only when hasItem), {module},
 // and {{ and }}. A bad template or value is a Broken problem.
 func (r *resolve) subst(path, t, item string, hasItem bool) (substResult, error) {
@@ -165,7 +165,7 @@ func (r *resolve) subst(path, t, item string, hasItem bool) (substResult, error)
 }
 
 // itemsOf gives the items of the list Setting that the for_each at path
-// names (mcp_manifest_items). The Setting needs list = true and a Check.
+// names. The Setting needs list = true and a Check.
 func (r *resolve) itemsOf(path string) ([]string, error) {
 	key := r.m.v[path]
 	fk := ""
@@ -181,8 +181,8 @@ func (r *resolve) itemsOf(path string) ([]string, error) {
 	return r.items[fk], nil
 }
 
-// egressOK checks an egress host after the substitutions
-// (mcp_manifest_egress_ok): bad-egress-host, then wide-egress-domain.
+// egressOK checks an egress host after the substitutions:
+// bad-egress-host, then wide-egress-domain.
 func (r *resolve) egressOK(host string) error {
 	if !egress.HostOK(host) {
 		return r.brokenAt("bad-egress-host", "egress",

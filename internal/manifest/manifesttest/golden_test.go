@@ -8,8 +8,8 @@ import (
 )
 
 // TestGoldenCases runs each case of tests/manifest without an mcp.sh, and
-// compares the dump with go-expected, expected or expected.err. The cases
-// with an mcp.sh stay on the bash runner. The directory of the Module has
+// compares the dump with expected or expected.err. The cases with an
+// mcp.sh run only through mcp_load, in the bash runner. The directory of the Module has
 // module.toml and the links of the file links, as in the bash runner.
 func TestGoldenCases(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "tests", "manifest")
@@ -25,10 +25,7 @@ func TestGoldenCases(t *testing.T) {
 		}
 		ran++
 		t.Run(filepath.Base(dir), func(t *testing.T) {
-			want, err := os.ReadFile(filepath.Join(dir, "go-expected"))
-			if os.IsNotExist(err) {
-				want, err = os.ReadFile(filepath.Join(dir, "expected"))
-			}
+			want, err := os.ReadFile(filepath.Join(dir, "expected"))
 			if os.IsNotExist(err) {
 				want, err = os.ReadFile(filepath.Join(dir, "expected.err"))
 			}

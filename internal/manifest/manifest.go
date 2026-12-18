@@ -1,5 +1,7 @@
 // Package manifest reads the Manifest of a Module (module.toml) and gives
-// its views. It is the Go form of mcp_load (lib/mcp.sh).
+// its views. mcp_load (lib/mcp.sh) reads its records (Module.Records).
+// Before ticket 18, a bash loader in lib/mcp.sh had the same rules
+// (git show bfdb76e:lib/mcp.sh).
 //
 //   - Load reads a Module one time: the Manifest, the checks that need no
 //     Setting values, the declared view, and the git tree id of the whole
@@ -414,7 +416,7 @@ func words(s string) []string {
 }
 
 // settingAt gives the path that has the line of the header of
-// [settings.<name>] (mcp_manifest_setting_at).
+// [settings.<name>].
 func (m *Module) settingAt(name string) string {
 	for _, key := range []string{"required", "default", "check", "lowercase", "list", "help"} {
 		p := "settings." + name + "." + key
@@ -429,7 +431,7 @@ func (m *Module) settingAt(name string) string {
 }
 
 // secretAt gives the path that has the line of the header of
-// [secrets.<name>] (mcp_manifest_secret_at).
+// [secrets.<name>].
 func (m *Module) secretAt(name string) string {
 	at := "secrets." + name + ".help"
 	if _, ok := m.l[at]; ok {
@@ -445,7 +447,7 @@ func (m *Module) secretAt(name string) string {
 }
 
 // check runs steps 1 to 5 of "The error" (tests/manifest/README), and
-// makes the declared view, as mcp_load_manifest with --declared.
+// makes the declared view (mcp_load --declared).
 func (m *Module) check() error {
 	if format, _ := strconv.Atoi(m.v["format"]); format < 1 {
 		return m.brokenAt("bad-format", "format",
@@ -663,7 +665,7 @@ var (
 )
 
 // shortOK checks a short name of a Setting for the git rules
-// (mcp_manifest_short_ok).
+// (bad-short-name, reserved-short-name).
 func (m *Module) shortOK(name string) error {
 	at := m.settingAt(name)
 	if strings.Contains(name, "__") {
@@ -679,7 +681,7 @@ func (m *Module) shortOK(name string) error {
 	return nil
 }
 
-// serverName gives the full name of server i (mcp_manifest_server_name):
+// serverName gives the full name of server i:
 // with git rules, the Module name, and "-" and name when the server has a
 // name.
 func (m *Module) serverName(i int, name string) string {
@@ -692,8 +694,8 @@ func (m *Module) serverName(i int, name string) string {
 	return m.name
 }
 
-// declText gives a template for the declared view
-// (mcp_manifest_decl_text): {module}, {{ and }} become their text. {item}
+// declText gives a template for the declared view:
+// {module}, {{ and }} become their text. {item}
 // and the Settings stay.
 func (m *Module) declText(t string) string {
 	var b strings.Builder
