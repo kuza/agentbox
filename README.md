@@ -928,6 +928,8 @@ A module is a directory with these files:
 - `mcp.sh`, only if the module needs code: to start sidecars (`mcp_start`), for a check that no built-in check has (`mcp_check`), or to store a secret in another form (`mcp_secret_value`).
 - other files that the code uses, for example an nginx template.
 
+The directory can have only regular files and directories. A symbolic link, a special file (such as a FIFO), an entry that agentbox cannot read, and a file name that is not UTF-8 make the module broken: the start leaves it out. Put a copy of a file in the module, not a link to it.
+
 A remote server needs only a manifest. An example (see also `mcp/context7/module.toml`):
 
 ```toml
@@ -968,7 +970,7 @@ The keys of a setting:
 | `default = <value>` | The value if the setting is not set or is empty |
 | `check = "<check>"` | A built-in check of the value (see the next table). If the value fails, the start leaves the module out and removes what the module runs. `agentbox setup` shows "NOT USABLE" and the reason |
 | `list = true` | A list. The value is a TOML array, or a string with spaces or commas (`GH_OWNERS = "a,b"`, or a value from the environment). Each item counts once. A check checks each item. `agentbox setup` writes a list as an array |
-| `lowercase = true` | agentbox makes the value lowercase before the check (github owners) |
+| `lowercase = true` | agentbox makes the value lowercase before the check (github owners). Only the letters `A` to `Z` change |
 | `help = "..."` | What to type. `agentbox setup` shows it when it asks for the value, on one line. A new line (`\n`) becomes a space |
 
 A setting has no type: the check looks at the value. `port` accepts `47821` and `"47821"`. Code gets a TOML integer as its digits, `true` as `1` and `false` as `0`.

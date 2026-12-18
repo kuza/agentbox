@@ -4,6 +4,35 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## Unreleased
+
+- Changed: agentbox reads the directory of each MCP module in the same
+  way: a shared module, a module of yours in `mcp.local/`, and a module
+  from git. It computes the git tree id of the directory, as it did
+  before only for a module from git. Thus these entries now make a
+  module broken, and the module stays out of the start:
+  - a symbolic link or another special file, such as a FIFO;
+  - a file or a directory that agentbox cannot read;
+  - a file name that is not UTF-8.
+- Changed: the Go binary reads the manifest (`module.toml`) of each MCP
+  module for the start, `agentbox setup`, `agentbox uninstall` and
+  `check-updates.sh`. It also writes the index of each module (the cache
+  files in `modules/`, and `module.index`). The messages and the files
+  stay the same, except for these changes:
+  - `lowercase = true` changes only the letters A to Z. Before, in a
+    UTF-8 locale, it also changed other letters, such as `Ä`.
+  - A manifest with `format = 2` in `mcp.local/` or in a module from git
+    gives "format 2 for your Modules and Modules from git comes in a
+    later agentbox release; run `agentbox update`".
+  - A `module.toml` that agentbox cannot read gives the code
+    `unreadable`.
+- Fixed: when the reader of a manifest fails (for example, `/tmp` is
+  full), agentbox keeps the pending version of a module from git. Before,
+  it removed the pending version, and the next start fetched it again.
+
+Action: if a module of yours in `mcp.local/` has a symbolic link, replace
+the link with a copy of the file.
+
 ## v0.8.0
 
 - Changed: the Go binary reads your settings (`config.toml` and

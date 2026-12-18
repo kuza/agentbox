@@ -1,0 +1,1 @@
+TRACKER_URL = "https://grafana.example/d/x?orgId=1&from=now-6h#panel"

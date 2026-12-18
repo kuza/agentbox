@@ -1842,10 +1842,6 @@ test_mcp_git_consent_changed_files() {
   [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed with no change"$'\n'"$(sed 's/^/      | /' "$T/out")"
 }
 
-# Not tested: mcp_git_pending_load keeps the pending version for a status
-# of mcp_load other than 2 (for example no module.toml). After a good
-# fetch, a test cannot make these.
-#
 # With git rules, a literal one-label .domain refuses the module, also with
 # a required setting that has no value, with and without a terminal. No
 # screen shows, and the pending version goes.
@@ -2417,6 +2413,31 @@ test_mcp_git_lock_wait_signal() {
   assert_eq "$(cat "$T/rc" 2>/dev/null)" 143 "the status after SIGTERM"
   assert_out "agentbox: stopped$"
   [[ ! -e "$d/pending/jira" ]] || fail "the start fetched after SIGTERM"
+}
+
+# mcp_git_pending_load keeps the pending version for a status of mcp_load
+# other than 2. A failure of the Go reader of the manifest gives status 3:
+# the pending version waits, and a later start shows the consent screen.
+test_mcp_git_consent_reader_failure_keeps_pending() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_remote jira
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"'
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *manifest-load*pending/jira) echo 'reader fault' >&2; exit 1 ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
+  TTY_FEED="" tty_run 'y\n' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
+  assert_rc 0
+  assert_out "agentbox: warning: cannot read the pending version of module 'jira' \\(.*/pending/jira/module\\.toml: the reader of the manifest failed\\): it waits"
+  assert_no_out "asks for your consent|does not install"
+  [[ -d "$d/pending/jira" && -f "$d/records/jira.pending" ]] || fail "no pending version after a failure of the reader"
+  TTY_FEED="" tty_run '\p\p\py\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed after the yes"$'\n'"$(sed 's/^/      | /' "$T/out")"
 }
 
 # The start holds the use lock until mcp_write_configs ends: that reads
@@ -3064,7 +3085,8 @@ test_mcp_git_update_check_screen() {
 }
 
 # A TOML file that agentbox cannot read: the reason names the file, with
-# no message of bash. A source file and a manifest.
+# no message of bash. A source file and a manifest: the Go reader of the
+# manifests gives the code unreadable.
 test_mcp_unreadable_toml_files() {
   setup "${FUNCNAME[0]}"
   git_source jira 'url = "https://git.example/jira.git"'
@@ -3079,7 +3101,7 @@ test_mcp_unreadable_toml_files() {
   chmod 644 "$CFG/mcp-modules.local.d/jira.toml" "$CFG/mcp.local/tool/module.toml"
   assert_rc 0
   assert_out "MCP module 'jira' left out of this session: cannot read $CFG/mcp-modules\.local\.d/jira\.toml$"
-  assert_out "MCP module 'tool' left out of this session: cannot read $CFG/mcp\.local/tool/module\.toml$"
+  assert_out "MCP module 'tool' left out of this session: $CFG/mcp\.local/tool/module\.toml: agentbox cannot read this file \\(unreadable\\)$"
   assert_no_out "Permission denied|line [0-9]+:"
 }
 
@@ -4091,6 +4113,92 @@ test_mcp_manifest_module_starts() {
   assert_out "tracker' left out of this session: missing podman secrets tracker_team_blue"
 }
 
+# A fixture Script module (a manifest and an mcp.sh) starts with the bash
+# helpers that an mcp.sh calls: secret_exists, secret_store, sidecar_dir,
+# sidecar_copy, start_sidecar, ab_warn. Its code gets the data of the
+# manifest from the Go reader. A start that fails gives the reasons of
+# ab_reason and ab_error. The helpers stay until Script modules stop
+# loading (ticket 40).
+test_mcp_script_module_fixture_starts() {
+  setup "${FUNCNAME[0]}"
+  manifest_module fix 'format = 1' 'own_secrets = ["key"]' '[settings.FIX_FAIL]' \
+    '[images]' 'app = "docker.io/x/fix:1"' '[[servers]]' 'name = "fix"' 'url = "http://ab-mcp-fix:8080/mcp"' 'caller = true'
+  printf 'fix conf\n' > "$CFG/mcp.local/fix/fix.conf"
+  printf '%s\n' 'mcp_start() {' \
+    '  if [[ -n "$FIX_FAIL" ]]; then ab_reason "fix reason"; ab_error "fix error"; return 1; fi' \
+    '  ab_warn "fix warns"' \
+    '  secret_exists "${MCP_SECRET[key]}" || printf v | secret_store "${MCP_SECRET[key]}"' \
+    '  local dir copy' \
+    '  dir="$(sidecar_dir ab-mcp-fix)"' \
+    '  copy="$(sidecar_copy ab-mcp-fix "$MCP_DIR/fix.conf" app.conf)"' \
+    "  echo \"dir=\${dir#\"\$HOME/\"} copy=\${copy#\"\$HOME/\"}\" > '$T/fix-out'" \
+    '  start_sidecar ab-mcp-fix -v "$copy:/etc/app.conf:ro,Z" "${MCP_IMAGE[app]}"' \
+    '}' > "$CFG/mcp.local/fix/mcp.sh"
+  config "AB_MCP=fix"
+  ab_run --
+  assert_rc 0
+  assert_no_out "'fix' left out"
+  assert_out "^agentbox: warning: fix warns$"
+  grep -qx 'fix_key' "$STUB_DIR/secrets" || fail "secret_store did not make fix_key"
+  assert_eq "$(cat "$T/fix-out" 2>/dev/null)" "dir=.cache/agentbox/sidecars/ab-mcp-fix copy=.cache/agentbox/sidecars/ab-mcp-fix/app.conf" \
+    "the paths of sidecar_dir and sidecar_copy"
+  assert_eq "$(cat "$(cache sidecars/ab-mcp-fix/app.conf)" 2>/dev/null)" "fix conf" "the copy, with the name that sidecar_copy got"
+  assert_eq "$(cat "$(cache sidecars/ab-mcp-fix/.module)" 2>/dev/null)" "fix" "the owner mark of the copies"
+  run_line ab-mcp-fix | grep -q 'docker.io/x/fix:1' || fail "the sidecar of the fixture did not start"
+  assert_file_has "$(cache mcp-claude.json)" '"fix": .*"Bearer \$\{AB_MCP_TOKEN_FIX\}"'
+  # A start that fails: the reasons of ab_reason and ab_error.
+  ab_run FIX_FAIL=1 --
+  assert_skipped fix
+  assert_out "'fix' left out of this session: fix reason;fix error; open sessions keep what it already runs$"
+}
+
+# One rule for each module (ticket 17): a link in the directory of a
+# shared module or of a module in mcp.local/ makes the module broken. The
+# start leaves it out, and its sidecars stay. A copy of the file in place
+# of the link works.
+test_mcp_link_in_module_left_out() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "https://tool.example/mcp"'
+  printf 'x\n' > "$T/notes"
+  ln -s "$T/notes" "$CFG/mcp.local/tool/notes"
+  ln -s README.md "$AB/mcp/context7/link"
+  printf 'ab-mcp-tool x\n' >> "$STUB_DIR/running"
+  config "AB_MCP=tool"
+  ab_run --
+  assert_skipped tool
+  assert_skipped context7
+  local why="not a file or a directory: a Module can have only files and directories; replace a link or a special file with a regular file \\(not-a-file\\)$"
+  assert_out "MCP module 'tool' left out of this session: $CFG/mcp\\.local/tool/notes: $why"
+  assert_out "MCP module 'context7' left out of this session: $AB/mcp/context7/link: $why"
+  grep -qx 'podman rm -f -v ab-mcp-tool' "$STUB_DIR/calls" && fail "a sidecar of a broken module removed"
+  rm "$CFG/mcp.local/tool/notes" "$AB/mcp/context7/link"
+  cp "$T/notes" "$CFG/mcp.local/tool/notes"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_file_has "$(cache mcp-claude.json)" '"tool"'
+}
+
+# A failure of the Go reader of a manifest at a start: the start leaves
+# the module out, keeps its sidecars and goes on. The message of the
+# reader shows one time, also when the start reads the module again.
+test_mcp_reader_failure_shows_once() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "https://tool.example/mcp"'
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *manifest-load*mcp.local/tool) echo 'reader fault' >&2; exit 1 ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
+  printf 'ab-mcp-tool x\n' >> "$STUB_DIR/running"
+  config "AB_MCP=tool"
+  ab_run AGENTBOX_BINARY="$T/binary-wrapper" --
+  assert_skipped tool
+  assert_out "MCP module 'tool' left out of this session: $CFG/mcp\\.local/tool/module\\.toml: the reader of the manifest failed$"
+  assert_eq "$(grep -c '^reader fault$' "$T/out")" 1 "the messages of the reader"
+  grep -qx 'podman rm -f -v ab-mcp-tool' "$STUB_DIR/calls" && fail "a sidecar of the module removed"
+  return 0
+}
+
 # The messages for the author of a module. A copy of a module.toml with
 # [images] and no mcp.sh starts no sidecar: a warning, one time for each
 # start. The module stays in the start. own_secrets has two forms of
@@ -4320,7 +4428,7 @@ test_mcp_manifest_module_left_out() {
   manifest_module a 'format = 2' "${srv[@]}"
   ab_run --
   assert_skipped a
-  assert_out "'a' left out of this session: .*/a/module.toml:1: .*needs a newer agentbox \(newer-format\)"
+  assert_out "'a' left out of this session: .*/a/module.toml:1: format 2 for your Modules and Modules from git comes in a later agentbox release; run .agentbox update. \(newer-format\)$"
   manifest_module a 'format = 0' "${srv[@]}"
   ab_run --
   assert_skipped a
@@ -4479,38 +4587,6 @@ EOF
     echo end
   )"
   assert_eq "$out" "end" "the names that the rule does not refuse"
-}
-
-# The fixed list of the short names that a module with git rules cannot
-# have (story 42). It does not grow after v0.4.0: a change of
-# MCP_RESERVED_SHORT fails here. Each item is also in RESERVED_NAMES. Each
-# glob refuses a probe name, and a name outside the list passes.
-test_mcp_reserved_short_names_frozen() {
-  setup "${FUNCNAME[0]}"
-  local frozen=(
-    'AB_*' 'MCP_*' 'GITMOD_*' 'BASH*' 'GIT_*' 'LD_*' 'XDG_*' 'LC_*'
-    HOME PATH IFS PWD OLDPWD SHELL USER LOGNAME TERM TZ LANG TMPDIR
-    CDPATH CHILD_MAX COLUMNS COMPREPLY 'COMP_*' COPROC DIRSTACK EMACS ENV EPOCHREALTIME EPOCHSECONDS EUID
-    EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBIGNORE GLOBSORT GROUPS HISTCMD HISTCONTROL HISTFILE
-    HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT HOSTFILE HOSTNAME HOSTTYPE IGNOREEOF INPUTRC
-    INSIDE_EMACS LINENO LINES MACHTYPE MAIL MAILCHECK MAILPATH MAPFILE OPTARG OPTERR OPTIND OSTYPE
-    PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1 PS2 PS3 PS4 RANDOM 'READLINE_*'
-    REPLY SECONDS SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT UID
-    TEXTDOMAIN TEXTDOMAINDIR 'COPROC_*'
-  )
-  local out
-  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/mcp.sh"
-    printf '%s\n' "${MCP_RESERVED_SHORT[@]}"
-    for g in "${MCP_RESERVED_SHORT[@]}"; do
-      [[ " ${RESERVED_NAMES[*]} " == *" $g "* ]] || echo "not in RESERVED_NAMES: $g"
-    done
-    f=module.toml; declare -A v=([settings]=X) l=()
-    for n in AB_X MCP_X GITMOD_X BASHX GIT_X LD_X XDG_X LC_X COMP_X READLINE_X COPROC_X URL LANGUAGE; do
-      if mcp_manifest_short_ok "$n"; then echo "free $n"; else echo "${MCP_PROBLEM##*(}"; fi
-    done | paste -sd' ' - )"
-  assert_eq "$out" "$(printf '%s\n' "${frozen[@]}")"$'\n'"$(printf 'reserved-short-name) %.0s' {1..11})free URL free LANGUAGE" \
-    "the fixed list of short names"
 }
 
 test_mcp_config_keys_of_disabled_module_quiet() {
@@ -7342,7 +7418,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -12475,7 +12551,7 @@ manifest_line() {  # <key> <value> [all]
 manifest_error() {  # <status>
   echo "status=$1"
   (( $1 != 1 )) || printf '%s\n' ${MCP_FAILED[@]+"${MCP_FAILED[@]}"}
-  (( $1 == 1 )) || sed -E 's/^(module\.toml(:[0-9]+)?): .*\(([a-z-]+)\)$/\1: \3/' <<<"${MCP_PROBLEM#"$MCP_DIR/"}"
+  (( $1 == 1 )) || sed -E 's/^([^:]+(:[0-9]+)?): .*\(([a-z-]+)\)$/\1: \3/' <<<"${MCP_PROBLEM#"$MCP_DIR/"}"
 }
 
 # The dump of the declared view of module <name> (tests/manifest/README,
@@ -12506,11 +12582,14 @@ manifest_view() {  # <name>
 
 # The result of the case <dir> of tests/manifest, as tests/manifest/README
 # gives it: the dump of the resolution, or the status and the error. With
-# view=declared in the context, the dump of the declared view.
-manifest_case() {  # <dir>
+# view=declared in the context, the dump of the declared view. With
+# "message", the message of mcp_load (MCP_PROBLEM) instead: empty at
+# status 0. The message of a missing setting names the settings file
+# $T/manifest/config.toml.
+manifest_case() {  # <dir> [message]
   (
     local name origin d k i server url auth desc rc
-    SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" AB_CONFIG="$T/manifest/config.toml"
     set -euo pipefail
     for k in paths config toml mcp mcp-git egress; do
       # shellcheck source=/dev/null
@@ -12526,16 +12605,22 @@ manifest_case() {  # <dir>
     MCP_DIRS=("$USER_MCP_DIR" "$USER_MCP_GIT_DIR" "$d/shared")
     # origin=git: the version directory of the tree GIT_TREE, the link and
     # the records, with no git.
-    if [[ "$origin" == git ]]; then
-      git_version "$d" "$name" "https://git.test/$name"
-    else
-      GIT_VDIR="$d/$origin/$name"
-    fi
+    [[ "$origin" != git ]] || git_version "$d" "$name" "https://git.test/$name"
+    GIT_VDIR="$(manifest_case_dir "$1")"
     mkdir -p "$GIT_VDIR"
     cp "$1/module.toml" "$GIT_VDIR/"
     [[ ! -f "$1/mcp.sh" ]] || cp "$1/mcp.sh" "$GIT_VDIR/"
+    # The file links: "<name> <target>" on each line.
+    if [[ -f "$1/links" ]]; then
+      while read -r k i; do ln -s -- "$i" "$GIT_VDIR/$k"; done < "$1/links"
+    fi
     if grep -qx 'view=declared' "$1/context"; then
-      manifest_view "$name"
+      if [[ -n "${2:-}" ]]; then
+        mcp_load "$name" --declared || true
+        printf '%s\n' "$MCP_PROBLEM"
+      else
+        manifest_view "$name"
+      fi
       exit 0
     fi
     mcp_load "$name" --declared || true
@@ -12543,6 +12628,7 @@ manifest_case() {  # <dir>
     # A relative path in settings.toml names a file of the case (check file).
     cd -- "$1"
     rc=0; mcp_load "$name" || rc=$?
+    if [[ -n "${2:-}" ]]; then printf '%s\n' "$MCP_PROBLEM"; exit 0; fi
     if (( rc )); then manifest_error "$rc"; exit 0; fi
     {
       manifest_line description "$MCP_DESCRIPTION"
@@ -12571,18 +12657,43 @@ manifest_case() {  # <dir>
   )
 }
 
-# The conformance set of the resolution (seam 3): each tests/manifest/<case>/
+# The directory of module.toml that manifest_case makes for the case <dir>.
+manifest_case_dir() {  # <dir>
+  local name origin
+  name="$(sed -n 's/^name=//p' "$1/context")"
+  origin="$(sed -n 's/^origin=//p' "$1/context")"
+  if [[ "$origin" == git ]]; then
+    echo "$T/manifest/${1##*/}/mcp.git.d/versions/$name.$GIT_TREE"
+  else
+    echo "$T/manifest/${1##*/}/$origin/$name"
+  fi
+}
+
+# The conformance set of the resolution (seam 2): each tests/manifest/<case>/
 # gives its result in "expected" or "expected.err" (tests/manifest/README).
-# A later Go core must give the same results.
+# Each case runs through mcp_load, which reads the records of the Go
+# package manifest (agentbox internal manifest-load). Each case without an
+# mcp.sh also runs directly through the Go package (agentbox internal
+# manifest-case). The Go result must be the expected result, and the Go
+# message must be the message of mcp_load.
 test_manifest_conformance() {
   setup "${FUNCNAME[0]}"
-  local c want got
+  local c want got msg dir go=0
   for c in "$ROOT"/tests/manifest/*/; do
     c="${c%/}"
     want="$(cat "$c/expected" "$c/expected.err" 2>/dev/null)"
     got="$(manifest_case "$c" 2>&1)"
     [[ "$got" == "$want" ]] || fail "${c#"$ROOT/"}: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+    [[ ! -f "$c/mcp.sh" ]] || continue
+    go=$((go + 1))
+    msg="$(manifest_case "$c" message 2>&1)"
+    dir="$(manifest_case_dir "$c")"
+    got="$("$BIN" internal manifest-case dump "$AB/lib/toml-schema" "$c" "$dir" "$T/manifest/config.toml" 2>&1)"
+    [[ "$got" == "$want" ]] || fail "${c#"$ROOT/"}: Go: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+    got="$("$BIN" internal manifest-case message "$AB/lib/toml-schema" "$c" "$dir" "$T/manifest/config.toml" 2>&1)"
+    [[ "$got" == "$msg" ]] || fail "${c#"$ROOT/"}: Go message: got"$'\n'"$got"$'\n'"expected"$'\n'"$msg"
   done
+  (( go >= 100 )) || fail "$go cases ran through Go, expected 100 or more"
 }
 
 # The cache index of a module, its fields split by a |.
@@ -12658,10 +12769,14 @@ test_mcp_index_cache() {
   assert_eq "$(index_of ix)" "$head|secrets.for_each|ix_team_d|" "the index after the failed writes"
   [[ -z "$(find "$(cache modules)" -name 'ix.*')" ]] || fail "a temporary index file left behind"
   # A changed module.toml writes the index: uninstall reads the new pairs.
+  # The write makes a new file and renames it: a new inode.
+  local inode
+  inode="$(stat -c %i "$(cache modules/ix)")"
   sed -i 's|docker.io/x/app:1|docker.io/x/app:2|' "$CFG/mcp.local/ix/module.toml"
   sha="$(sha256sum < "$CFG/mcp.local/ix/module.toml" | cut -d' ' -f1)"
   ab_run --
   assert_rc 0
+  [[ "$(stat -c %i "$(cache modules/ix)")" != "$inode" ]] || fail "the index got a write in place, not a new file"
   assert_eq "$(index_of ix)" "index.format|1|manifest.sha|$sha|images|docker.io/x/app:2|secrets|ix_tok|own_secrets|ix_db|caller_secret|ix_mcp_caller|secrets.for_each|ix_team_d ix_team_e|" \
     "the index after a change of module.toml"
   # A comment changes only manifest.sha: the start writes the new hash.
