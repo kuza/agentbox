@@ -17,8 +17,8 @@ import (
 // The tests of seam 1 (tests/run.sh, test_mcp_git_*) own most rules of
 // this package. The tests here help the work on the package. Some rules
 // have only a test here, because seam 1 cannot reach them in a stable
-// way: the timeout of git, a process that git leaves, the environment of
-// git, and a fault of the reader of the Manifest.
+// way: the timeout of git, a process that git leaves, and the environment
+// of git.
 
 func TestValuesCheck(t *testing.T) {
 	cases := []struct {

@@ -18,9 +18,9 @@
 //	mcp.git.d/use.lock                         the use lock (package consent)
 //	mcp.git.d/screen/<name>.lock               the screen lock (flock)
 //
-// Until ticket 21, the consent screen and the update screen stay in bash:
-// the sync runs lib/mcp-git-helper.sh for them. Until the runtime moves to
-// Go, the same helper stops what a Module runs (module_remove).
+// The consent screen and the update screen are in screen.go. Until the
+// runtime moves to Go, the sync runs lib/mcp-git-helper.sh to stop what a
+// Module runs (module_remove).
 package gitsource
 
 import (

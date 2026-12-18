@@ -1,7 +1,6 @@
 package gitsource
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -313,7 +312,7 @@ func inSetting(list, name string) bool {
 	return re.MatchString("," + list + ",")
 }
 
-// --- The bash helper (until tickets 21 and 26) -------------------------------
+// --- The bash helper (until ticket 26) ---------------------------------------
 
 // helper gives the command of lib/mcp-git-helper.sh with args.
 func (s *Sync) helper(args ...string) *exec.Cmd {
@@ -338,15 +337,23 @@ func (s *Sync) moduleRemove(key string) {
 // --- Pending versions, skips and the screens ---------------------------------
 
 // pendingLoad checks the Manifest of the pending version of <name>
-// (mcp_git_pending_load). No code of the Module runs. true: the declared
-// view is complete. A Manifest that fails a check refuses the Module, for
+// (mcp_git_pending_load), as pendingModule.
+func (s *Sync) pendingLoad(name string) bool {
+	_, ok := s.pendingModule(name)
+	return ok
+}
+
+// pendingModule checks the Manifest of the pending version of <name>, and
+// gives the Module. No code of the Module runs. true: the declared view
+// is complete. A Manifest that fails a check refuses the Module, for
 // example a literal one-label .domain or a newer format. Then the pending
 // version goes, and the next start fetches again. For each other failure
 // (for example a fault of the reader), the pending version stays. After a
 // signal: false, with no warning. The caller holds the write lock.
-func (s *Sync) pendingLoad(name string) bool {
+func (s *Sync) pendingModule(name string) (*manifest.Module, bool) {
 	dir := s.pendingDir(name)
 	status, why, code := 0, "", ""
+	var m *manifest.Module
 	switch {
 	case !sources.IsFile(filepath.Join(dir, "module.toml")) && sources.IsFile(filepath.Join(dir, "mcp.sh")):
 		// A module with only mcp.sh has the old format (mcp_old_format).
@@ -354,7 +361,8 @@ func (s *Sync) pendingLoad(name string) bool {
 	case !sources.IsFile(filepath.Join(dir, "module.toml")):
 		status, why = 4, dir+"/module.toml: no such file"
 	default:
-		m, err := manifest.Load(os.DirFS(dir), manifest.Source{Name: name, Origin: manifest.Git, Dir: dir, SchemaDir: s.schemaDir()})
+		var err error
+		m, err = manifest.Load(os.DirFS(dir), manifest.Source{Name: name, Origin: manifest.Git, Dir: dir, SchemaDir: s.schemaDir()})
 		switch {
 		case err != nil:
 			status, why = 3, dir+"/module.toml: the reader of the manifest failed"
@@ -364,10 +372,10 @@ func (s *Sync) pendingLoad(name string) bool {
 		}
 	}
 	if status == 0 {
-		return true
+		return m, true
 	}
 	if s.stopped() {
-		return false
+		return nil, false
 	}
 	s.asked = true
 	r, _ := consent.ReadRecord(s.record(name, "pending"))
@@ -375,7 +383,7 @@ func (s *Sync) pendingLoad(name string) bool {
 	why = shown(why, 400)
 	if status != 2 {
 		s.warn("cannot read the pending version of module '%s' (%s): it waits", name, why)
-		return false
+		return nil, false
 	}
 	if code == "newer-format" {
 		// The problem text of format 2 already gives the advice.
@@ -389,7 +397,7 @@ func (s *Sync) pendingLoad(name string) bool {
 	}
 	removeFile(s.record(name, "pending"))
 	os.RemoveAll(dir)
-	return false
+	return nil, false
 }
 
 // skipped is true when you skipped the pending version of <name> (the
@@ -539,10 +547,11 @@ func (s *Sync) consentAsk(name string) {
 	if old == "" && lexists(filepath.Join(s.linkDir(), name)) {
 		choices = "y/N"
 	}
-	if !s.pendingLoad(name) {
+	m, ok := s.pendingModule(name)
+	if !ok {
 		return
 	}
-	reply, ok := s.screen(name, old, choices, r)
+	reply, ok := s.screen(name, old, choices, r, m)
 	if !ok || s.stopped() {
 		return
 	}
@@ -579,56 +588,6 @@ func (s *Sync) consentAsk(name string) {
 		return
 	}
 	s.install(name, tree, commit, r["URL"], r["SUBDIR"], false)
-}
-
-// screen runs the screen of the helper (mcp_git_screen of
-// lib/mcp-git.sh), with the write lock. The helper reads the declared
-// views, and then writes "ready" on its file descriptor 3: the sync
-// releases the write lock. Then the helper shows the screen and the
-// prompt, and writes the answer on file descriptor 3. A signal goes to
-// the helper. ok false: the helper showed no screen.
-func (s *Sync) screen(name, old, choices string, r consent.Record) (reply string, ok bool) {
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		s.asked = true
-		s.warn("cannot show the consent screen of module '%s': %v", name, err)
-		return "", false
-	}
-	menu := ""
-	if s.Menu {
-		menu = "1"
-	}
-	cmd := s.helper("screen", name, menu, choices, old, r["URL"], r["SUBDIR"], r["COMMIT"], r["TREE"])
-	cmd.Stdin = os.Stdin
-	cmd.ExtraFiles = []*os.File{pw}
-	if err := s.start(cmd, false); err != nil {
-		pr.Close()
-		pw.Close()
-		if !errors.Is(err, errStopped) {
-			s.asked = true
-			s.warn("cannot show the consent screen of module '%s': %v", name, err)
-		}
-		return "", false
-	}
-	pw.Close()
-	in := bufio.NewReader(pr)
-	line, err := in.ReadString('\n')
-	ready := err == nil && line == "ready\n"
-	if ready {
-		s.unlock()
-		s.asked = true
-		reply, _ = in.ReadString('\n')
-		reply = strings.TrimSuffix(reply, "\n")
-	}
-	pr.Close()
-	_ = cmd.Wait()
-	s.ended()
-	if !ready {
-		// The helper gave the reason.
-		s.asked = true
-		return "", false
-	}
-	return reply, true
 }
 
 // --- The sync ----------------------------------------------------------------

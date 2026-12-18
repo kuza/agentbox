@@ -1845,7 +1845,8 @@ test_mcp_git_consent_screen() {
     tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'n\n'
   }
-  # The start flushes the input before the question (mcp_git_flush_input):
+  # The start flushes the input before the question (flushInput,
+  # internal/gitsource/screen.go):
   # an answer typed before the question goes. Thus the answer comes only
   # after the question.
   consent_no() {
@@ -1891,6 +1892,21 @@ test_mcp_git_consent_screen() {
   assert_rc 0
   assert_out "  code: +none \\(no mcp\\.sh\\)"
   assert_no_out "runs code on the host"
+  # A "y" typed with no Enter before the question goes too: the flush
+  # turns off the line mode. Then the answer "n" is a no, not "yn". After
+  # the start, the terminal has its modes again (echo and line mode).
+  consent_partial() {
+    printf 'y'
+    tty_wait "allow module 'jira'\\? \\[" || return 0
+    printf 'n\n'
+  }
+  TTY_PRE="stty -g > '$T/stty-before'; " TTY_POST="stty -g > '$T/stty-after'" TTY_FEED=consent_partial \
+    tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "MCP module 'jira' waits for your consent"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after a y with no Enter and the answer n"
+  [[ -s "$T/stty-before" ]] || fail "no terminal modes before the start"
+  assert_eq "$(cat "$T/stty-after" 2>/dev/null)" "$(cat "$T/stty-before" 2>/dev/null)" "the terminal modes after the start"
 }
 
 # A change in the pending directory between the screen and the yes stops
@@ -2027,7 +2043,8 @@ main_pid() {
 
 # The answers to the prompt: Enter and the end of the input (Ctrl-D) mean
 # no. Ctrl-C at the prompt also means no, also when "y" comes after it,
-# and it stops the start with status 130. The pending version stays.
+# and it stops the start at once with status 130. The pending version
+# stays.
 test_mcp_git_consent_answers() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -2064,6 +2081,21 @@ test_mcp_git_consent_answers() {
   [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after Ctrl-C"
   grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after Ctrl-C"
   flock -n "$d/lock" true || fail "the write lock is held after the stop"
+  # Ctrl-C ends the prompt at once, also when no more input comes: the
+  # input stays open, and the start stops within 5 seconds.
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending" "$T/stopped-soon"
+  consent_feed() {
+    local i
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
+    printf '\x03'
+    for i in $(seq 50); do
+      if grep -q "agentbox: stopped" "$T/out"; then touch "$T/stopped-soon"; break; fi
+      sleep 0.1
+    done
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 130
+  [[ -e "$T/stopped-soon" ]] || fail "the prompt did not end at once after Ctrl-C"
   # SIGTERM to the main process at the prompt: the prompt ends with no
   # input, and the start stops with status 143.
   rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
@@ -2194,8 +2226,9 @@ git_lists() {
 # screen, also when that start stops (Ctrl-Z; SIGSTOP in the test). A
 # second start runs to its end with no wait. A third start at a terminal
 # shows no screen of the same module, and does not wait. After the yes,
-# the first start takes the lock again and installs. Before the prompt,
-# the screen reads the pending version under the write lock.
+# the first start takes the lock again and installs. (The Go test
+# TestScreenReadsInstalledUnderLock shows that the screen reads the view
+# of the installed version under the write lock.)
 test_mcp_git_prompt_lock_free() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -2225,15 +2258,8 @@ test_mcp_git_prompt_lock_free() {
     sleep 0.3
     printf 'y\n'
   }
-  # The screen reads the pending version under the write lock: the sync
-  # keeps it until the screen has its views ("ready").
-  printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *manifest-load*pending/jira) sleep 0.3; if flock -n '$d/lock' true; then echo free; else echo held; fi >> '$T/view-lock' ;; esac" \
-    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
-  chmod +x "$T/binary-wrapper"
-  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
   assert_rc 0
-  assert_eq "$(sort -u "$T/view-lock" 2>/dev/null)" held "the write lock while the screen reads the pending version"
   [[ -e "$T/lock-free" ]] || fail "the write lock is held at the prompt"
   [[ "$(cat "$T/rc2" 2>/dev/null)" == 0 ]] \
     || fail "the second start: status $(cat "$T/rc2" 2>/dev/null)"$'\n'"$(sed 's/^/      | /' "$T/out2" 2>/dev/null)"
@@ -2543,8 +2569,9 @@ test_mcp_git_lock_wait_signal() {
 }
 
 # A failure of the Go reader of the manifest keeps the pending version.
-# Here mcp_load of the screen (mcp_git_screen) gets status 3: the pending
-# version waits, and a later start shows the consent screen.
+# Here the reader cannot read the schema of the manifest (status 3) when
+# the sync checks the pending version for the screen: the pending version
+# waits, and a later start shows the consent screen.
 test_mcp_git_consent_reader_failure_keeps_pending() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -2553,15 +2580,13 @@ test_mcp_git_consent_reader_failure_keeps_pending() {
   remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"'
   git_source jira 'url = "https://git.test/jira"'
   config "AB_MCP=jira"
-  printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *manifest-load*pending/jira) echo 'reader fault' >&2; exit 1 ;; esac" \
-    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
-  chmod +x "$T/binary-wrapper"
-  TTY_FEED="" tty_run 'y\n' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
+  mv "$AB/lib/toml-schema/manifest.toml" "$T/manifest-schema.toml"
+  TTY_FEED="" tty_run 'y\n' AB_WARNINGS_ASK=0 --
   assert_rc 0
   assert_out "agentbox: warning: cannot read the pending version of module 'jira' \\(.*/pending/jira/module\\.toml: the reader of the manifest failed\\): it waits"
   assert_no_out "asks for your consent|does not install"
   [[ -d "$d/pending/jira" && -f "$d/records/jira.pending" ]] || fail "no pending version after a failure of the reader"
+  mv "$T/manifest-schema.toml" "$AB/lib/toml-schema/manifest.toml"
   TTY_FEED="" tty_run '\p\p\py\n' AB_WARNINGS_ASK=0 --
   assert_rc 0
   [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed after the yes"$'\n'"$(sed 's/^/      | /' "$T/out")"
@@ -2787,42 +2812,6 @@ test_mcp_git_source_change() {
   [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the refused update of an earlier start stays"
 }
 
-# A signal while the start reads the manifest of the installed version for
-# the update screen stops the start before the screen. The update waits.
-test_mcp_git_update_signal() {
-  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
-  setup "${FUNCNAME[0]}"
-  local d="$CFG/mcp.git.d" c1 c2
-  git_remote jira
-  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
-  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
-  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
-  remote_install jira "$c1"
-  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
-  config "AB_MCP=jira"
-  # The wrapper of the binary waits at the read of the installed manifest.
-  printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *versions/jira*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
-    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
-  chmod +x "$T/binary-wrapper"
-  touch "$T/pause"
-  consent_feed() {
-    local pid i
-    for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
-    pid="$(main_pid "$AB/run.sh")"
-    [[ -n "$pid" ]] && kill -TERM "$pid"
-    sleep 0.5
-    touch "$T/go"
-    sleep 3
-  }
-  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
-  assert_rc 143
-  [[ -e "$T/paused" ]] || fail "the start did not read the installed manifest"
-  assert_out "agentbox: stopped"
-  assert_no_out "asks for your consent|allow the update"
-  [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after the signal"
-}
-
 # The update screen at a terminal shows these:
 #   - the full change of module.toml, with each control character in its
 #     visible form (a tab and a carriage return pass the TOML reader);
@@ -2955,6 +2944,237 @@ LESSSECURE=1
   ab_run --
   assert_rc 0
   assert_no_out "git clone|waits for your consent|source file changed"
+}
+
+# --- The screens byte by byte -------------------------------------------------
+# The consent screen and the update screen keep their text byte by byte.
+# Each test shows a screen and compares it with tests/golden/screen-<case>.
+# The golden files came from the screens in bash, before the move to Go
+# (ticket 21). If a change of a screen is on purpose, do these steps:
+#   1. Write the golden files again:
+#      GOLDEN_UPDATE=1 bash tests/run.sh mcp_git_screen_golden
+#   2. Read the diff of tests/golden/screen-*.
+#   3. Name each change in the ticket.
+
+# screen_check <case> [<value> <mark>]...: the screen in the last output
+# against tests/golden/screen-<case>. The screen starts at the empty line
+# before "asks for your consent" and ends with the question. In agentbox
+# setup, the prompt "> " of the menu is on that line: it goes. Each <value>
+# (a path or an id that changes from run to run) becomes its <mark>. $T
+# becomes <T>. The carriage returns of the terminal go.
+screen_check() {
+  local case="$1" want="$ROOT/tests/golden/screen-$1" got="$T/screen-$1" prog="" v
+  shift
+  while (( $# >= 2 )); do
+    v="$(printf '%s' "$1" | sed 's/[][\\.*^$|/]/\\&/g')"
+    prog+="s/$v/$2/g;"
+    shift 2
+  done
+  v="$(printf '%s' "$T" | sed 's/[][\\.*^$|/]/\\&/g')"
+  prog+="s/$v/<T>/g"
+  tr -d '\r' < "$T/out" | awk '
+    !on && /asks for your consent/ { on = 1; sub(/^> $/, "", prev); print prev }
+    on && match($0, /allow (the update of )?module .*[?] \[[yNs\/]*\] /) { print substr($0, 1, RSTART + RLENGTH - 1); exit }
+    on { print }
+    { prev = $0 }' | sed "$prog" > "$got"
+  if [[ "${GOLDEN_UPDATE:-}" == 1 ]]; then
+    cp "$got" "$want"
+  elif ! diff -u "$want" "$got" > "$T/screen.diff"; then
+    fail "the screen differs from tests/golden/screen-$case (-golden, +screen):"$'\n'"$(sed 's/^/      | /' "$T/screen.diff")"
+  fi
+}
+
+# screen_no: a TTY_FEED for the screen tests. It waits for the question
+# of module jira (the consent or the update), and answers no.
+screen_no() {
+  tty_wait "allow (the update of )?module 'jira'\\? \\[" || return 0
+  printf 'n\n'
+}
+
+# The consent screen of a start, in a subdir: the description, each kind
+# of server and egress host, the secrets, the own secrets, two images and
+# the code. The question has the choice "s".
+test_mcp_git_screen_golden_consent() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c
+  git_remote jira mods/jira
+  remote_manifest "$GIT_REMOTE/mods/jira" 'format = 1' 'description = "Jira – a tool"' \
+    'egress = ["plain.example", ".atlassian.example", "10.1.2.3", "api.example:8443", "{URL.hostport}", ".{HOST}"]' \
+    'own_secrets = ["own_a", "own_b"]' \
+    '[settings.URL]' 'required = true' 'check = "url"' \
+    '[settings.HOST]' 'check = "name"' \
+    '[settings.SITES]' 'list = true' 'check = "name"' \
+    '[secrets.tok]' 'help = "The token"' \
+    '[secrets."pat_{item}"]' 'for_each = "SITES"' \
+    '[images]' 'app = "docker.io/acme/jira:1"' 'db = "docker.io/library/postgres:16"' \
+    '[[servers]]' 'url = "{URL.base}/mcp"' 'caller = true' \
+    '[[servers]]' 'name = "{item}"' 'url = "https://{item}.example/mcp"' 'for_each = "SITES"'
+  c="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "mods/jira"'
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check consent "${c:0:7}" "<C>"
+}
+
+# The consent screen of "Allow this module" in the state "no consent", in
+# agentbox setup: a module with no code, the line "a yes replaces", and no
+# choice "s".
+test_mcp_git_screen_golden_no_consent() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local d="$CFG/mcp.git.d" c tree
+  git_remote jira
+  git -C "$GIT_REMOTE" rm -q mcp.sh
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  c="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  remote_install jira "$c"
+  rm -f -- "$d/records/jira.$tree.consent"
+  git_source jira 'url = "https://git.test/jira"'
+  setup_run_tty "a $(setup_entry jira)\nn\nq\n"
+  assert_rc 0
+  screen_check no-consent "${c:0:7}" "<C>"
+}
+
+# update_screen_remote: the fake remote of the update screen tests. The
+# installed version has no code; the update adds mcp.sh, a line with a
+# carriage return, a tab, a long line, a server, an egress host, a secret
+# and an image, and removes a server, an egress host and a secret. C1 and
+# C2 are the two commits, V the installed version directory.
+update_screen_remote() {
+  local long
+  printf -v long '%0450d' 0
+  git_remote jira
+  mv "$GIT_REMOTE/mcp.sh" "$T/mcp.sh"
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = ["old.example"]' '[secrets.old]' \
+    '[[servers]]' 'url = "https://jira.example/mcp"'
+  C1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  mv "$T/mcp.sh" "$GIT_REMOTE/mcp.sh"
+  printf '%s\r\n' 'format = 1' > "$GIT_REMOTE/module.toml"
+  printf '%s\n' $'# a note\twith a tab' "# long ${long}END" 'egress = [".atlassian.example", "{URL.hostport}"]' \
+    '[settings.URL]' 'check = "url"' '[secrets.tok]' \
+    '[images]' 'app = "docker.io/acme/jira:1"' '[[servers]]' 'url = "https://jira2.example/mcp"' \
+    '[[servers]]' 'name = "long"' "url = \"https://long.example/${long}\"" >> "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  C2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$C1"
+  V="$GIT_VDIR"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$C2\""
+  config "AB_MCP=jira"
+  secrets git_jira_old git_jira_tok
+}
+
+# The update screen at a start, directly, through the pager (a stub of
+# less), with a less that cannot start, and in "Allow the update" of
+# agentbox setup: the same bytes.
+test_mcp_git_screen_golden_update() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  update_screen_remote
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" > '$T/less-args'" 'exec cat' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  TTY_PRE="stty rows 60 cols 40; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -e "$T/less-args" ]] || fail "no pager"
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+  # A less that cannot start (its interpreter does not exist): the text
+  # goes directly to the terminal.
+  printf '%s\n' '#!/nonexistent/sh' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  TTY_PRE="stty rows 60 cols 40; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+  rm -f -- "$T/bin/less"
+  setup_run_tty "a $(setup_entry jira)\nn\nq\n"
+  assert_rc 0
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+}
+
+# The update screen when the manifest of the installed version cannot be
+# read: each item of the update shows as added, and a line says why. The
+# update removes the code.
+test_mcp_git_screen_golden_update_unread() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c1 c2 v
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git -C "$GIT_REMOTE" rm -q mcp.sh
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = ["new.example"]' '[[servers]]' 'url = "https://jira.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  v="$GIT_VDIR"
+  ln -s module.toml "$v/link"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update-unread "$v" "<V>" "${c1:0:7}" "<C1>" "${c2:0:7}" "<C2>"
+}
+
+# The update screen when module.toml does not change: only mcp.sh does.
+test_mcp_git_screen_golden_update_same() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c1 c2 v
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  echo "# changed" >> "$GIT_REMOTE/mcp.sh"
+  remote_commit "$GIT_REMOTE"
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  v="$GIT_VDIR"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update-same "$v" "<V>" "${c1:0:7}" "<C1>" "${c2:0:7}" "<C2>"
+}
+
+# The pager shows the update screen only when the screen needs more rows
+# than the terminal has. Each line needs one row for each full or part
+# width of the terminal, by its characters (not bytes). The screen needs
+# 2 more rows: the question and the line after it.
+test_mcp_git_screen_pager_rows() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c1 c2 x need=2 cols=150 e
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  # 100 characters of 2 bytes: one row of 150 columns by the characters,
+  # but two rows by the bytes.
+  printf -v e '%100s' ''
+  printf '%s\n' 'format = 1' "# ${e// /é}" '[[servers]]' 'url = "https://jira.example/mcp"' > "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols $cols; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  # The rows of the lines of the pager: from the first line of the screen
+  # to the line "a yes replaces".
+  while IFS= read -r x; do
+    x="$(LC_ALL=C.UTF-8 bash -c 'printf %s "${#1}"' - "$x")"
+    (( need += x > cols ? (x + cols - 1) / cols : 1 ))
+  done < <(tr -d '\r' < "$T/out" | sed -n '/asks for your consent/,/a yes replaces/p')
+  assert_out "^    \\+# (é){100}[[:cntrl:]]?$"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" > '$T/less-args'" 'exec cat' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  TTY_PRE="stty rows $need cols $cols; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "asks for your consent"
+  [[ ! -e "$T/less-args" ]] || fail "the pager ran on $need rows for a screen of $need rows"
+  TTY_PRE="stty rows $(( need - 1 )) cols $cols; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -e "$T/less-args" ]] || fail "no pager on $(( need - 1 )) rows for a screen of $need rows"
 }
 
 # git_log_wrap: a git in $T/bin that writes each call into $T/git-calls,
@@ -9315,7 +9535,8 @@ test_uninstall_asks() {
 # <input> waits a second before the rest, as a person would (agent_login
 # reads on what comes right after a token). TTY_PRE is shell code that
 # runs on the terminal before run.sh, for example "stty tostop; ".
-# TTY_FEED is the name of a function that types the input in place of
+# TTY_POST is shell code that runs on the terminal after run.sh. RC stays
+# the status of run.sh. TTY_FEED is the name of a function that types the input in place of
 # <input>: it can wait for a question with tty_wait, and change files
 # before it answers.
 tty_run() {
@@ -9332,7 +9553,7 @@ tty_run() {
       part="${input%%\\p*}"; printf '%b' "$part"; sleep 1; input="${input#*\\p}"
     done
     printf '%b' "$input"; } | timeout 60 script -qec "${TTY_PRE:-}$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
-      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 ${envs[@]+"${envs[@]}"} bash "$AB/run.sh" "$REPO" "$@")" /dev/null \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 ${envs[@]+"${envs[@]}"} bash "$AB/run.sh" "$REPO" "$@")${TTY_POST:+; rc=\$?; $TTY_POST; exit \$rc}" /dev/null \
       > "$T/out" 2>&1
   RC=$?
 }

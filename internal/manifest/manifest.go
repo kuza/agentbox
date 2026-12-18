@@ -200,6 +200,9 @@ func (m *Module) OwnerKey() string {
 	return m.name
 }
 
+// Description gives the description of the Manifest, or "".
+func (m *Module) Description() string { return m.description }
+
 // Tree gives the git tree id of the files that Load read. It is empty when
 // the directory has a link or another entry that is not a file or a
 // directory.

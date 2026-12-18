@@ -1,0 +1,12 @@
+
+agentbox: MCP module 'jira' from git asks for your consent:
+  origin:       https://git.test/jira, commit <C>
+  servers:
+    jira: https://jira.example/mcp
+  egress hosts: none
+  secrets:      none
+  images:       none
+  code:         none (no mcp.sh)
+  files:        <T>/home/.config/agentbox/mcp.git.d/pending/jira
+agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module 'jira' until you start that session again.
+agentbox: allow module 'jira'? [y/N] 

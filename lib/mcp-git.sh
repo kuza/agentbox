@@ -20,9 +20,9 @@
 # version whose files are gone. It fetches a module that is not installed,
 # whose source changed, or that has a new version (the update check), into
 # its pending directory. At a terminal it shows the consent screen or the
-# update screen (mcp_git_screen, through lib/mcp-git-helper.sh). A yes
-# installs the version that the screen showed. Then the start holds the
-# use lock (mcp_git_use_hold) until mcp_write_configs ends.
+# update screen (internal/gitsource/screen.go). A yes installs the version
+# that the screen showed. Then the start holds the use lock
+# (mcp_git_use_hold) until mcp_write_configs ends.
 #
 # The data on disk, in AB_HOME (USER_MCP_GIT_DIR, USER_MCP_GIT_DATA):
 #
@@ -476,303 +476,14 @@ mcp_git_skipped() {  # <name>
     && "${skip[URL]-}" == "${pend[URL]-}" && "${skip[SUBDIR]-}" == "${pend[SUBDIR]-}" ]]
 }
 
-# --- The variables of the locks and the screen --------------------------------
+# --- The locks ---------------------------------------------------------------
 
 # The file descriptor of the write lock while mcp_git_add holds it.
 MCP_GIT_LOCK_FD=""
-# The status of a signal that the screen got (130 SIGINT, 143 SIGTERM, 129
-# SIGHUP), else empty. The traps of mcp_git_screen set it. The prompt and
-# the pager look at it, and stop.
-MCP_GIT_SIGNAL=""
-
-# --- The consent screen and the update screen ---------------------------------
-
-# The visible form of each <text> (mcp_shown_into, at most <max>
-# characters, and "..." after a cut), joined with a space, into the
-# variable t of the caller. "none" if there is no <text>.
-mcp_git_shown_list() {  # <max> <text>...
-  local u max="$1"
-  local -a list=()
-  shift
-  for u in "$@"; do
-    mcp_shown_into u "$u" "$max" || u+="..."
-    list+=("$u")
-  done
-  t="${list[*]:-none}"
-}
-
-# The egress host <i> of the declared view, with its warnings, as the
-# screens show it, into the variable t of the caller. The variable n of the
-# caller gets the warnings only, or nothing.
-mcp_git_egress_line() {  # <i>
-  local h w u
-  local -a marks=()
-  mcp_shown_into h "${MCP_DECL_EGRESS[$1]}" 200 || h+="..."
-  if [[ -n "${MCP_DECL_EGRESS_FROM[$1]}" ]]; then
-    marks+=("from setting ${MCP_DECL_EGRESS_FROM[$1]// /, }: the value of the setting gives the host and the port")
-  fi
-  for w in ${MCP_DECL_EGRESS_WARN[$1]}; do
-    case "$w" in
-      domain) u="${h#.}"; marks+=("allows each host under ${u%%:*}") ;;
-      ip) marks+=("an IP address") ;;
-      port) marks+=("port ${h##*:}, not 443") ;;
-    esac
-  done
-  t="$h"
-  n=""
-  if (( ${#marks[@]} )); then
-    printf -v u '%s; ' "${marks[@]}"
-    n="${u%; }"
-    t+=": $n"
-  fi
-}
-
-# The declared view (mcp_load --declared) as items for the summary of the
-# update screen, into the array <items>. The items are "server <name>:
-# <url>", "egress host <host>", "secret <name>" and "image <name>". The
-# text is raw: the screen makes it visible. <notes> gets the warnings of
-# each egress host (mcp_git_egress_line), by the item.
-mcp_git_view_items() {  # <items> <notes>
-  local -n _mvi_out="$1" _mvi_notes="$2"
-  local i x t n
-  _mvi_out=()
-  _mvi_notes=()
-  for i in "${!MCP_DECL_SERVER_NAME[@]}"; do
-    x="server ${MCP_DECL_SERVER_NAME[i]}: ${MCP_DECL_SERVER_URL[i]}"
-    [[ -z "${MCP_DECL_SERVER_FOR_EACH[i]}" ]] || x+=" (one server for each item of ${MCP_DECL_SERVER_FOR_EACH[i]})"
-    [[ -z "${MCP_DECL_SERVER_CALLER[i]}" ]] || x+=" (with a caller token)"
-    _mvi_out+=("$x")
-  done
-  for i in "${!MCP_DECL_EGRESS[@]}"; do
-    x="egress host ${MCP_DECL_EGRESS[i]}"
-    _mvi_out+=("$x")
-    mcp_git_egress_line "$i"
-    _mvi_notes[$x]="$n"
-  done
-  for x in ${MCP_DECL_SECRETS[@]+"${MCP_DECL_SECRETS[@]}"} ${MCP_OWN_SECRETS[@]+"${MCP_OWN_SECRETS[@]}"}; do
-    _mvi_out+=("secret $x")
-  done
-  for x in ${MCP_IMAGES[@]+"${MCP_IMAGES[@]}"}; do
-    _mvi_out+=("image $x")
-  done
-}
-
-# The origin of a record (the associative array <record>) as the screens
-# show it, into the variable t of the caller. The origin has the URL, the
-# short commit and the directory.
-mcp_git_record_origin() {  # <record>
-  local -n _mro_r="$1"
-  local sub commit="${_mro_r[COMMIT]-}"
-  mcp_shown_into t "${_mro_r[URL]-}" 200 || t+="..."
-  mcp_shown_into sub "${_mro_r[SUBDIR]-}" 200 || sub+="..."
-  [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] || t+=", commit ${commit:0:7}"
-  t+="${sub:+, directory $sub}"
-}
-
-# Prints <line>... to stderr. The lines are in their visible form
-# already. If they need more rows of the terminal than it has, a pager
-# shows them. A long line needs more than one row: the terminal wraps it.
-# The pager is less with these options:
-#   - -X: the text stays on the terminal after the pager ends.
-#   - -K: Ctrl-C ends the pager. The trap of the sync also gets Ctrl-C, so
-#     the start stops (status 130).
-#   - -P: the prompt of less says how to end it (q).
-# The pager gets no -R. Each LESS* variable of the environment goes, and
-# the code sets only LESSSECURE, the lesskey files (/dev/null) and
-# LESSHISTFILE. LESSSECURE stops the commands of less that run a program.
-# The pager runs in the background, and the start waits for it. Thus a
-# signal (MCP_GIT_SIGNAL) ends it at once.
-mcp_git_pager() {  # <line>...
-  local rows="" cols="" pid x need=2
-  read -r rows cols < <(stty size 2>/dev/null) || rows=""
-  if [[ "$rows" =~ ^[1-9][0-9]*$ && "$cols" =~ ^[1-9][0-9]*$ ]]; then
-    for x in "$@"; do
-      (( need += ${#x} > cols ? (${#x} + cols - 1) / cols : 1 ))
-    done
-  fi
-  if [[ ! "$rows" =~ ^[1-9][0-9]*$ ]] || (( need <= rows )) || ! command -v less >/dev/null; then
-    (( ! $# )) || printf '%s\n' "$@" >&2
-    return 0
-  fi
-  (
-    for x in $(compgen -A export -X '!LESS*'); do unset "$x"; done
-    export LESSSECURE=1 LESSKEY=/dev/null LESSKEY_SYSTEM=/dev/null LESSKEYIN=/dev/null \
-           LESSKEYIN_SYSTEM=/dev/null LESSHISTFILE=-
-    exec less -K -X '-Psagentbox -- press q to end this screen, then answer the question'
-  ) < <(printf '%s\n' "$@") >&2 &
-  pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
-    wait "$pid" 2>/dev/null || true
-    [[ -z "${MCP_GIT_SIGNAL:-}" ]] || kill -TERM "$pid" 2>/dev/null || true
-  done
-}
-
-# Prints the update screen of module <name> to stderr (design 7). These
-# are the arguments:
-#   - <old>: the directory of the installed version;
-#   - <installed>: its install record;
-#   - <record>: the record of the pending version;
-#   - <old items>: the declared view of the installed version
-#     (mcp_git_view_items).
-# The view of the pending version comes from mcp_git_screen. The
-# screen shows:
-#   - the full change of module.toml (diff -u), with no colors, each line
-#     whole and in its visible form;
-#   - the two origins;
-#   - the summary: the servers, egress hosts, secrets and images that the
-#     update adds (+) or removes (-);
-#   - the code, the pending directory and a command to read the change of
-#     the files;
-#   - the warning that a session that runs loses the servers of the module.
-# If the screen needs more rows than the terminal has, a pager shows it
-# (mcp_git_pager).
-mcp_git_update_screen() {  # <name> <old> <installed> <record> <old items>
-  local name="$1" old="$2" t x rc=0 out pend a b code
-  local -n _mus_i="$3" _mus_r="$4" _mus_old="$5"
-  local -a new=() scr=() changes=()
-  local -A notes=() seen=()
-  pend="$USER_MCP_GIT_DATA/pending/$name"
-  mcp_git_view_items new notes
-  scr+=("agentbox: an update of MCP module '$name' from git asks for your consent.")
-  out="$(LC_ALL=C diff -u --label installed/module.toml --label update/module.toml \
-           -- "$old/module.toml" "$pend/module.toml" 2>/dev/null)" || rc=$?
-  if (( rc == 0 )); then
-    scr+=("  module.toml:  no change")
-  elif (( rc == 1 )); then
-    scr+=("  the full change of module.toml:")
-    while IFS= read -r x; do
-      mcp_shown_into t "$x"
-      scr+=("    $t")
-    done <<<"$out"
-  else
-    scr+=("  module.toml:  diff cannot compare the two files")
-  fi
-  mcp_git_record_origin _mus_i
-  scr+=("  installed:    $t")
-  mcp_git_record_origin _mus_r
-  scr+=("  update:       $t")
-  for x in ${_mus_old[@]+"${_mus_old[@]}"}; do seen[$x]=old; done
-  for x in ${new[@]+"${new[@]}"}; do
-    if [[ -n "${seen[$x]+x}" ]]; then
-      seen[$x]=both
-    else
-      mcp_shown_into t "$x" 300 || t+="..."
-      changes+=("    + $t${notes[$x]:+: ${notes[$x]}}")
-    fi
-  done
-  for x in ${_mus_old[@]+"${_mus_old[@]}"}; do
-    [[ "${seen[$x]}" == old ]] || continue
-    mcp_shown_into t "$x" 300 || t+="..."
-    changes+=("    - $t")
-  done
-  if (( ${#changes[@]} )); then
-    scr+=("  what the update adds (+) and removes (-):" "${changes[@]}")
-  else
-    scr+=("  what the update adds and removes: no server, egress host, secret or image")
-  fi
-  if [[ -n "$MCP_HAS_CODE" ]]; then
-    code="runs code on the host (mcp.sh), with your rights"
-    [[ -f "$old/mcp.sh" ]] || code+=" (new)"
-    scr+=("  code:         $code")
-  else
-    scr+=("  code:         none (no mcp.sh)")
-  fi
-  printf -v a '%q' "$old"
-  printf -v b '%q' "$pend"
-  scr+=("  files:        $b"
-        "  read the change of the files first: diff -ru $a $b | cat -v"
-        "agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module '$name' until you start that session again.")
-  echo >&2
-  mcp_git_pager "${scr[@]}"
-}
-
-# Prints the consent screen of module <name> to stderr: the origin text, the
-# servers, the egress hosts with their warnings, the secrets, the images,
-# and for a module with code, "runs code on the host" and a command to read
-# the code. If another version of the module is installed (a link), the
-# warning that a session that runs loses the servers of the module. The
-# view comes from mcp_git_screen, the origin from the pending record
-# in the associative array <record>. Each text from the module goes
-# through the rule of terminal text (mcp_shown_into). The names of the
-# settings come from the manifest unit, which checked them.
-mcp_git_consent_screen() {  # <name> <record>
-  local -n _mcs_r="$2"
-  local name="$1" dir t u n i line sub commit
-  dir="$USER_MCP_GIT_DATA/pending/$name"
-  mcp_shown_into t "${_mcs_r[URL]-}" 200 || t+="..."
-  commit="${_mcs_r[COMMIT]-}"
-  mcp_shown_into sub "${_mcs_r[SUBDIR]-}" 200 || sub+="..."
-  {
-    echo
-    echo "agentbox: MCP module '$name' from git asks for your consent:"
-    echo "  origin:       $t, commit ${commit:0:7}${sub:+, directory $sub}"
-    if [[ -n "$MCP_DESCRIPTION" ]]; then
-      mcp_shown_into t "$MCP_DESCRIPTION" 200 || t+="..."
-      echo "  description:  $t"
-    fi
-    echo "  servers:"
-    for i in "${!MCP_DECL_SERVER_NAME[@]}"; do
-      mcp_shown_into t "${MCP_DECL_SERVER_NAME[i]}" 100 || t+="..."
-      mcp_shown_into u "${MCP_DECL_SERVER_URL[i]}" 200 || u+="..."
-      line="    $t: $u"
-      [[ -z "${MCP_DECL_SERVER_FOR_EACH[i]}" ]] || line+=" (one server for each item of ${MCP_DECL_SERVER_FOR_EACH[i]})"
-      [[ -z "${MCP_DECL_SERVER_CALLER[i]}" ]] || line+=" (with a caller token)"
-      echo "$line"
-    done
-    if (( ${#MCP_DECL_EGRESS[@]} )); then
-      echo "  egress hosts:"
-    else
-      echo "  egress hosts: none"
-    fi
-    for i in "${!MCP_DECL_EGRESS[@]}"; do
-      mcp_git_egress_line "$i"
-      echo "    $t"
-    done
-    mcp_git_shown_list 100 ${MCP_DECL_SECRETS[@]+"${MCP_DECL_SECRETS[@]}"}
-    echo "  secrets:      $t"
-    if (( ${#MCP_OWN_SECRETS[@]} )); then
-      mcp_git_shown_list 100 "${MCP_OWN_SECRETS[@]}"
-      echo "  own secrets:  $t (the code of the module makes them)"
-    fi
-    mcp_git_shown_list 200 ${MCP_IMAGES[@]+"${MCP_IMAGES[@]}"}
-    echo "  images:       $t"
-    printf -v t '%q' "$dir"
-    if [[ -n "$MCP_HAS_CODE" ]]; then
-      echo "  code:         runs code on the host (mcp.sh), with your rights. Read it first: cat -v $t/mcp.sh"
-    else
-      echo "  code:         none (no mcp.sh)"
-    fi
-    echo "  files:        $t"
-    if [[ -L "$USER_MCP_GIT_DIR/$name" ]]; then
-      echo "agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module '$name' until you start that session again."
-    fi
-  } >&2
-}
-
-# Removes what the terminal has in its input now, so that a line that you
-# typed before a question cannot answer it. Nothing to do when the input is
-# not a terminal: piped input to agentbox setup holds the answer already.
-mcp_git_flush_input() {
-  local _x
-  [[ -t 0 ]] || return 0
-  while IFS= read -r -s -t 0.05 -n 4096 _x; do :; done
-  return 0
-}
-
-# The declared view of the installed version of module <name> (the link
-# in mcp.git/) as items (mcp_git_view_items). Status 1: mcp_load fails.
-mcp_git_installed_items() {  # <name> <items> <notes>
-  local -a MCP_DIRS=("$USER_MCP_GIT_DIR")
-  mcp_load "$1" --declared >/dev/null 2>&1 || return 1
-  mcp_git_view_items "$2" "$3"
-}
-
-# --- The locks, the cleanup and the install again ----------------------------
 
 # Takes the write lock mcp.git.d/lock (MCP_GIT_LOCK_FD), and waits while
-# another process holds it. While it waits, it looks at MCP_GIT_SIGNAL
-# each second. Nothing to do when this process holds it already. Status 1:
-# no lock, after a signal or with a warning. mcp_git_add uses it. The sync
+# another process holds it. Nothing to do when this process holds it
+# already. Status 1: no lock, with a warning. mcp_git_add uses it. The sync
 # in Go takes the same lock with flock(2) (internal/gitsource).
 mcp_git_lock() {
   local rc=0 tries=0
@@ -786,13 +497,13 @@ mcp_git_lock() {
   (( rc != 75 )) || echo "agentbox: another agentbox process holds the lock $USER_MCP_GIT_DATA/lock: agentbox waits for it" >&2
   # 75: another process holds the lock. Else flock failed: try one more
   # time with no message, and then give the warning.
-  while (( rc )) && [[ -z "${MCP_GIT_SIGNAL:-}" ]] && (( rc == 75 || tries++ < 1 )); do
+  while (( rc )) && (( rc == 75 || tries++ < 1 )); do
     rc=0
     flock -w 1 -E 75 "$MCP_GIT_LOCK_FD" || rc=$?
   done
   (( rc )) || return 0
   mcp_git_unlock
-  [[ -n "${MCP_GIT_SIGNAL:-}" ]] || ab_warn "cannot lock $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
+  ab_warn "cannot lock $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
   return 1
 }
 
@@ -865,84 +576,6 @@ mcp_git_source_gone() {  # <name>
 # The names of the removal that gave their warning at this start (see
 # mcp_init_git, lib/mcp.sh).
 declare -gA MCP_GIT_REMOVED=()
-
-# --- The screen for the sync in Go ----------------------------------------------
-
-# The consent screen or the update screen of the pending version of module
-# <name>, and the prompt. The sync in Go (internal/gitsource) runs it
-# through lib/mcp-git-helper.sh, under the write lock and the screen lock.
-# These are the arguments:
-#   - <menu>: 1 in the items of agentbox setup, else empty;
-#   - <choices>: y/N/s, or y/N in the state "no consent";
-#   - <old tree>: the tree of the installed version with a valid consent,
-#     for the update screen, or empty for the consent screen;
-#   - <url>, <subdir>, <commit> and <tree>: the values of the pending
-#     record that the sync read.
-# First it reads the declared views: the installed version for the
-# summary of the update screen, and the pending version. Then it writes
-# "ready" on file descriptor 3, and the sync releases the write lock: other
-# starts do not wait for the answer. Then the screen and the prompt. It
-# writes the answer on file descriptor 3. The sync does the rest: the
-# skip, the install, and the messages after the answer.
-# The traps set MCP_GIT_SIGNAL: the sync sends its signal here too. Then
-# the read stops within one second, and the pager stops.
-# Status 1: no screen, with a warning. 129, 130 or 143: a signal.
-mcp_git_screen() {  # <name> <menu> <choices> <old tree> <url> <subdir> <commit> <tree>
-  local name="$1" MCP_GIT_MENU="$2" choices="$3" old="" iwhy="" why prompt reply="" part rc=0
-  local -a items=()
-  local -A r=([URL]="$5" [SUBDIR]="$6" [COMMIT]="$7" [TREE]="$8") inst=() notes=()
-  MCP_GIT_SIGNAL=""
-  trap 'MCP_GIT_SIGNAL=130' INT
-  trap 'MCP_GIT_SIGNAL=143' TERM
-  trap 'MCP_GIT_SIGNAL=129' HUP
-  if [[ -n "$4" ]]; then
-    old="$USER_MCP_GIT_DATA/versions/$name.$4"
-    mcp_git_record "$USER_MCP_GIT_DATA/records/$name.$4.install" inst || true
-    # The declared view of the installed version, for the summary. If it
-    # fails (a later agentbox can have stricter rules), the summary
-    # shows each item of the update as added.
-    mcp_git_installed_items "$name" items notes || iwhy="agentbox cannot read the manifest of the installed version"
-    [[ -z "$MCP_GIT_SIGNAL" ]] || return "$MCP_GIT_SIGNAL"
-  fi
-  # The declared view of the pending version. The sync checked it under
-  # the same write lock.
-  local -a MCP_DIRS=("$USER_MCP_GIT_DATA/pending")
-  mcp_load "$name" --declared || rc=$?
-  [[ -z "$MCP_GIT_SIGNAL" ]] || return "$MCP_GIT_SIGNAL"
-  if (( rc )); then
-    mcp_shown_into why "$MCP_PROBLEM" 400 || why+="..."
-    ab_warn "cannot read the pending version of module '$name' ($why): it waits"
-    return 1
-  fi
-  echo ready >&3
-  if [[ -n "$old" ]]; then
-    mcp_git_update_screen "$name" "$old" inst r items
-    [[ -z "$iwhy" ]] || echo "agentbox: $iwhy: the summary shows each item of the update as added" >&2
-    prompt="agentbox: allow the update of module '$name'? [$choices] "
-  else
-    mcp_git_consent_screen "$name" r
-    prompt="agentbox: allow module '$name'? [$choices] "
-  fi
-  [[ "$choices" != y/N/s ]] \
-    || echo "agentbox: s skips this version: no start asks again until a new version comes." >&2
-  mcp_git_flush_input
-  # Not read -p: it shows the prompt only when the input is a terminal.
-  printf '%s' "$prompt" >&2
-  while [[ -z "$MCP_GIT_SIGNAL" ]]; do
-    part=""
-    rc=0
-    IFS= read -r -t 1 part || rc=$?
-    reply+="$part"
-    # Status above 128: the time ran out, read again. Else a line, or the
-    # end of the input.
-    (( rc > 128 )) || break
-  done
-  if [[ -n "$MCP_GIT_SIGNAL" ]]; then
-    echo >&2
-    return "$MCP_GIT_SIGNAL"
-  fi
-  printf '%s\n' "$reply" >&3
-}
 
 # --- The sync ----------------------------------------------------------------
 
