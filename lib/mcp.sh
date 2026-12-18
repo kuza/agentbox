@@ -618,7 +618,7 @@ mcp_init_git() {  # <name>
     "not allowed yet"|"no consent")
       ab_warn "MCP module '$1' ($from) left out of this session: it is not allowed yet;" \
               "run agentbox setup to read it and allow it" ;;
-    # The removal (mcp_git_remove) runs in the sync of a start. Its files
+    # The removal (internal/gitsource) runs in the sync of a start. Its files
     # stay here at agentbox login, or when another start uses them. When
     # the sync gave its warning, only a name clash gets a warning here.
     # A dangling source link stops the removal, and so does a directory

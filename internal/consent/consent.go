@@ -11,7 +11,7 @@
 //	mcp.git.d/records/<name>.<tree>.consent   MODULE, URL, SUBDIR, TREE, COMMIT
 //	mcp.git.d/use.lock                     the use lock
 //
-// This package only reads these files. The bash code writes them, and
+// This package only reads these files. Package gitsource writes them, and
 // their format does not change. The rules are the rules of
 // mcp_git_link_tree, mcp_git_record, mcp_git_pair_ok and
 // mcp_git_consent_ok.

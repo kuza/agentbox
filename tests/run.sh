@@ -1218,13 +1218,35 @@ CASES
   assert_out "MCP module 'jira' left out of this session: $home/mcp-modules\.local\.d/jira\.toml:2: subdir 'a/\.\./b' must not have a '\.\.' part$"
 }
 
+# AB_HOME with "[", "]" and "*" in its path: these are no glob characters
+# for the sync. The start fetches the module, and a later removal finds it.
+test_mcp_git_home_glob_chars() {
+  setup "${FUNCNAME[0]}"
+  local home="$T/h[1]*"
+  git_remote jira
+  mkdir -p "$home/mcp-modules.local.d"
+  printf '%s\n' 'AB_MCP = ["jira"]' > "$home/config.toml"
+  printf '%s\n' 'url = "https://git.test/jira"' > "$home/mcp-modules.local.d/jira.toml"
+  ab_run "AB_HOME=$home" --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': git clone https://git\\.test/jira$"
+  [[ -d "$home/mcp.git.d/pending/jira" && -f "$home/mcp.git.d/records/jira.pending" ]] \
+    || fail "no pending version"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  rm -f -- "$home/mcp-modules.local.d/jira.toml"
+  ab_run "AB_HOME=$home" --
+  assert_rc 0
+  [[ ! -e "$home/mcp.git.d/pending/jira" && ! -e "$home/mcp.git.d/records/jira.pending" ]] \
+    || fail "the removal left the pending version"
+}
+
 # The start fetches a module that is "not installed" into its pending
 # directory and writes the pending record. Nothing runs from it: the
 # start leaves it out as "not allowed yet". The files come from the git
 # objects, with their executable bit, and with no .git. A second start
 # fetches nothing. The ref as a tag, and the subdir in each form. The
-# user has safe.bareRepository=explicit. The sync removes what a stop
-# left in tmp/, and the session starts with the write lock free.
+# user has safe.bareRepository=explicit and a hook in core.hooksPath. The
+# sync removes what a stop left in tmp/. The session starts with the
+# write lock free.
 test_mcp_git_fetch_pending() {
   setup "${FUNCNAME[0]}"
   local d="$CFG/mcp.git.d" commit tree
@@ -1237,6 +1259,11 @@ test_mcp_git_fetch_pending() {
   # A filter of the git config would change each file that it reads.
   git config --file "$T/home/.gitconfig" filter.evil.smudge "sh -c 'touch $T/filter-ran; cat'"
   git config --file "$T/home/.gitconfig" safe.bareRepository explicit
+  # A hook of the git config would run in the clone.
+  mkdir -p "$T/hooks"
+  printf '%s\n' '#!/bin/sh' "touch '$T/hook-ran'" > "$T/hooks/reference-transaction"
+  chmod +x "$T/hooks/reference-transaction"
+  git config --file "$T/home/.gitconfig" core.hooksPath "$T/hooks"
   git_source jira 'url = "https://git.test/jira"' 'subdir = "/mcp//jira/"'
   config "AB_MCP=jira"
   mkdir -p "$d/tmp/fetch.old/repo"
@@ -1257,6 +1284,7 @@ COMMIT=$commit
 TREE=$tree" "the pending record"
   [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
   [[ ! -e "$T/filter-ran" ]] || fail "a filter of the git config ran"
+  [[ ! -e "$T/hook-ran" ]] || fail "a hook of the git config ran"
   assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories"
   [[ ! -e "$CFG/mcp.git/jira" ]] || fail "a link"
   # A second start: the pending version waits, and no fetch runs.
@@ -1580,19 +1608,21 @@ test_mcp_git_fetch_git_status_129() {
   assert_no_out "agentbox: stopped"
 }
 
-# SIGTERM or SIGHUP to the main process of the start only (not to its
-# process group) stops the fetch too, with status 143 or 129.
+# SIGTERM, SIGHUP or SIGINT to the main process of the start only (not to
+# its process group) stops the fetch too, with status 143, 129 or 130.
+# mcp_git_go forwards the signal. "env --default-signal=INT" undoes the
+# ignored SIGINT of a background job.
 test_mcp_git_fetch_term_hup() {
   setup "${FUNCNAME[0]}"
   slow_ssh
   local sig want start pid i
-  for sig in TERM HUP; do
-    if [[ "$sig" == TERM ]]; then want=143; else want=129; fi
+  for sig in TERM HUP INT; do
+    case "$sig" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
     rm -f -- "$T/ssh.pid"
     start=$SECONDS
     : > "$STUB_DIR/calls"
     env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
-      bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+      env --default-signal=INT bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
     pid=$!
     for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
     kill -"$sig" "$pid"
@@ -1600,6 +1630,60 @@ test_mcp_git_fetch_term_hup() {
     wait "$pid" || RC=$?
     assert_fetch_stopped "$want" $(( SECONDS - start ))
   done
+}
+
+# A SIGINT that comes before the Go sync takes the signals (a job in the
+# background starts with SIGINT ignored): mcp_git_go sends the signal
+# again until the sync ends. The start stops at once with 130, and writes
+# "agentbox: stopped" one time. Here a wrapper of the binary sends SIGINT
+# to the start before the sync runs.
+test_mcp_git_signal_at_go_start() {
+  setup "${FUNCNAME[0]}"
+  slow_ssh
+  local start pid
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *'internal git-sync'*) kill -INT \$PPID; sleep 0.5 ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
+  start=$SECONDS
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    AGENTBOX_BINARY="$T/binary-wrapper" timeout 100 env --default-signal=INT bash "$AB/run.sh" "$REPO" \
+    > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 130
+  (( SECONDS - start < 60 )) || fail "the start waited $(( SECONDS - start )) seconds"
+  assert_eq "$(grep -c 'agentbox: stopped' "$T/out")" 1 "the lines \"agentbox: stopped\""
+  [[ "$(grep -v '^ *$' "$T/out" | tail -n1)" == "agentbox: stopped" ]] || fail "the last line: $(tail -n1 "$T/out")"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after the signal"
+  if [[ -s "$T/ssh.pid" ]]; then
+    kill "$(cat "$T/ssh.pid")" 2>/dev/null
+  fi
+  return 0
+}
+
+# Only the Go sync got a signal (for example a pkill of the sync): it
+# exits with 129, 130 or 143. mcp_git_go stops the start with the same
+# status and one "agentbox: stopped". Here a wrapper of the binary gives
+# the status in place of the sync.
+test_mcp_git_go_status_stops() {
+  setup "${FUNCNAME[0]}"
+  local code
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for code in 129 130 143; do
+    printf '%s\n' '#!/bin/sh' \
+      "case \"\$*\" in *'internal git-sync'*) exit $code ;; esac" \
+      "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+    chmod +x "$T/binary-wrapper"
+    ab_run AGENTBOX_BINARY="$T/binary-wrapper" --
+    assert_rc "$code"
+    assert_eq "$(grep -c 'agentbox: stopped' "$T/out")" 1 "the lines \"agentbox: stopped\" for $code"
+    grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after the status $code"
+  done
+  return 0
 }
 
 # A process that git leaves (an ssh master connection) does not keep the
@@ -1866,6 +1950,41 @@ test_mcp_git_consent_wide_domain() {
   [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending version with no terminal"
 }
 
+# A pending version with a newer format: format 2 (at 4a and 4b, only the
+# shared modules can have it) and format 3. agentbox refuses it as other
+# refused versions: the pending version goes, and the warning says "run
+# `agentbox update`" one time. An installed version stays in use.
+test_mcp_git_pending_newer_format() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" f
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for f in 2 3; do
+    remote_manifest "$GIT_REMOTE" "format = $f" '[[servers]]' 'url = "https://jira.example/mcp"'
+    ab_run --
+    assert_rc 0
+    assert_out "agentbox: warning: https://git\\.test/jira: the manifest of module 'jira' has a newer format than this agentbox reads \\(.*/pending/jira/module\\.toml:1: .*\\(newer-format\\)\\); agentbox does not install module 'jira'"
+    # The warning gives the advice one time.
+    grep 'has a newer format than this agentbox reads' "$T/out" | grep -qE 'agentbox update.*agentbox update' && fail "the advice two times"
+    grep 'has a newer format than this agentbox reads' "$T/out" | grep -q 'agentbox update' || fail "no advice for format $f"
+    assert_skipped jira
+    [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending version of format $f"
+  done
+  assert_out "'format' is 3: this file needs a newer agentbox"
+  # An update to format 2: the installed version stays in use.
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  remote_install jira "$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_manifest "$GIT_REMOTE" 'format = 2' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  ab_run AB_CHECK_UPDATES=1 AB_UPGRADE= --
+  assert_rc 0
+  assert_out "commit [0-9a-f]{7} is a new version"
+  assert_out "the manifest of module 'jira' has a newer format than this agentbox reads .*run .agentbox update"
+  assert_no_out "an update of MCP module 'jira' waits"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending update of format 2"
+}
+
 # Two source files with one URL and two subdir values install two modules
 # (story 10), each with its own screen and yes.
 test_mcp_git_consent_two_subdirs() {
@@ -2075,7 +2194,8 @@ git_lists() {
 # screen, also when that start stops (Ctrl-Z; SIGSTOP in the test). A
 # second start runs to its end with no wait. A third start at a terminal
 # shows no screen of the same module, and does not wait. After the yes,
-# the first start takes the lock again and installs.
+# the first start takes the lock again and installs. Before the prompt,
+# the screen reads the pending version under the write lock.
 test_mcp_git_prompt_lock_free() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -2105,8 +2225,15 @@ test_mcp_git_prompt_lock_free() {
     sleep 0.3
     printf 'y\n'
   }
-  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  # The screen reads the pending version under the write lock: the sync
+  # keeps it until the screen has its views ("ready").
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *manifest-load*pending/jira) sleep 0.3; if flock -n '$d/lock' true; then echo free; else echo held; fi >> '$T/view-lock' ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
   assert_rc 0
+  assert_eq "$(sort -u "$T/view-lock" 2>/dev/null)" held "the write lock while the screen reads the pending version"
   [[ -e "$T/lock-free" ]] || fail "the write lock is held at the prompt"
   [[ "$(cat "$T/rc2" 2>/dev/null)" == 0 ]] \
     || fail "the second start: status $(cat "$T/rc2" 2>/dev/null)"$'\n'"$(sed 's/^/      | /' "$T/out2" 2>/dev/null)"
@@ -2415,9 +2542,9 @@ test_mcp_git_lock_wait_signal() {
   [[ ! -e "$d/pending/jira" ]] || fail "the start fetched after SIGTERM"
 }
 
-# mcp_git_pending_load keeps the pending version for a status of mcp_load
-# other than 2. A failure of the Go reader of the manifest gives status 3:
-# the pending version waits, and a later start shows the consent screen.
+# A failure of the Go reader of the manifest keeps the pending version.
+# Here mcp_load of the screen (mcp_git_screen) gets status 3: the pending
+# version waits, and a later start shows the consent screen.
 test_mcp_git_consent_reader_failure_keeps_pending() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -3514,6 +3641,92 @@ test_mcp_git_removal_signal() {
   done
   # The sync starts no removal of bb: one podman ps -a, of aa.
   assert_eq "$(grep -c '^podman ps -a' "$STUB_DIR/calls")" 1 "the podman ps -a calls"
+}
+
+# Ctrl-C (SIGINT to the process group) during module_remove of the
+# removal. The helper of module_remove does all its work: the host
+# service of the module stops. Then the start stops with 130, and the
+# files of the module stay.
+test_mcp_git_removal_ctrl_c() {
+  setup "${FUNCNAME[0]}"
+  local pid i
+  git_version "$CFG" aa "https://git.test/aa"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://x.example/mcp"' > "$GIT_VDIR/module.toml"
+  printf 'agentbox-mcp-aa.service agentbox host service of git:aa [x]\n' > "$STUB_DIR/units"
+  sed -i "2i case \"\$*\" in 'ps -a'*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" "$T/bin/podman"
+  touch "$T/pause"
+  # "env --default-signal=INT" undoes the ignored SIGINT of a background
+  # job. setsid gives the start its own process group.
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    setsid env --default-signal=INT bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || fail "no podman ps -a in the removal"
+  kill -INT -- "-$pid"
+  sleep 0.5
+  touch "$T/go"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 130
+  assert_out "agentbox: stopped"
+  assert_no_out "is removed"
+  grep -q '^systemctl --user stop agentbox-mcp-aa.service' "$STUB_DIR/calls" \
+    || fail "module_remove stopped part way: no stop of the host service"$'\n'"$(sed 's/^/      | /' "$STUB_DIR/calls")"
+  [[ -L "$CFG/mcp.git/aa" ]] || fail "the files of aa removed after the signal"
+}
+
+# A failed command in module_remove does not stop the helper: each host
+# service of the removed module gets its stop, also after the stop of the
+# first one fails.
+test_mcp_git_removal_stop_fails() {
+  setup "${FUNCNAME[0]}"
+  git_version "$CFG" aa "https://git.test/aa"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://x.example/mcp"' > "$GIT_VDIR/module.toml"
+  printf '%s\n' 'agentbox-mcp-aa.service agentbox host service of git:aa [x]' \
+    'agentbox-mcp-ab.service agentbox host service of git:aa [y]' > "$STUB_DIR/units"
+  # The calls of the helper only: the start stops host services later too.
+  sed -i "2i grep -q mcp-git-helper /proc/\$PPID/cmdline 2>/dev/null && echo \"\$*\" >> '$T/helper-calls'" "$T/sysbin/systemctl"
+  ab_run STUB_STOP_FAIL=1 --
+  assert_rc 0
+  assert_out "is removed"
+  grep -q '^--user stop agentbox-mcp-aa.service' "$T/helper-calls" || fail "no stop of the first host service"
+  grep -q '^--user stop agentbox-mcp-ab.service' "$T/helper-calls" \
+    || fail "module_remove stopped at the failed stop"$'\n'"$(sed 's/^/      | /' "$T/helper-calls")"
+}
+
+# A signal during module_remove of an install: the install stops before
+# it changes a file. The pending version stays, and no link comes.
+test_mcp_git_install_signal_in_module_remove() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c2 t2 pid i
+  git_remote jira
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  # A pending version that you allowed (the records of its tree give a
+  # Consent): the install runs with no question.
+  mkdir -p "$d/pending/jira" "$d/records"
+  git -C "$GIT_REMOTE" archive "$c2" | tar -x -C "$d/pending/jira"
+  printf '%s\n' "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t2" > "$d/records/jira.pending"
+  remote_records jira "$c2" "$t2"
+  sed -i "2i case \"\$*\" in 'ps -a'*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" "$T/bin/podman"
+  touch "$T/pause"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || fail "no podman ps -a in the install"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  kill -TERM "$(main_pid "$AB/run.sh")"
+  sleep 0.5
+  touch "$T/go"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 143
+  assert_out "agentbox: stopped"
+  assert_no_out "is installed"
+  [[ ! -e "$CFG/mcp.git/jira" && -d "$d/pending/jira" && -f "$d/records/jira.pending" && ! -e "$d/versions/jira.$t2" ]] \
+    || fail "the install went on after the signal"
 }
 
 # The start reads the link of a module from git one time: a change of the
@@ -7418,7 +7631,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -10817,6 +11030,14 @@ test_mcp_git_skip_update_check() {
   ab_run MCP_GIT_NOW=1 --
   assert_rc 0
   assert_no_out "you skipped|an update of MCP module 'upd' waits"
+  # A skip record with another URL is not a skip of this version: the
+  # update waits, and the skip record goes.
+  sed -i 's|^URL=.*|URL=https://git.test/other|' "$d/records/upd.skip"
+  ab_run --
+  assert_rc 0
+  assert_out "an update of MCP module 'upd' waits"
+  [[ ! -e "$d/records/upd.skip" ]] || fail "the skip record of another URL stays"
+  printf '%s\n' MODULE=upd URL=https://git.test/upd SUBDIR= "TREE=$other" "COMMIT=$GIT_COMMIT" > "$d/records/upd.skip"
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   printf '%s\n' 'format = 1' 'egress = [".com"]' '[[servers]]' 'url = "https://u.example/mcp"' \
     > "$d/pending/upd/module.toml"

@@ -26,6 +26,16 @@ the steps a release needs from you, such as a rebuild.
     later agentbox release; run `agentbox update`".
   - A `module.toml` that agentbox cannot read gives the code
     `unreadable`.
+- Changed: the Go binary does the sync of the MCP modules from git at the
+  start, in `agentbox setup` and in `check-updates.sh`: the fetch, the
+  pending versions, the skip records, the install and the removal. The
+  files and the messages stay the same, except for these changes:
+  - A pending version of a module from git with a newer manifest format
+    (also `format = 2`) gives "has a newer format than this agentbox
+    reads; ... run `agentbox update`". As before, agentbox removes such a
+    version, and the next start fetches it again.
+  - The fetch reads all the files of a module with one git process.
+    Before, it ran one git process for each file.
 - Fixed: when the reader of a manifest fails (for example, `/tmp` is
   full), agentbox keeps the pending version of a module from git. Before,
   it removed the pending version, and the next start fetched it again.

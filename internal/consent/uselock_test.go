@@ -1,6 +1,7 @@
 package consent
 
 import (
+	"bufio"
 	"errors"
 	"os"
 	"os/exec"
@@ -63,8 +64,8 @@ func bashHold(t *testing.T, s Store, mode string) {
 	t.Fatal("the flock command did not take the lock")
 }
 
-// bashFree is true when "flock -n -x" of bash (mcp_git_use_excl) gets the
-// lock now.
+// bashFree is true when "flock -n -x" of bash (the protocol of the removed
+// mcp_git_use_excl) gets the lock now.
 func bashFree(t *testing.T, s Store) bool {
 	t.Helper()
 	return exec.Command("flock", "-n", "-x", s.UseLock(), "true").Run() == nil
@@ -116,7 +117,7 @@ func TestGoChildHoldsNextToTheBashStart(t *testing.T) {
 	}
 }
 
-// A hold of Go blocks the remove of bash (mcp_git_use_excl). After the
+// A hold of Go blocks an exclusive flock of another process. After the
 // release, bash and Go get the lock exclusive.
 func TestBashSeesTheHoldOfGo(t *testing.T) {
 	needFlock(t)
@@ -206,37 +207,51 @@ func TestHoldWithNoData(t *testing.T) {
 	}
 }
 
-// The lock of Go is the lock of bash: while Go holds it, the real
-// mcp_git_use_excl of lib/mcp-git.sh with the same home gives status 75.
-func TestBashRemoveSeesTheHoldOfGo(t *testing.T) {
+// The lock of bash is the lock of Go: while the real mcp_git_use_hold of
+// lib/mcp-git.sh holds it, WithUseExclusive gets ErrBusy. After
+// mcp_git_use_release, it gets the lock. (Before ticket 20, this test ran
+// the removed mcp_git_use_excl of bash while Go held the lock.)
+func TestGoRemoveSeesTheHoldOfBash(t *testing.T) {
 	needFlock(t)
 	lib, err := filepath.Abs(filepath.Join("..", "..", "lib", "mcp-git.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := store(t)
-	excl := func() int {
-		var code int
-		within(t, "mcp_git_use_excl", func() {
-			err := exec.Command("bash", "-c", `source "$1"; USER_MCP_GIT_DATA="$2/mcp.git.d"; mcp_git_use_excl true`,
-				"bash", lib, s.Home).Run()
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				code = exit.ExitCode()
-			} else if err != nil {
-				code = -1
-			}
-		})
-		return code
-	}
-	u := hold(t, s)
-	if code := excl(); code != 75 {
-		t.Errorf("mcp_git_use_excl while Go holds the lock: status %d, want 75", code)
-	}
-	if err := u.Release(); err != nil {
+	cmd := exec.Command("bash", "-c", `source "$1"; USER_MCP_GIT_DATA="$2/mcp.git.d"
+mcp_git_use_hold; echo held; read -r _; mcp_git_use_release; echo released; read -r _`, "bash", lib, s.Home)
+	in, err := cmd.StdinPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if code := excl(); code != 0 {
-		t.Errorf("mcp_git_use_excl after the release: status %d, want 0", code)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	defer in.Close()
+	lines := bufio.NewReader(out)
+	wait := func(want string) {
+		t.Helper()
+		within(t, "bash "+want, func() {
+			line, _ := lines.ReadString('\n')
+			if line != want+"\n" {
+				t.Errorf("bash: %q, want %q", line, want)
+			}
+		})
+	}
+	ran := false
+	wait("held")
+	if err := s.WithUseExclusive(func() error { ran = true; return nil }); !errors.Is(err, ErrBusy) || ran {
+		t.Errorf("WithUseExclusive while bash holds the lock: %v (ran %v), want ErrBusy", err, ran)
+	}
+	in.Write([]byte("\n"))
+	wait("released")
+	if err := s.WithUseExclusive(func() error { ran = true; return nil }); err != nil || !ran {
+		t.Errorf("WithUseExclusive after the release: %v (ran %v)", err, ran)
+	}
+	in.Write([]byte("\n"))
 }

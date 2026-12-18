@@ -23,6 +23,7 @@ var internalCommands = map[string]internalCommand{
 	"echo":                  internalEcho,
 	"egress-conf":           internalEgressConf,
 	"egress-hosts":          internalEgressHosts,
+	"git-sync":              internalGitSync,
 	"manifest-case":         internalManifestCase,
 	"manifest-load":         internalManifestLoad,
 	"module-index":          internalModuleIndex,

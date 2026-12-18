@@ -7,9 +7,9 @@ import (
 	"syscall"
 )
 
-// The use lock mcp.git.d/use.lock (mcp_git_use_hold, mcp_git_use_excl,
-// lib/mcp-git.sh). Go and bash use the same protocol, so that they see
-// each other:
+// The use lock mcp.git.d/use.lock (mcp_git_use_hold of lib/mcp-git.sh,
+// and the removals of package gitsource). Go and bash use the same
+// protocol, so that they see each other:
 //   - The file opens for append, and is made when it does not exist.
 //   - A start holds flock(2) shared from the read of the links until the
 //     agent config write ends. It waits for the lock.
@@ -21,8 +21,8 @@ import (
 // locks do not block each other, and no process waits for the exclusive
 // lock, so the child cannot wait for a lock that its parent holds.
 
-// ErrBusy: another process holds the use lock (status 75 of
-// mcp_git_use_excl).
+// ErrBusy: another process holds the use lock (status 75 of the removed
+// mcp_git_use_excl of bash).
 var ErrBusy = errors.New("another agentbox process uses the modules from git")
 
 // UseLock gives the path of the use lock.

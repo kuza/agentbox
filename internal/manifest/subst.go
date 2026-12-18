@@ -215,6 +215,18 @@ func shownText(s string) string {
 	return shown
 }
 
+// Shown gives the visible form of s for a message (mcp_shown_into): at
+// most max characters, or each character when max is -1. cut is true when
+// it left out a part. The caller adds "..." after a cut.
+func Shown(s string, max int) (shown string, cut bool) {
+	shown, cut, _ = shownCut(s, max)
+	return shown, cut
+}
+
+// ShownText gives the visible form of s for a message (mcp_shown_text): at
+// most 40 characters, then "...".
+func ShownText(s string) string { return shownText(s) }
+
 // shownCut gives the visible form of the first max characters of s (each
 // character when max is -1), and cut true when it left out a part.
 func shownCut(s string, max int) (shown string, cut, notUTF8 bool) {
