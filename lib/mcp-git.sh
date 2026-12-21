@@ -535,11 +535,14 @@ mcp_git_use_hold() {
   exec {fd}< <(
     exec 2>/dev/null < /dev/null
     trap '' INT HUP
+    # The loop waits with read on an empty pipe and not with sleep. A child
+    # that forks while the lock is open can keep the lock after this
+    # process ends.
+    exec {pipe}<> <(:)
     exec {lock}>> "$USER_MCP_GIT_DATA/use.lock" && flock -s "$lock" || exit 1
     echo held
     exec > /dev/null
-    # sleep does not get the lock, so the lock goes with this process.
-    while kill -0 "$$"; do sleep 1 {lock}>&-; done
+    while kill -0 "$$"; do read -r -t 1 -u "$pipe" _ || :; done
   )
   MCP_GIT_USE_PID=$!
   read -r line <&"$fd" || line=""
