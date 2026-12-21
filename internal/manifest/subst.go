@@ -223,6 +223,11 @@ func Shown(s string, max int) (shown string, cut bool) {
 	return shown, cut
 }
 
+// ShownForm gives the visible form of s with each character, and notUTF8
+// true when s has a byte that is not part of valid UTF-8 (shownForm).
+// agentbox setup uses it for the check of a value (internal/setupmenu).
+func ShownForm(s string) (shown string, notUTF8 bool) { return shownForm(s) }
+
 // ShownText gives the visible form of s for a message (mcp_shown_text): at
 // most 40 characters, then "...".
 func ShownText(s string) string { return shownText(s) }

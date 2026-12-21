@@ -4,7 +4,7 @@
 // git repository on the host.
 //
 // The rules are the rules of the bash code of v0.7.0: convert_toml_find
-// (lib/convert.sh), source_load (lib/skills.sh, removed), and
+// (lib/convert.sh, removed), source_load (lib/skills.sh, removed), and
 // git_source_clone (removed) and git_source_subdir (lib/git-source.sh).
 // The messages are the same.
 package sources

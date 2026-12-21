@@ -1,0 +1,47 @@
+agentbox: warning: <T>/home/.config/agentbox/egress.local.d/legacy.conf:1: one host per line
+agentbox: warning: agentbox did not convert <T>/home/.config/agentbox/egress.local.d/legacy.conf to TOML, and does not read it. Correct it, and start again.
+agentbox: warning: <T>/home/.config/agentbox/egress.local.d/pypi.conf:1: one host per line
+agentbox: warning: agentbox did not convert <T>/home/.config/agentbox/egress.local.d/pypi.conf to TOML, and does not read it. Correct it, and start again.
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] mod            (yours) My module
+Skill sources (AB_SKILLS)
+  2 [x] mine           (yours) https://example.com/me/skills
+  3 [x] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+  4 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+  5 [x] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+  6 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+  7 [ ] anthropic      api.anthropic.com
+  8 [ ] corp           (yours) corp.example
+  9 [x] go             proxy.golang.org sum.golang.org
+ 10 [ ] legacy         (yours) (not converted, see the warning above)
+ 11 [x] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 12 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 13 [x] pypi           (yours) (not converted, see the warning above)
+ 14 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 15 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 16                    AB_SERVICES=redis postgres  (your dev containers the agent may reach, e.g. redis postgres)
+ 17                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 18                    AB_LLM_LOCAL_PORT=1024  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 19                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 20                    AB_GO_VERSION=1.23  (Go version in the image (empty: latest))
+ 21                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 22                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 23                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 24 [ ]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; g: add a module from git; s: save; q: quit
+> --- config.toml (exit status 0)
+AB_SKILLS = ["mine", "one"]
+#AB_UPDATE_EVERY = 100
+#AB_TRIVY = false
+AB_GO_VERSION = "1.23"
+AB_PI_EXTENSIONS = ["ext"]
+AB_SERVICES = ["redis", "postgres"]
+AB_EGRESS = ["openai", "pypi", "go", "many"]
+AB_CHECK_UPDATES = false
+AB_LLM_LOCAL_PORT = 1024

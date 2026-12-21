@@ -7855,7 +7855,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, setup-menu, skills-sources, toml-convert, toml-read, toml-set$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -10313,6 +10313,157 @@ test_setup_value_control_character() {
   C_URL=$'https://c\e]0;x\a\xe2\x80\xae' setup_run "q\n"
   assert_out "C_URL=https://c\\\\x1b]0;x\\\\x07<U\\+202E> \\(environment\\)"
   LC_ALL=C grep -q $'\e\\|\a\\|\xe2\x80\xae' "$T/out" && fail "a raw control character in the status line"
+  return 0
+}
+
+# --- The line menu byte by byte ----------------------------------------------
+# The sections of agentbox setup that are not about Modules (skill sources,
+# pi extensions, egress groups, other settings) keep their text byte by
+# byte. The golden files came from the menu in bash, before the move of
+# these sections to Go (ticket 22). One change is on purpose: a number
+# that is no entry, such as 0, gives no message of sed. If a change of the
+# menu is on purpose, do these steps:
+#   1. Write the golden files again:
+#      GOLDEN_UPDATE=1 bash tests/run.sh setup_golden
+#   2. Read the diff of tests/golden/setup-*.
+#   3. Name each change in the ticket.
+
+# setup_golden_check <case>: the output of the last setup_run, and then
+# config.toml, against tests/golden/setup-<case>. $T becomes <T>.
+setup_golden_check() {
+  local want="$ROOT/tests/golden/setup-$1" got="$T/setup-$1" v
+  v="$(printf '%s' "$T" | sed 's/[][\\.*^$|/]/\\&/g')"
+  { cat "$T/out"; echo "--- config.toml (exit status $RC)"; cat "$CFG/config.toml"; } | sed "s/$v/<T>/g" > "$got"
+  if [[ "${GOLDEN_UPDATE:-}" == 1 ]]; then
+    cp "$got" "$want"
+  elif ! diff -u "$want" "$got" > "$T/setup.diff"; then
+    fail "the menu differs from tests/golden/setup-$1 (-golden, +menu):"$'\n'"$(sed 's/^/      | /' "$T/setup.diff")"
+  fi
+}
+
+# setup_golden_files: fixed shared files and files of yours, so that the
+# golden files do not change when agentbox adds a shared Module, group or
+# source. One Module of yours comes before the sections of the test.
+setup_golden_files() {
+  local d
+  find "$AB/mcp" -mindepth 1 -maxdepth 1 ! -name context7 -exec rm -rf {} +
+  for d in egress.d skills.d pi-extensions.d; do rm -f "$AB/$d"/*.toml; done
+  manifest_module mod 'format = 1' 'description = "My module"' '[[servers]]' 'name = "mod"' 'url = "https://mod.example/mcp"'
+  printf '%s\n' 'hosts = ["api.anthropic.com"]' > "$AB/egress.d/anthropic.toml"
+  printf '%s\n' 'hosts = ["proxy.golang.org", "sum.golang.org"]' > "$AB/egress.d/go.toml"
+  printf '%s\n' 'hosts = ["pypi.org"]' > "$AB/egress.d/pypi.toml"
+  printf 'hosts = [%s]\n' "$(printf '"h%s.example.com", ' {1..9})\"last.example.com\"" > "$AB/egress.d/many.toml"
+  printf '%s\n' 'hosts = ["shared.example"]' > "$AB/egress.d/corp.toml"
+  mkdir -p "$CFG/egress.local.d" "$CFG/skills.local.d" "$CFG/pi-extensions.local.d"
+  printf '%s\n' 'hosts = ["corp.example"]' > "$CFG/egress.local.d/corp.toml"
+  printf '%s\n' 'hostz = ["x.example"]' > "$CFG/egress.local.d/typo.toml"
+  printf '%s\n' 'hosts = ["x.example"]' > "$CFG/egress.local.d/my group.toml"
+  printf '%s\n' 'hosts = ["caf'$'\xc3\xa9''.example"]' > "$CFG/egress.local.d/Upper.toml"
+  # An old file that the conversion refuses: it stays, and hides the
+  # shared file of its name.
+  printf '%s\n' 'not a host line =' > "$CFG/egress.local.d/pypi.conf"
+  printf '%s\n' 'not a host line =' > "$CFG/egress.local.d/legacy.conf"
+  printf '%s\n' "url = 'https://example.com/one/skills'" > "$AB/skills.d/one.toml"
+  printf '%s\n' "url = 'https://example.com/me/skills'" > "$CFG/skills.local.d/mine.toml"
+  printf '%s\n' "url = 'https://example.com/ext'" > "$AB/pi-extensions.d/ext.toml"
+  printf '%s\n' "uri = 'https://example.com/bad'" > "$CFG/pi-extensions.local.d/bad.toml"
+}
+
+# The menu with no change, then a visit that uses each kind of entry and
+# each check of a value, and a save.
+test_setup_golden_visit() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  config "AB_SKILLS=mine" "AB_UPDATE_EVERY=100" 'AB_TRIVY = false'
+  setup_run "q\n"
+  setup_golden_check menu
+  local skill ext anthropic many group llm every forward trivy checks services python gover
+  skill="$(setup_entry one)"; ext="$(setup_entry ext)"; anthropic="$(setup_entry anthropic)"
+  many="$(setup_entry many)"; group="$(setup_entry 'my')"; llm="$(setup_entry AB_LLM_LOCAL_PORT)"
+  every="$(setup_entry AB_UPDATE_EVERY)"; forward="$(setup_entry AB_FORWARD)"; trivy="$(setup_entry AB_TRIVY)"
+  checks="$(setup_entry AB_CHECK_UPDATES)"; services="$(setup_entry AB_SERVICES)"; python="$(setup_entry AB_PYTHON_VERSIONS)"
+  gover="$(setup_entry AB_GO_VERSION)"
+  # The port: the bounds 1024 and 65535. The seconds: no 0 first. A NUL
+  # byte in a reply goes, as read of bash drops it.
+  setup_run "e $skill\na$ext\ne 1\n999\n0\n$group\n$anthropic\n$many\n$skill\n$ext\n$trivy\n$checks\n$trivy\n$services\n redis, postgres \n$llm\n80\n1023\n65536\n99999\n0800\n65535\n$llm\n1024\n$every\n007\n1x\n-\n$forward\na\x01b\nx\xe9\n\n$gover\n1.2\x003\n$python\n-\nhelp\n\ns\n"
+  setup_golden_check visit
+  setup_run "q\n"
+  setup_golden_check saved
+}
+
+# In a UTF-8 locale, the trim of a reply also removes the other spaces of
+# the C library (U+3000, U+2003), as [:space:] of bash does, but not U+00A0.
+test_setup_golden_spaces() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  local extras
+  extras="$(setup_entry AB_GRAPHIFY_EXTRAS)"
+  LC_ALL=C.UTF-8 setup_run "$extras\n\xe3\x80\x80\xe2\x80\x83[x]\xc2\xa0\xe3\x80\x80\ns\n"
+  setup_golden_check spaces
+}
+
+# Changes and q: the question, a no, and a yes. A toggle back to the value
+# of the file is no change.
+test_setup_golden_quit() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  local go skill checks
+  go="$(setup_entry go)"; skill="$(setup_entry mine)"; checks="$(setup_entry AB_CHECK_UPDATES)"
+  setup_run "$go\n$go\n$checks\n$checks\n$skill\nq\nn\nq\ny\n"
+  setup_golden_check quit
+}
+
+# setup_menu_pids: the pids of the Go processes "agentbox internal
+# setup-menu" of this test.
+setup_menu_pids() {
+  local p c
+  for p in /proc/[0-9]*; do
+    c="$( { tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" || continue
+    [[ "$c" == *" internal setup-menu "*"$AB/lib/toml-schema "* ]] && echo "${p#/proc/}"
+  done
+  return 0
+}
+
+# A SIGTERM to the bash menu only, at a question of Go: the Go process ends
+# too, and does not read the next line of the input.
+test_setup_go_ends_with_the_menu() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local fd pid services line="" i
+  services="$(setup_entry AB_SERVICES)"
+  mkfifo "$T/in"
+  exec {fd}<> "$T/in"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" setup < "$T/in" > "$T/out" 2>&1 &
+  pid=$!
+  printf '%s\n' "$services" >&"$fd"
+  for i in $(seq 300); do
+    grep -q 'AB_SERVICES (' "$T/out" && break
+    sleep 0.1
+  done
+  if ! grep -q 'AB_SERVICES (' "$T/out"; then
+    fail "no question of AB_SERVICES"$'\n'"$(sed 's/^/      | /' "$T/out")"
+    kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    exec {fd}>&-
+    return 0
+  fi
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null
+  for i in $(seq 50); do
+    [[ -z "$(setup_menu_pids)" ]] && break
+    sleep 0.1
+  done
+  printf 'hello\n' >&"$fd"
+  read -r -t 2 -u "$fd" line || true
+  exec {fd}>&-
+  if [[ -n "$(setup_menu_pids)" ]]; then
+    fail "the Go process of the menu stays after the end of the menu: $(setup_menu_pids)"
+    kill -KILL $(setup_menu_pids) 2>/dev/null
+  fi
+  [[ "$line" == hello ]] || fail "a process read the input after the end of the menu: '$line'"
   return 0
 }
 

@@ -26,25 +26,13 @@
 # shows the consent screen. The menu reads a module from git with no valid
 # consent from its module.toml only, and runs no code of it.
 #
+# The sections that are not about modules (skill sources, pi extensions,
+# egress groups, other settings) are in Go: see setup_go.
+#
 # Reads its input from stdin: piped input works too, for scripts and tests.
 # Needs SCRIPT_DIR and lib/paths.sh, config.sh, sidecars.sh (secret_store),
 # mcp.sh, mcp-git.sh, git-source.sh, egress.sh, skills.sh and
 # pi-extensions.sh.
-
-# Settings in "Other": key, kind (flag: on or unset; flagon: a flag that is
-# on when unset; else a value), text.
-SETUP_OTHER=(
-  "AB_TRIVY flag Trivy in the box (rebuilds the image)"
-  "AB_SERVICES value your dev containers the agent may reach, e.g. redis postgres"
-  "AB_FORWARD value services outside the box, e.g. db=db.test.example:5432"
-  "AB_LLM_LOCAL_PORT value port of a model server on 127.0.0.1 of this computer, e.g. 8080"
-  "AB_PYTHON_VERSIONS value Python versions in the image, e.g. 3.12 3.13"
-  "AB_GO_VERSION value Go version in the image (empty: latest)"
-  "AB_GOLANGCI_LINT_VERSION value golangci-lint version (empty: latest)"
-  "AB_GRAPHIFY_EXTRAS value graphify extras, e.g. [terraform]"
-  "AB_UPDATE_EVERY value seconds between update checks (default 21600)"
-  "AB_CHECK_UPDATES flagon update checks before a session (images, skills, modules from git)"
-)
 
 # Pending changes: SETUP_NEW[key]="set <value>" or "unset"; secrets to store
 # in SETUP_SECRETS[name]=value. The other variables are caches. A save
@@ -384,50 +372,6 @@ setup_record_list() {  # <key> <list> [default when unset]
   else SETUP_NEW[$1]="set $2"; fi
 }
 
-# What an egress group opens: its hosts. What a skill source or a pi
-# extension source is: its URL. "(yours)" for a file in your directory.
-setup_describe() {  # <egress|skill|piext> <file>
-  local text rc=0 err kind key
-  local -A desc=()
-  case "$1" in
-    egress) kind=egress-group key=hosts ;;
-    skill) kind=skill-source key=url ;;
-    piext) kind=pi-extension-source key=url ;;
-    *) echo "error: setup_describe: no kind '$1'" >&2; return 2 ;;
-  esac
-  if [[ "$2" == *.conf ]]; then
-    text="(not converted, see the warning above)"
-  else
-    # In a subshell already ($(...)): the temp file goes with it.
-    err="$(mktemp)"
-    toml_load "$kind" "$2" desc 2>"$err" || rc=$?
-    case "$rc" in
-      0) text="${desc[$key]}" ;;
-      *) text="$(head -n 1 "$err")"; text="(${text#"${2%/*}/"})" ;;
-    esac
-    rm -f -- "$err"
-  fi
-  # At most 60 characters, cut at a space. The cut does not split a UTF-8
-  # character, also with LC_ALL=C.
-  mcp_shown_into text "$text" 60 || text="${text% *} ..."
-  [[ "$2" == "$AB_HOME_DIR"/* ]] && text="(yours) $text"
-  echo "$text"
-}
-
-# Names of <dir>/*.toml over all <dirs>, sorted, once each, and each old
-# file of yours (the first dir) that is not converted (lib/convert.sh).
-setup_names() {  # <extension> <dirs: yours, then shared>
-  local ext="$1" d f yours="$2"
-  shift
-  for d in "$@"; do
-    for f in "$d"/*."$ext"; do [[ -f "$f" ]] && basename "$f" ".$ext"; done
-    if [[ "$ext" == toml && "$d" == "$yours" ]]; then
-      for f in "$d"/*.conf; do convert_pending "$f" && basename "$f" .conf; done
-    fi
-  done | sort -u
-}
-
-
 # The info of a module, in ten lines:
 #   1. the description
 #   2. the settings (MCP_CONFIG)
@@ -576,7 +520,10 @@ list_toggle() {  # <word> <list>: the list with <word> added or removed
   out="${out# }"; echo "${out% }"
 }
 
-setup_ask_value() {  # <key> <text> [required]: asks, records in SETUP_NEW
+# Asks for the value of setting <key> of a module, and records it in
+# SETUP_NEW. The settings of agentbox have their questions in Go
+# (internal/setupmenu, Model.Answer).
+setup_ask_value() {  # <key> <text> [required]
   local key="$1" cur reply shown notutf8
   cur="$(setup_get "$key")"
   while :; do
@@ -596,10 +543,6 @@ setup_ask_value() {  # <key> <text> [required]: asks, records in SETUP_NEW
     mcp_shown_into shown "$reply" "" notutf8
     if (( notutf8 )); then echo "  a value in UTF-8: this value has bytes that are not UTF-8"; continue; fi
     if [[ "$shown" != "$reply" ]]; then echo "  a value without control characters"; continue; fi
-    if [[ "$key" == AB_UPDATE_EVERY && ! "$reply" =~ ^(0|[1-9][0-9]*)$ ]]; then echo "  a number of seconds"; continue; fi
-    if [[ "$key" == AB_LLM_LOCAL_PORT ]] && { [[ ! "$reply" =~ ^[1-9][0-9]{3,4}$ ]] || (( reply < 1024 || reply > 65535 )); }; then
-      echo "  a port from 1024 to 65535"; continue
-    fi
     setup_record "$key" "set $reply"; return 0
   done
 }
@@ -766,8 +709,9 @@ setup_module_status() {  # <name> <n>
   if [[ -n "$keys$secrets" ]]; then echo "${out# · } · e $2"; else echo "${out# · }"; fi
 }
 
-# The menu, one entry per line: "<kind> <key or name>"; printed by
-# setup_show, acted on by setup_act.
+# The entries of the MCP modules, one on each line: "mcp <name>"; printed
+# by setup_show, acted on by setup_act. The other sections follow them, in
+# Go (setup_go).
 setup_entries() {
   local n
   # Line by line: a file name with a space or * stays one name.
@@ -776,18 +720,50 @@ setup_entries() {
   while IFS= read -r n; do
     [[ "$n" != context7 || -n "${SETUP_GIT[$n]+x}" ]] && echo "mcp $n"
   done < <(setup_mcp_names)
-  while IFS= read -r n; do echo "skill $n"; done < <(setup_names toml "${SKILLS_SOURCE_DIRS[@]}")
-  while IFS= read -r n; do echo "piext $n"; done < <(setup_names toml "${PI_EXTENSION_SOURCE_DIRS[@]}")
-  while IFS= read -r n; do echo "egress $n"; done < <(setup_names toml "${EGRESS_DIRS[@]}")
-  for n in "${SETUP_OTHER[@]}"; do echo "other ${n%% *}"; done
+}
+
+# The sections that are not about modules are in Go (internal/setupmenu):
+# the skill sources, the pi extensions, the egress groups and the other
+# settings. Their entries come after the entries of the modules: the first
+# has the number SETUP_FIRST. setup_show sets it.
+#
+#   setup_go show                   prints the lines of these sections
+#   setup_go act <number> [e|a]     acts on an entry, and asks its questions
+#
+# The hand-over: file descriptor 3 gives Go the values of config.toml
+# (SETUP_FILE) and the changes (SETUP_NEW). Go reads the replies to its
+# questions from stdin, one byte at a time, so that the rest of the input
+# stays for this menu. After "act", Go writes the changes of its keys to
+# file descriptor 4: this function puts them into SETUP_NEW. Thus the
+# save, the question of q and the mark "(changed, not saved)" stay as they
+# were. Go ends when this shell ends (AGENTBOX_SETUP_PARENT): no question
+# of Go stays and reads the terminal.
+SETUP_FIRST=1
+setup_go() {  # <show|act> [args...]
+  local tmp w r rc=0 k v
+  internal_binary || return 2
+  tmp="$(mktemp)" || return 2
+  if ! { exec {w}> "$tmp" && exec {r}< "$tmp"; }; then
+    rm -f -- "$tmp"
+    return 2
+  fi
+  rm -f -- "$tmp"
+  AGENTBOX_SETUP_PARENT="$BASHPID" "$AGENTBOX_BINARY" internal setup-menu "$1" "$SCRIPT_DIR/lib/toml-schema" "$AB_HOME_DIR" "$EGRESS_DEFAULT" \
+    "${SKILLS_SOURCE_DIRS[@]}" "${PI_EXTENSION_SOURCE_DIRS[@]}" "${EGRESS_DIRS[@]}" "$SETUP_FIRST" "${@:2}" \
+    3< <(for k in "${!SETUP_FILE[@]}"; do printf 'file\0%s\0%s\0' "$k" "${SETUP_FILE[$k]}"; done
+         for k in "${!SETUP_NEW[@]}"; do printf 'new\0%s\0%s\0' "$k" "${SETUP_NEW[$k]}"; done) \
+    4>&"$w" || rc=$?
+  exec {w}>&-
+  while (( rc == 0 )) && LC_ALL=C IFS= read -r -d '' -u "$r" k && LC_ALL=C IFS= read -r -d '' -u "$r" v; do
+    if [[ -z "$v" ]]; then unset "SETUP_NEW[$k]"; else SETUP_NEW[$k]="$v"; fi
+  done
+  exec {r}<&-
+  return "$rc"
 }
 
 setup_show() {
-  local i=0 kind name d section="" mcp skills piexts egress mark text status gitline entry key env="" keys=() more=() cmds
+  local i=0 kind name d section="" mcp mark text status gitline key env="" keys=() more=() cmds
   mcp="$(setup_get AB_MCP)"; mcp="${mcp//,/ }"
-  skills="$(setup_get AB_SKILLS)"; skills="${skills//,/ }"
-  piexts="$(setup_get AB_PI_EXTENSIONS)"; piexts="${piexts//,/ }"
-  egress="$(setup_get AB_EGRESS "$EGRESS_DEFAULT")"; egress="${egress//,/ }"
   echo
   echo -n "agentbox setup: $CONFIG_FILE"
   (( ${#SETUP_NEW[@]} + ${#SETUP_SECRETS[@]} )) && echo -n " (changed, not saved)"
@@ -800,13 +776,7 @@ setup_show() {
     gitline=""
     if [[ "$kind" != "$section" ]]; then
       section="$kind"
-      case "$kind" in
-        mcp) echo "MCP servers (AB_MCP; context7 is always on)" ;;
-        skill) echo "Skill sources (AB_SKILLS)" ;;
-        piext) echo "pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)" ;;
-        egress) echo "Hosts the agent may reach (AB_EGRESS)" ;;
-        other) echo "Other settings" ;;
-      esac
+      echo "MCP servers (AB_MCP; context7 is always on)"
     fi
     case "$kind" in
       mcp) in_list "$name" "$mcp" && mark="[x]" || mark="[ ]"
@@ -834,32 +804,16 @@ setup_show() {
            else
              text="($(setup_module_reason "$name"))"
            fi ;;
-      skill) in_list "$name" "$skills" && mark="[x]" || mark="[ ]"
-             text="$(setup_describe skill "$(convert_toml_find "$name" "${SKILLS_SOURCE_DIRS[@]}")")" ;;
-      piext) in_list "$name" "$piexts" && mark="[x]" || mark="[ ]"
-             text="$(setup_describe piext "$(convert_toml_find "$name" "${PI_EXTENSION_SOURCE_DIRS[@]}")")" ;;
-      egress) in_list "$name" "$egress" && mark="[x]" || mark="[ ]"
-              text="$(setup_describe egress "$(convert_toml_find "$name" "${EGRESS_DIRS[@]}")")" ;;
-      other)
-        for entry in "${SETUP_OTHER[@]}"; do [[ "${entry%% *}" == "$name" ]] && break; done
-        entry="${entry#* }"
-        if [[ "${entry%% *}" == flag* ]]; then
-          mark="[ ]"
-          [[ "$(setup_get "$name")" == 1 || ( "${entry%% *}" == flagon && "$(setup_get "$name" 1)" != 0 ) ]] && mark="[x]"
-          text="$name: ${entry#* }"
-        else
-          mark="   "
-          text="$name=$(setup_get "$name")  (${entry#* })"
-        fi
-        ;;
     esac
-    if [[ "$kind" != other && ! "$name" =~ $AB_NAME_RE ]]; then
+    if [[ ! "$name" =~ $AB_NAME_RE ]]; then
       mark="[-]"; text="cannot be used: names are a-z, 0-9 and - only"; status=""; gitline=""
     fi
-    printf '%3d %s %-14s %s\n' "$i" "$mark" "$([[ "$kind" == other ]] || echo "$name")" "$text"
+    printf '%3d %s %-14s %s\n' "$i" "$mark" "$name" "$text"
     [[ -n "$gitline" ]] && printf '        %s\n' "$gitline"
     [[ -n "$status" ]] && printf '        %s\n' "$status"
   done < <(setup_entries)
+  SETUP_FIRST=$((i + 1))
+  setup_go show
   for key in "${CONFIG_KEYS[@]}" ${keys[@]+"${keys[@]}"}; do [[ -n "${!key+x}" ]] && env+=" $key"; done
   echo "  g  Add a module from git"
   SETUP_OLD_FILES=""
@@ -901,15 +855,18 @@ setup_old_files() {
 
 # Acts on entry <number>: toggles it or edits its value. With "e", the
 # settings and secrets of a module. With "a", the item of a module from
-# git (setup_git_allow).
+# git (setup_git_allow). An entry after the modules, or a number that is
+# no entry: Go (setup_go).
 setup_act() {  # <number> [e|a]
-  local kind name list entry
+  local kind name list n="${1#"${1%%[!0]*}"}"
   kind=""; name=""
-  read -r kind name < <(setup_entries | sed -n "${1}p")
+  if [[ -z "$n" ]] || (( ${#n} > 9 || 10#$n >= SETUP_FIRST )); then
+    setup_go act "$@"
+    return
+  fi
+  read -r kind name < <(setup_entries | sed -n "${n}p")
   [[ -n "$kind" ]] || { echo "no entry $1"; return; }
-  if [[ "${2:-}" == a && "$kind" != mcp ]]; then echo "  a is for the modules from git; $1 is not one"; return; fi
-  if [[ -n "${2:-}" && "$kind" != mcp ]]; then echo "  e is for MCP modules; $1 is not one"; return; fi
-  if [[ "$kind" != other && ! "$name" =~ $AB_NAME_RE ]]; then
+  if [[ ! "$name" =~ $AB_NAME_RE ]]; then
     echo "  '$name' cannot be used: run.sh takes names of a-z, 0-9 and - only; rename its file"; return
   fi
   case "$kind" in
@@ -940,31 +897,6 @@ setup_act() {  # <number> [e|a]
       else
         setup_git_no_files "$name" || setup_module_settings "$name" "$1"
         setup_module_warn "$name" "$1"
-      fi ;;
-    skill)
-      list="$(setup_get AB_SKILLS)"; list="${list//,/ }"
-      setup_record_list AB_SKILLS "$(list_toggle "$name" "$list")" ;;
-    piext)
-      list="$(setup_get AB_PI_EXTENSIONS)"; list="${list//,/ }"
-      setup_record_list AB_PI_EXTENSIONS "$(list_toggle "$name" "$list")" ;;
-    egress)
-      list="$(setup_get AB_EGRESS "$EGRESS_DEFAULT")"; list="${list//,/ }"
-      setup_record_list AB_EGRESS "$(list_toggle "$name" "$list")" "$EGRESS_DEFAULT"
-      if [[ "$name" == anthropic ]] && in_list anthropic "$list"; then
-        echo "  note: Claude Code does not start without anthropic"
-      fi ;;
-    other)
-      for entry in "${SETUP_OTHER[@]}"; do [[ "${entry%% *}" == "$name" ]] && break; done
-      entry="${entry#* }"
-      if [[ "${entry%% *}" == flagon ]]; then
-        # On again, and the file does not set it: no change (on is the default).
-        if [[ "$(setup_get "$name" 1)" != 0 ]]; then setup_record "$name" "set 0"
-        elif [[ "$(setup_file_value "$name")" == unset ]]; then setup_record "$name" unset
-        else setup_record "$name" "set 1"; fi
-      elif [[ "${entry%% *}" == flag ]]; then
-        if [[ "$(setup_get "$name")" == 1 ]]; then setup_record "$name" unset; else setup_record "$name" "set 1"; fi
-      else
-        setup_ask_value "$name" "${entry#* }"
       fi ;;
   esac
 }

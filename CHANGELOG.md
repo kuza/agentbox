@@ -39,6 +39,16 @@ the steps a release needs from you, such as a rebuild.
     Before, it ran one git process for each file.
   - If the pager (`less`) of the update screen cannot start, agentbox
     shows the text of the screen directly. Before, the text did not show.
+- Changed: the Go binary shows the sections of `agentbox setup` for the
+  skill sources, the pi extensions, the egress groups and the other
+  settings, and asks their questions. The menu, the questions, the
+  answers from a pipe and the saved files stay the same, except for these
+  changes:
+  - A number that is not an entry, such as `0`, gives only `no entry 0`.
+    Before, an error message of `sed` came first.
+  - The menu sorts the names of these sections in the order of their
+    bytes. Before, it used the sort order of your locale, and the order
+    of names with `-` or `.` could change with the locale.
 - Fixed: when the reader of a manifest fails (for example, `/tmp` is
   full), agentbox keeps the pending version of a module from git. Before,
   it removed the pending version, and the next start fetched it again.

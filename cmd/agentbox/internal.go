@@ -29,6 +29,7 @@ var internalCommands = map[string]internalCommand{
 	"module-index":          internalModuleIndex,
 	"pi-extensions-sources": internalPiExtensionsSources,
 	"settings-read":         internalSettingsRead,
+	"setup-menu":            internalSetupMenu,
 	"skills-sources":        internalSkillsSources,
 	"toml-convert":          internalTOMLConvert,
 	"toml-read":             internalTOMLRead,

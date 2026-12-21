@@ -97,21 +97,8 @@ convert_listed() { [[ -n "${CONVERT_LISTED[$1]+x}" ]]; }  # <old file>
 # 0 when <old file> of yours is there and is not converted (the conversion
 # warned). Then a start must not use the shared file of the same name in
 # its place. The Go binary has the same rule for the egress groups and the
-# sources of a start (internal/sources, Finder).
+# sources of a start and of agentbox setup (internal/sources, Finder).
 convert_pending() { [[ -f "$1" ]] && ! convert_listed "$1"; }  # <old file>
-
-# The TOML file of <name>: the first <dir>/<name>.toml. Each caller in bash
-# (agentbox setup) looks it up here, so that the rule of convert_pending is
-# in one place. Returns 3
-# and prints your old file when it is not converted: then the shared file
-# of that name does not count. Returns 1 when there is no file.
-convert_toml_find() {  # <name> <dirs: yours, then shared>
-  if convert_pending "$2/$1.conf"; then
-    printf '%s\n' "$2/$1.conf"
-    return 3
-  fi
-  conf_find "$1" toml "${@:2}"
-}
 
 # 0 when this process found <old file> in a place of old files. A .env file
 # in the environment directory is not one: <repo>.env has the passwords of

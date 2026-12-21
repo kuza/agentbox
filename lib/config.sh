@@ -52,15 +52,6 @@ warnings_review() {  # <the session's arguments...>
   rm -f -- "$AB_WARNINGS_FILE"
 }
 
-# The first <dir>/<name>.<extension> over <dirs>: yours before the shared
-# ones.
-conf_find() {  # <name> <extension> <dirs...>
-  local name="$1" ext="$2" d
-  shift 2
-  for d in "$@"; do [[ -f "$d/$name.$ext" ]] && { printf '%s\n' "$d/$name.$ext"; return 0; }; done
-  return 1
-}
-
 CONFIG_KEYS=(AB_MCP AB_EGRESS AB_FORWARD AB_LLM_LOCAL_PORT AB_SKILLS AB_SKILLS_DIR AB_PI_EXTENSIONS AB_UPDATE_EVERY AB_SERVICES AB_ENV_DIR AB_CHECK_UPDATES AB_GRAPHIFY_EXTRAS AB_TRIVY
   AB_PYTHON_VERSIONS AB_GO_VERSION AB_GOLANGCI_LINT_VERSION AB_WARNINGS_ASK)
 # The names that a setting of a module cannot have, as globs: a setting
