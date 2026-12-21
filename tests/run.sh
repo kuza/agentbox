@@ -365,14 +365,18 @@ json_keys() {  # <file>: mcpServers keys, space-separated
 # run_test <name>: the test in a subshell, in the background of the main
 # loop. Its output goes to logs/<name>.log, and logs/<name>.done marks its
 # end. A call that the podman stand-in refuses (STUB_ERRORS) fails the test,
-# also when the code hides the error of podman.
+# also when the code hides the error of podman. A test that ends with a
+# status that is not 0 fails too: for example, an unset variable stops it.
 run_test() {
-  local name="$1" log="$WORK/logs/$1"
+  local name="$1" log="$WORK/logs/$1" rc=0
   (
     export STUB_ERRORS="$log.stub"
     CURRENT_OK=1
     "$name"
-  ) > "$log.log" 2>&1 < /dev/null
+  ) > "$log.log" 2>&1 < /dev/null || rc=$?
+  if (( rc )); then
+    echo "    FAIL: the test ended with status $rc"
+  fi >> "$log.log"
   if [[ -s "$log.stub" ]]; then
     echo "    FAIL: the podman stand-in refused these calls:"
     sed 's/^/      | /' "$log.stub"
@@ -3829,7 +3833,7 @@ test_mcp_git_removal_sources_dir() {
   ab_run --
   assert_rc 0
   assert_out "MCP module 'jira' \\(from git, [^)]*\\) is removed"
-  [[ -L "$CFG/mcp.git/jira" || -e "$GIT_VDIR" ]] && fail "the files kept with no directory of the source files"
+  if [[ -L "$CFG/mcp.git/jira" || -e "$GIT_VDIR" ]]; then fail "the files kept with no directory of the source files"; fi
 }
 
 # A signal during module_remove of the removal: no file of that module
@@ -5099,7 +5103,7 @@ test_mcp_upgrade_pulls_module_images() {
   ab_run AB_UPGRADE=1 --
   assert_rc 0
   grep -q '^podman pull -q docker.io/grafana/mcp-grafana:latest' "$STUB_DIR/calls" || fail "grafana image not pulled"
-  grep -q '^podman pull -q ghcr.io/github/github-mcp-server' "$STUB_DIR/calls" && fail "github image pulled while disabled"
+  if grep -q '^podman pull -q ghcr.io/github/github-mcp-server' "$STUB_DIR/calls"; then fail "github image pulled while disabled"; fi
 }
 
 # --- run.sh: egress groups ---
@@ -5137,7 +5141,7 @@ test_egress_conf_write_fails() {
   ab_run --
   assert_rc 1
   assert_out "squid-allow.conf"
-  grep -q '^podman run -d' "$STUB_DIR/calls" && fail "sidecars started after the failed write of squid-allow.conf"
+  if grep -q '^podman run -d' "$STUB_DIR/calls"; then fail "sidecars started after the failed write of squid-allow.conf"; fi
 }
 
 # Each shared group in egress.d/ loads, and each of its hosts reaches the
@@ -6334,7 +6338,7 @@ test_services_network_name_exact() {
   assert_rc 0
   grep -qx 'podman network connect ab-services redis' "$STUB_DIR/calls" || fail "not attached: ab-services-old taken for ab-services"
   ab_run --
-  grep -q '^podman network connect' "$STUB_DIR/calls" && fail "attached again although already on ab-services"
+  if grep -q '^podman network connect' "$STUB_DIR/calls"; then fail "attached again although already on ab-services"; fi
 }
 
 # Woodpecker: the token only in nginx, the server read-only and without a
@@ -7272,7 +7276,7 @@ test_sync_refuses_symlinks() {
   assert_rc 1
   assert_out "skill 'tdd' in .* contains symlinks"
   grep -rqs HOST-SECRET "$CFG/skills" && fail "a host file reached the skills"
-  [[ -e "$CFG/skills/acme-tdd" ]] && fail "skill installed anyway"
+  if [[ -e "$CFG/skills/acme-tdd" ]]; then fail "skill installed anyway"; fi
 }
 
 test_updates_image_references() {
@@ -7364,7 +7368,7 @@ test_guard_stops_commondir() {
   # The same through -C, from outside the repository.
   gg "$T" -C proj status --short
   assert_rc 1
-  [[ -e "$MARK" ]] && fail "the agent's command ran (-C)"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran (-C)"; fi
 }
 
 test_guard_worktrees() {
@@ -7385,7 +7389,7 @@ test_guard_worktrees() {
   gg "$R/.claude/worktrees/a" status --short
   assert_rc 1
   assert_out "instead of $R/.git"
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_guard_rebase_exec_lines() {
@@ -7395,7 +7399,7 @@ test_guard_rebase_exec_lines() {
   gg "$R" rebase --continue
   assert_rc 1
   assert_out "exec lines"
-  [[ -e "$MARK" ]] && fail "the exec line ran"
+  if [[ -e "$MARK" ]]; then fail "the exec line ran"; fi
 }
 
 test_guard_submodule_passes() {
@@ -7422,7 +7426,7 @@ test_guard_repo_appearing_in_plain_dir() {
   gg "$T/plain" status --short
   assert_rc 1
   assert_out "had none when it was mounted"
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_guard_subdirectory_of_repo() {
@@ -7436,7 +7440,7 @@ test_guard_subdirectory_of_repo() {
   printf '[core]\n\tfsmonitor = "touch %s; false"\n' "$MARK" >> "$R/sub/.git/config"
   gg "$R/sub" status --short
   assert_rc 1
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_guard_worktree_config() {
@@ -7452,7 +7456,7 @@ test_guard_worktree_config() {
   gg "$R" status --short
   assert_rc 1
   assert_out "sets core.fsmonitor; only sparse-checkout settings"
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_session_records_git_dir_by_kind() {
@@ -7513,7 +7517,7 @@ test_session_records_unreadable_list() {
   assert_out "cannot record $REPO in $list"
   assert_eq "$(cat "$list")" "$T/other	none" "the list"
   assert_eq "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.*' ! -name '*.lock')" "" "temporary files"
-  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started"
+  if grep -q '^podman run --rm -i' "$STUB_DIR/calls"; then fail "the session started"; fi
 }
 
 # A start that refuses the repository does not record it.
@@ -7692,7 +7696,7 @@ test_update_every_must_be_a_number() {
     assert_out "AB_UPDATE_EVERY must be a number of seconds"
   done
   [[ -e "$T/pwned" ]] && fail "the expression ran"
-  grep -q '^podman' "$STUB_DIR/calls" && fail "podman called despite the error"
+  if grep -q '^podman' "$STUB_DIR/calls"; then fail "podman called despite the error"; fi
 }
 
 test_updates_every_must_be_a_number() {
@@ -7702,7 +7706,7 @@ test_updates_every_must_be_a_number() {
       bash "$AB/check-updates.sh" --if-due > "$T/out" 2>&1 < /dev/null
   RC=$?
   assert_rc 2
-  [[ -e "$T/pwned" ]] && fail "the expression ran"
+  if [[ -e "$T/pwned" ]]; then fail "the expression ran"; fi
 }
 
 test_sync_refuses_odd_skill_names() {
@@ -9326,7 +9330,7 @@ test_release_update_rejects_tampered_archive() {
   assert_rc 1
   assert_out "does not verify"
   assert_eq "$(current_version)" v1.0.0 "current after a rejected update"
-  [[ -e "$T/home/.local/share/agentbox/versions/v1.1.0" ]] && fail "rejected release unpacked into versions/"
+  if [[ -e "$T/home/.local/share/agentbox/versions/v1.1.0" ]]; then fail "rejected release unpacked into versions/"; fi
 }
 
 test_release_update_rejects_unknown_key() {
@@ -9402,7 +9406,7 @@ test_uninstall() {
   # The secret of an owner in GH_OWNERS goes; one of the same prefix that
   # agentbox does not use stays.
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci mine" "secrets after --all"
-  [[ -e "$CFG" ]] && fail "your files left after --all"
+  if [[ -e "$CFG" ]]; then fail "your files left after --all"; fi
 }
 
 # Without Python: install, update, rollback, setup and uninstall work, and
@@ -11402,7 +11406,7 @@ test_sidecar_recreated_when_its_setup_changes() {
   echo "# changed" >> "$AB/mcp/graylog/nginx.conf.template"
   ab_run --
   run_line ab-mcp-graylog >/dev/null || fail "not recreated after its template changed"
-  run_line ab-egress && fail "squid recreated although nothing of it changed"
+  if run_line ab-egress; then fail "squid recreated although nothing of it changed"; fi
 }
 
 # A rebuilt or pulled image keeps its tag: the sidecar follows the image.
@@ -11718,7 +11722,7 @@ test_updates_new_image_reported() {
   assert_out "update available: image docker.io/grafana/mcp-grafana:latest"
   assert_no_out "redis"
   assert_out "run .*check-updates.sh in a terminal"
-  [[ -f "$T/home/.cache/agentbox.updates.checked" ]] && fail "stamp set although an update is pending"
+  if [[ -f "$T/home/.cache/agentbox.updates.checked" ]]; then fail "stamp set although an update is pending"; fi
 }
 
 test_updates_stale_container_reported() {
@@ -11741,7 +11745,7 @@ test_updates_registry_down_warns() {
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_WARNINGS_TO="$T/warnings" \
       bash "$AB/check-updates.sh" --if-due > "$T/out" 2>&1 < /dev/null
   assert_out "could not check docker.io/grafana/mcp-grafana:latest"
-  [[ -s "$T/warnings" ]] && fail "a failed check asks before the session: $(cat "$T/warnings")"
+  if [[ -s "$T/warnings" ]]; then fail "a failed check asks before the session: $(cat "$T/warnings")"; fi
 }
 
 # A failed update is in the start's list (warnings_review): answered at a
@@ -12021,7 +12025,7 @@ GIT
   ss_run SKILLS_SUBDIR=linkout
   assert_rc 1
   assert_out "^error: SKILLS_SUBDIR 'linkout' in $SRC leads out of the repository$"
-  [[ -e "$CFG/skills/acme-secret" || -e "$CFG/skills/secret" ]] && fail "a skill from outside the clone was installed"
+  if [[ -e "$CFG/skills/acme-secret" || -e "$CFG/skills/secret" ]]; then fail "a skill from outside the clone was installed"; fi
 }
 
 # Ctrl-C in a sync stops a bash loop that calls it, as in check-updates.sh.
@@ -12634,7 +12638,7 @@ test_skills_source_disabled_removed_manual_kept() {
   assert_rc 0
   assert_out "removing skills of disabled source 'acme'"
   assert_eq "$(installed)" "other-x"
-  [[ -f "$CFG/skills/.sources/acme__skills" ]] && fail "record of the disabled source kept"
+  if [[ -f "$CFG/skills/.sources/acme__skills" ]]; then fail "record of the disabled source kept"; fi
 }
 
 test_skills_source_pinned() {
@@ -12887,8 +12891,9 @@ test_toml_control_character_messages() {
     kind="${f%%/*}"
     got="$("$BIN" internal toml-read "$AB/lib/toml-schema/$kind.toml" "$kind" "$ROOT/tests/toml/$f.toml" | tr '\0' '\n')"
     grep -qxF -- "$want" <<< "$got" || fail "$f: no message '$want' in"$'\n'"$got"
-    LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]\\|\xc2[\x80-\x9f]\\|\xe2\x80[\x8e\x8f\xaa-\xae]\\|\xe2\x81[\xa6-\xa9]\\|\xd8\x9c' <<< "$got" \
-      && fail "$f: a raw control character in the records"
+    if LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]\\|\xc2[\x80-\x9f]\\|\xe2\x80[\x8e\x8f\xaa-\xae]\\|\xe2\x81[\xa6-\xa9]\\|\xd8\x9c' <<< "$got"; then
+      fail "$f: a raw control character in the records"
+    fi
   done <<'EOF'
 manifest/control-character-c1|'description': the control character \x9b in a value is not allowed
 manifest/control-character-bidi|'description': the control character <U+202E> in a value is not allowed
