@@ -13367,14 +13367,16 @@ test_mcp_index_cache() {
   assert_eq "$(index_of ix)" "$head|secrets.for_each|ix_team_d|" "the index after the failed writes"
   [[ -z "$(find "$(cache modules)" -name 'ix.*')" ]] || fail "a temporary index file left behind"
   # A changed module.toml writes the index: uninstall reads the new pairs.
-  # The write makes a new file and renames it: a new inode.
-  local inode
-  inode="$(stat -c %i "$(cache modules/ix)")"
+  # The write makes a new file and renames it: a new inode. The start can
+  # write the index twice, and ext4 can give the second file the freed inode
+  # of the first. Thus a hard link keeps the old inode in use.
+  ln "$(cache modules/ix)" "$T/ix-index.old"
   sed -i 's|docker.io/x/app:1|docker.io/x/app:2|' "$CFG/mcp.local/ix/module.toml"
   sha="$(sha256sum < "$CFG/mcp.local/ix/module.toml" | cut -d' ' -f1)"
   ab_run --
   assert_rc 0
-  [[ "$(stat -c %i "$(cache modules/ix)")" != "$inode" ]] || fail "the index got a write in place, not a new file"
+  if [[ "$(cache modules/ix)" -ef "$T/ix-index.old" ]]; then fail "the index got a write in place, not a new file"; fi
+  rm -f "$T/ix-index.old"
   assert_eq "$(index_of ix)" "index.format|1|manifest.sha|$sha|images|docker.io/x/app:2|secrets|ix_tok|own_secrets|ix_db|caller_secret|ix_mcp_caller|secrets.for_each|ix_team_d ix_team_e|" \
     "the index after a change of module.toml"
   # A comment changes only manifest.sha: the start writes the new hash.
