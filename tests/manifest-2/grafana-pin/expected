@@ -1,0 +1,52 @@
+{
+  "module": "grafana",
+  "owner": "grafana",
+  "caller_secret": "grafana_mcp_caller",
+  "sidecars": [
+    {
+      "name": "ab-mcp-grafana",
+      "image": {
+        "kind": "registry",
+        "name": "server",
+        "ref": "docker.io/grafana/mcp-grafana:0.7.0"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress"
+      ],
+      "parts": [
+        "env",
+        "secret_env"
+      ],
+      "env": [
+        {
+          "name": "GRAFANA_URL",
+          "value": "https://grafana.example.internal"
+        },
+        {
+          "name": "GRAFANA_USAGE_STATS",
+          "value": "disabled"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+          "secret": "grafana_sa"
+        },
+        {
+          "name": "MCP_GRAFANA_SERVER_TOKEN",
+          "secret": "grafana_mcp_caller"
+        }
+      ],
+      "args": [
+        "-t",
+        "streamable-http",
+        "--address",
+        "0.0.0.0:8000",
+        "--allowed-hosts",
+        "ab-mcp-grafana:8000,ab-mcp-grafana",
+        "--disable-write"
+      ]
+    }
+  ]
+}

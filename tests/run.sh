@@ -14573,77 +14573,15 @@ test_uninstall_github_owner_tokens() {
 
 # fixture_module_v2 <parent dir> <name>: a shared Module of format 2 in
 # <parent dir>/<name>: a Manifest with a Sidecar, a host file, a Hook with a
-# secret slot, and the program of the Hook. No loader of format 2 exists
-# yet. Only its own test uses the Module before ticket 25 of the Go core. The
-# keys follow the draft in .scratch/go-core/manifest-interface.md; change
-# them when the schema of format 2 is frozen.
+# secret slot, and the program of the Hook. It is the Module of the golden
+# case tests/manifest-2/fixture, with another name.
 fixture_module_v2() {
-  local d="$1/$2" up
+  local d="$1/$2" up f
   up="$(tr '[:lower:]-' '[:upper:]_' <<< "$2")"
   mkdir -p "$d/hook"
-  cat > "$d/module.toml" <<TOML
-# A fixture Module of format 2 for the tests (tests/run.sh,
-# fixture_module_v2).
-format = 2
-description = "A fixture Module of format 2"
-
-[settings.${up}_URL]
-required = true
-check = "url"
-help = "the base URL of the service"
-
-[settings.${up}_CA_FILE]
-check = "file"
-help = "a CA file on the host, optional"
-
-[secrets.tok]
-help = "a token of the service"
-
-[secrets.bridge_key]
-generate = true
-
-[images]
-server = "docker.io/library/nginx:1.27"
-
-[[sidecars]]
-name = "ab-mcp-$2"
-image = "server"
-networks = ["ab-services"]
-env = { UPSTREAM = "{${up}_URL}" }
-secret_env = { TOKEN = "tok" }
-files = [{ slot = "config", path = "/etc/$2/config.json" }]
-
-[[host_access]]
-kind = "file"
-setting = "${up}_CA_FILE"
-path = "/etc/$2/ca.pem"
-
-[hook]
-image = "agentbox"
-program = "hook/run"
-steps = ["check", "start"]
-
-[[hook.slots]]
-name = "config"
-secret = true
-
-[[servers]]
-name = "$2"
-url = "http://ab-mcp-$2:8000/mcp"
-caller = true
-TOML
-  cat > "$d/hook/run" <<'HOOK'
-#!/bin/sh
-# The Hook of the fixture Module: it reads the settings as JSON on its
-# input and answers in JSON. The check step accepts each value. The start
-# step fills the slot "config".
-input="$(cat)"
-case "$1" in
-  check) printf '{"problems": []}\n' ;;
-  start) printf '{"slots": {"config": %s}}\n' "$input" ;;
-  *) echo "unknown step: $1" >&2; exit 2 ;;
-esac
-HOOK
+  for f in module.toml hook/run; do
+    sed "s/fix-one/$2/g; s/FIX_ONE/$up/g" "$ROOT/tests/manifest-2/fixture/module/$f" > "$d/$f"
+  done
   chmod 755 "$d/hook/run"
 }
 

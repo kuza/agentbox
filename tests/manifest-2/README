@@ -1,0 +1,187 @@
+The golden cases of format 2 (seam 2)
+=====================================
+
+Each directory here is one case for Engine.Plan of internal/manifest: the
+files of a Module, the Settings and the answers of the ports go in, and a
+Plan or a Refusal comes out. The Go test TestFormat2Golden runs the cases.
+There is no bash loader of format 2. The cases of format 1 are in
+tests/manifest.
+
+To write the golden files again, run:
+
+  go test ./internal/manifest -run TestFormat2Golden -args -update
+
+Then read the diff.
+
+
+The files of a case
+-------------------
+
+context        Lines "<key>=<value>":
+                 name=<the module name>
+                 origin=shared | local
+                 module=<case>   (optional) use the module/ of that case
+                 access=refuse   (optional) the rules of Host access refuse
+                                 each item; without it they accept each one
+module/        The Module.
+settings.toml  Optional. The setting values, as config.toml holds them.
+home/          Optional. The agentbox home (AB_HOME).
+bin/           Optional. The only directory of PATH.
+hook.json      Optional. The answer of each step: {"check": {...},
+               "start": {...}}, with the keys Problems, TakeAway, Slots
+               and Error (the Hook fails with this text). A step with no
+               answer fails.
+expected       The Plan as JSON. "<case>" is the directory of the case.
+expected.err   The effect (keep or take-away), then for each problem the
+               key or the place with the code, and the text.
+
+The runner copies the case. A file has the mode 600, or 700 when its owner
+can run it. A relative path of a Setting names a file of the case.
+
+The cases bb4, dbhub, github, grafana, graylog, tabularis and woodpecker
+are drafts of the shared Modules. The tickets that move a Module own the
+real Manifest. The test TestPlanHasTheSidecarsOfToday compares the drafts
+with the "podman run" lines of tests/golden/<module>.
+
+
+The keys of format 2
+--------------------
+
+Format 2 has each key of format 1, except own_secrets. The schema is
+lib/toml-schema/manifest-2.toml. The new keys:
+
+[settings.<NAME>]
+  regex          A regular expression of Go (RE2). The full value matches.
+  range          [min, max]: a whole number from min to max.
+  not_empty      A list setting has one item or more.
+  check          Also "command": the first word is a name in PATH, or an
+                 absolute path of a program. The value splits at spaces.
+  The Checks of a value run in the order regex, check, range. For a list,
+  they apply to each item.
+
+[secrets.<name>]  One of these at most:
+  generate       agentbox makes a random value.
+  base64         A pattern with {value} one time. agentbox stores the
+                 base64 text of the pattern.
+  hook           The step secret_value of the Hook makes the value.
+
+[image_pins]     <image> = "<SETTING>": a value of the Setting replaces
+                 the image of [images]. The Setting can have only a help.
+                 The pin does not apply to a Hook.
+
+[builds.<name>]  An image that agentbox builds on this host: image
+                 (localhost/agentbox-<module>, or that name with -<more>),
+                 containerfile, context, inputs (files whose content is
+                 the build argument) and help (for a missing file).
+
+[values.<name>]  A value for the texts of [[sidecars]] and [[warnings]],
+                 as {name}. One of these forms:
+  url, trim_suffix     The URL of a Setting. trim_suffix is a list of
+                       { suffix = "/x", repeat = true }. Each one removes
+                       a suffix of the path, in this order. The path has
+                       no / at its end. Thus a suffix does not end with /,
+                       but the suffix "/" alone is good.
+  text, else, when     text when the condition is true, or else.
+
+when = { setting = "<NAME>", scheme = "http" | "https" }
+when = { setting = "<NAME>", set = true | false }
+                 A condition. A value, a warning and a mounted file can
+                 have one.
+
+[[networks]]     name (ab-mcp-<module>, or that name with -<more>) and
+                 internal = true.
+
+[[sidecars]]
+  name           ab-mcp-<module>, or that name with -<more>.
+  image          A name of [images] or [builds], or "nginx" of the core.
+  networks       ab-internal, ab-egress, or a name of [[networks]].
+  dns            IP addresses.
+  env            <VARIABLE> = "<text with substitutions>".
+  secret_env     <VARIABLE> = "<secret>". For a secret with for_each:
+                 "<NAME>_{index}" = "<name>_{item}". {index} starts at 1.
+  secret_files   <secret> = "<path in the sidecar>".
+                 Two names with {index} are refused when one prefix starts
+                 with the other prefix, and one suffix ends with the other
+                 suffix: A3{index} and A{index}2 can both give A32.
+  args           The arguments, with substitutions.
+  upstream       An earlier Sidecar. When agentbox makes that one again,
+                 it makes this one again.
+  files          A list of read-only copies: path, when, and one of
+                 file (of the Module), template, host_file (a name of
+                 [[host_access]]) and slot (a name of [[hook.slots]]).
+                 The Sidecars of a Module have 100 items at most in all.
+  The order of env, secret_env, secret_files and files in the Manifest is
+  the order of the Podman arguments.
+
+A template is a file with blocks for a list setting:
+
+  # --- for_each <SETTING> ---
+  ... {item} ... {index} ...
+  # --- end for_each ---
+
+  Each mark is alone on its line and does not go into the result. No other
+  brace substitutes.
+
+[[warnings]]     text (with substitutions) and when.
+
+[[host_access]]  name, kind, help and:
+  kind = "file"     One of setting (with the check file) and file (an
+                    absolute path, or a path in the agentbox home).
+                    optional, for setting: with no value, no mount. A
+                    value that names no file fails the Check, and the
+                    setting cannot have a default. optional, for file:
+                    with no file, no mount. private: a warning for a right
+                    of the group or of others.
+  kind = "program"  setting (with the check command), args (more words),
+                    port (a setting with the check port).
+
+[hook]           image ("agentbox" or a name of [images]), program (a file
+                 of the Module), steps (check, start, secret_value), files
+                 (host files that the Hook gets as a copy), slots (name,
+                 secret) and take_away_on_failure (for the step start).
+
+With git rules, an image is <registry>/<name>@sha256:<digest> with no tag.
+A registry is a host with a "." or a port, but not localhost and not a
+loopback address.
+A pin keeps that name. The Module has no [builds], and its Hook does not
+run in the image "agentbox".
+
+
+The codes
+---------
+
+Load gives these codes. The effect is keep, and the first problem ends the
+checks:
+
+  code-in-format-2, bad-regex, bad-range, bad-setting, bad-secret,
+  reserved-secret, bad-image, reserved-image, duplicate-image,
+  image-not-pinned, bad-image-pin, local-build, missing-file, bad-path,
+  bad-value-table, bad-condition, bad-network, duplicate-network,
+  unknown-network, bad-host-access, unknown-kind, bad-hook, bad-sidecar,
+  duplicate-sidecar, unknown-image, bad-dns, bad-upstream, unknown-secret,
+  duplicate-env, duplicate-path, bad-file, too-many-files, bad-template,
+  bad-warning, bad-substitution, unchecked-setting
+
+After the steps of format 1, the order of the checks is: images and pins,
+builds, values, networks, host access, hook, sidecars, warnings, and the
+substitutions of all texts.
+
+The Settings give these codes. The effect is take-away, and all of them
+show:
+
+  regex, range, command, not-empty, not-utf8, image-pin, missing-setting,
+  empty-field, host-file
+
+One code of the Settings has the effect keep, as in format 1:
+
+  bad-value      A value in a text has a space, a "|" or a control character.
+                 The line is the one of the text in the Manifest. The
+                 message also names the Setting and the place of the value.
+
+Then Plan gives these codes:
+
+  no-consent     take-away. No code of the Module runs.
+  host-access    take-away. The rules of Host access refuse an item.
+  hook           take-away. The Hook refuses, with its reason.
+  hook-failure   keep, or take-away for the step start with
+                 take_away_on_failure = true.

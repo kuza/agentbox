@@ -1,0 +1,15 @@
+server {
+    listen 8080;
+
+    location = /mcp {
+        proxy_set_header Authorization "Bearer ${GH_PAT}";
+    }
+    # --- for_each GH_OWNERS ---
+    location = /o/{item}/mcp {
+        proxy_set_header Authorization "Bearer ${GH_PAT_{index}}";
+        proxy_set_header X-MCP-Toolsets "${GH_TOOLSETS}";
+    }
+    # --- end for_each ---
+
+    location / { return 404; }
+}

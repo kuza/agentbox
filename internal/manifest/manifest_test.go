@@ -151,7 +151,7 @@ func TestFormat2(t *testing.T) {
 	}
 
 	m = load(t, fstest.MapFS{"module.toml": file("format = 2\nown_secrets = [\"key\"]\n" + server)}, Shared)
-	want := "/m/tracker/module.toml:2: unknown key 'own_secrets': format 2 has no own_secrets (unknown-key)"
+	want := "/m/tracker/module.toml:2: unknown key 'own_secrets': format 2 has no own_secrets; use generate = true in the table of the secret (unknown-key)"
 	if ps := m.Problems(); len(ps) != 1 || ps[0].Text != want || ps[0].Line != 2 {
 		t.Fatalf("own_secrets in format 2: %+v", ps)
 	}
@@ -323,6 +323,12 @@ func (h fakeHost) Stat(context.Context, string) (fs.FileInfo, error) {
 	return fstest.MapFS{"f": {Mode: h.mode}}.Stat("f")
 }
 func (h fakeHost) Readable(context.Context, string) bool { return h.readable }
+func (h fakeHost) Resolve(_ context.Context, p string) (string, error) {
+	return p, nil
+}
+func (h fakeHost) LookPath(context.Context, []string, string) (string, error) {
+	return "", fs.ErrNotExist
+}
 
 // The Check file needs a regular file that agentbox can read, as
 // [[ -f && -r ]] of bash.

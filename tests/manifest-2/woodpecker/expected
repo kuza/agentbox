@@ -1,0 +1,119 @@
+{
+  "module": "woodpecker",
+  "owner": "woodpecker",
+  "networks": [
+    {
+      "name": "ab-mcp-woodpecker",
+      "internal": true
+    }
+  ],
+  "generate": [
+    "woodpecker_bridge_key"
+  ],
+  "caller_secret": "woodpecker_mcp_caller",
+  "host_access": [
+    {
+      "kind": "file",
+      "name": "ca",
+      "setting": "WOODPECKER_CA",
+      "path": "<case>/ca.pem",
+      "target": "<case>/ca.pem",
+      "confirm": [
+        {
+          "owner": "woodpecker",
+          "setting": "WOODPECKER_CA",
+          "value": "<case>/ca.pem"
+        }
+      ]
+    }
+  ],
+  "sidecars": [
+    {
+      "name": "ab-mcp-woodpecker-srv",
+      "image": {
+        "kind": "registry",
+        "name": "server",
+        "ref": "ghcr.io/rtuszik/woodpecker-mcp:0.5.3"
+      },
+      "networks": [
+        "ab-mcp-woodpecker"
+      ],
+      "dns": [
+        "127.0.0.1"
+      ],
+      "parts": [
+        "env"
+      ],
+      "env": [
+        {
+          "name": "WOODPECKER_SERVER",
+          "value": "http://ab-mcp-woodpecker:8081"
+        },
+        {
+          "name": "WOODPECKER_MCP_READ_ONLY",
+          "value": "true"
+        },
+        {
+          "name": "PORT",
+          "value": "8000"
+        }
+      ]
+    },
+    {
+      "name": "ab-mcp-woodpecker",
+      "image": {
+        "kind": "core",
+        "name": "nginx"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress",
+        "ab-mcp-woodpecker"
+      ],
+      "upstream": "ab-mcp-woodpecker-srv",
+      "parts": [
+        "env",
+        "secret_env",
+        "files"
+      ],
+      "env": [
+        {
+          "name": "WOODPECKER_URL",
+          "value": "https://ci.example.internal"
+        },
+        {
+          "name": "WOODPECKER_CA_FILE",
+          "value": "/etc/nginx/woodpecker-ca.pem"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "WP_TOKEN",
+          "secret": "woodpecker_token"
+        },
+        {
+          "name": "WP_BRIDGE_KEY",
+          "secret": "woodpecker_bridge_key"
+        },
+        {
+          "name": "WP_CALLER_TOKEN",
+          "secret": "woodpecker_mcp_caller"
+        }
+      ],
+      "files": [
+        {
+          "kind": "host_file",
+          "path": "/etc/nginx/woodpecker-ca.pem",
+          "copy": "woodpecker-ca.pem",
+          "from": "ca"
+        },
+        {
+          "kind": "file",
+          "path": "/etc/nginx/templates/default.conf.template",
+          "copy": "nginx.conf.template",
+          "content": "server { listen 8080; }\n"
+        }
+      ]
+    }
+  ]
+}

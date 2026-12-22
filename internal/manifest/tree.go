@@ -23,7 +23,7 @@ func (e *badEntry) Error() string { return e.path + ": " + e.text }
 
 // tree computes the git tree id of a directory, as mcp_git_dir_tree
 // (lib/mcp-git.sh) makes it with git hash-object --no-filters and git
-// mktree. It keeps the bytes of module.toml at the top.
+// mktree. It keeps the bytes of each file.
 //
 //   - A file is a blob. Its mode is 100755 when its owner can run it, else
 //     100644.
@@ -35,8 +35,8 @@ func (e *badEntry) Error() string { return e.path + ": " + e.text }
 // a name that is not UTF-8 give a *badEntry. Each other error is a fault
 // of the fsys.
 type tree struct {
-	fsys     fs.FS
-	manifest []byte // the bytes of module.toml
+	fsys  fs.FS
+	files map[string][]byte // the bytes of each file, by its path
 }
 
 func (t *tree) id(dir string) (string, error) {
@@ -80,9 +80,7 @@ func (t *tree) id(dir string) (string, error) {
 			} else if err != nil {
 				return "", err
 			}
-			if p == "module.toml" {
-				t.manifest = data
-			}
+			t.files[p] = data
 			mode := "100644"
 			if info.Mode().Perm()&0o100 != 0 {
 				mode = "100755"

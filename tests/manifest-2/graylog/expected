@@ -1,0 +1,47 @@
+{
+  "module": "graylog",
+  "owner": "graylog",
+  "caller_secret": "graylog_mcp_caller",
+  "sidecars": [
+    {
+      "name": "ab-mcp-graylog",
+      "image": {
+        "kind": "core",
+        "name": "nginx"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress"
+      ],
+      "parts": [
+        "env",
+        "secret_env",
+        "files"
+      ],
+      "env": [
+        {
+          "name": "GRAYLOG_URL",
+          "value": "https://graylog.example.internal/graylog"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "GRAYLOG_BASIC",
+          "secret": "graylog_basic"
+        },
+        {
+          "name": "GRAYLOG_CALLER_TOKEN",
+          "secret": "graylog_mcp_caller"
+        }
+      ],
+      "files": [
+        {
+          "kind": "file",
+          "path": "/etc/nginx/templates/default.conf.template",
+          "copy": "nginx.conf.template",
+          "content": "server { listen 8080; proxy_pass ${GRAYLOG_URL}/api/mcp; }\n"
+        }
+      ]
+    }
+  ]
+}

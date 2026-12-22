@@ -1,0 +1,24 @@
+format = 2
+description = "Databases from your Tabularis connections: schemas and SQL queries"
+
+[settings.TABULARIS_CMD]
+default = "tabularis"
+regex = '^[A-Za-z0-9_./:=+-][A-Za-z0-9_./:=+ -]*$'
+check = "command"
+
+[settings.TABULARIS_PORT]
+default = "47821"
+check = "port"
+range = [1024, 65535]
+
+[[host_access]]
+name = "tabularis"
+kind = "program"
+setting = "TABULARIS_CMD"
+args = ["--mcp"]
+port = "TABULARIS_PORT"
+
+[[servers]]
+name = "tabularis"
+url = "http://ab-mcp-tabularis:8080/mcp"
+caller = true

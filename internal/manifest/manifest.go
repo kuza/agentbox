@@ -9,17 +9,17 @@
 //   - Engine.View applies the Settings: defaults, lowercase, lists, the
 //     built-in Checks, for_each and the substitutions. It never runs code
 //     of the Module.
+//   - Engine.Plan is View, then the rules of Host access and the Hook. It
+//     gives a Plan or a Refusal (plan.go).
 //
 // The golden cases of tests/manifest show the results. Their runner gives
 // each case to mcp_load and to this package (tests/run.sh,
 // test_manifest_conformance). The design note of the package is
-// .scratch/go-core/manifest-interface.md. This package has the parts of
-// that design for format 1: there is no Hook, no Plan and no Host access
-// yet.
+// .scratch/go-core/manifest-interface.md.
 //
 // Format 1 is read as a part of format 2. A Manifest of format 2 has the
-// keys of format 1 except own_secrets. Only a shared Module can have
-// format 2 now.
+// keys of format 1 except own_secrets, and the keys of format2.go. Only a
+// shared Module can have format 2 now.
 package manifest
 
 import (
@@ -74,6 +74,13 @@ const (
 	// Consent: the code of the Module has no Consent proof for its tree
 	// (Module.Allowed).
 	Consent
+	// Access is a host file that is missing, or an item of Host access that
+	// the rules refuse.
+	Access
+	// Hook is a refusal by the Hook, with its reason.
+	Hook
+	// HookFailure is a Hook that did not give a valid answer.
+	HookFailure
 )
 
 // Effect tells what a problem does to the Module at a start.
@@ -94,8 +101,9 @@ type Problem struct {
 	Code string
 	// Key is the full name of the Setting for a Setting problem, and the
 	// path of the key in the Manifest (servers.0.url) for a Broken
-	// problem. It is empty for a problem of the whole Module, such as a
-	// link.
+	// problem. For an Access problem, it is the name of the item, and for a
+	// Hook or a HookFailure problem, the step. It is empty for a problem of
+	// the whole Module, such as a link.
 	Key string
 	// File and Line give the place of a Broken problem: module.toml and
 	// the line of the key, or the path of a bad entry such as a link.
@@ -103,7 +111,9 @@ type Problem struct {
 	File string
 	Line int
 	Kind ProblemKind
-	// Effect: Keep for Broken, TakeAway for Setting and Consent.
+	// Effect: Keep for Broken, TakeAway for Setting, Consent, Access and
+	// Hook. For HookFailure: Keep, or TakeAway for the step start of a Hook
+	// with take_away_on_failure = true.
 	Effect Effect
 	// Text is the message, as mcp_load gives it in MCP_PROBLEM.
 	Text string
@@ -125,6 +135,8 @@ type Module struct {
 	// flat path (servers.0.name), as toml_load gives them to bash.
 	v map[string]string
 	l map[string]int
+	// nth is the place of each path in the records: the order of the file.
+	nth map[string]int
 
 	pre      string            // the prefix of the full names of the Settings
 	spre     string            // the prefix of the Podman names of the Secrets
@@ -143,6 +155,11 @@ type Module struct {
 	callerSecret string
 	images       []Image
 	servers      int
+	f2           *format2          // the parts of format 2, else nil
+	raw          map[string][]byte // the files of the Module, during Load only
+	// texts and segments have each mounted file one time, during Load only.
+	texts    map[string]string
+	segments map[string][]segment
 
 	declared Declared
 	problems []Problem
@@ -164,8 +181,26 @@ type Declared struct {
 	OwnSecrets   []string
 	CallerSecret string
 	Images       []Image
+	// HostAccess are the items of Host access, with no values.
+	HostAccess []DeclaredAccess
 	// Code is true when the Module has an mcp.sh.
 	Code bool
+}
+
+// DeclaredAccess is one item of Host access as the Manifest declares it.
+type DeclaredAccess struct {
+	Name string // the name of the item, unique in the Manifest
+	Kind AccessKind
+	// Setting is the full name of the Setting with the path (File) or the
+	// command (Program). It is empty for a path that the Manifest gives.
+	Setting string
+	// Path is the path that the Manifest gives (File). A relative path is
+	// relative to the agentbox home.
+	Path     string
+	Args     []string // the words after the command (Program)
+	Port     string   // the full name of the Setting with the port (Program)
+	Optional bool
+	Help     string
 }
 
 // DeclaredServer is a server as a template. {module}, {{ and }} become
@@ -231,6 +266,10 @@ func (m *Module) Declared() Declared {
 	d.Secrets = slices.Clone(d.Secrets)
 	d.OwnSecrets = slices.Clone(d.OwnSecrets)
 	d.Images = slices.Clone(d.Images)
+	d.HostAccess = slices.Clone(d.HostAccess)
+	for i := range d.HostAccess {
+		d.HostAccess[i].Args = slices.Clone(d.HostAccess[i].Args)
+	}
 	return d
 }
 
@@ -268,6 +307,22 @@ var checkFields = map[string][]string{
 	"file":     nil,
 }
 
+// checkNames gives the names of the Checks of the key check, for a message.
+// The Check command is new in format 2.
+func (m *Module) checkNames() []string {
+	names := []string{"url", "url-base", "port", "name", "file"}
+	if m.format >= 2 {
+		names = append(names, "command")
+	}
+	return names
+}
+
+// checked is true when the Setting with the short name s has a Check of
+// its characters. A substitution and a for_each need one.
+func (m *Module) checked(s string) bool {
+	return m.v["settings."+s+".check"] != "" || m.v["settings."+s+".regex"] != "" || m.v["settings."+s+".range"] != ""
+}
+
 // errStop ends the checks of Load or View at a Broken problem.
 var errStop = errors.New("stop")
 
@@ -287,7 +342,15 @@ var errStop = errors.New("stop")
 //
 // The error is for a fault of fsys or of the schema, and for a directory
 // with no module.toml.
-func Load(fsys fs.FS, src Source) (*Module, error) {
+//
+// Format 2 is only for a shared Module now.
+func Load(fsys fs.FS, src Source) (*Module, error) { return loadSource(fsys, src, false) }
+
+// loadSource is Load. With open, each Module can have format 2: the tests
+// use it for the git rules of format 2.
+// shortcut: production code always gives false, until format 2 opens for
+// each Module (ticket 38).
+func loadSource(fsys fs.FS, src Source, open bool) (*Module, error) {
 	m := &Module{
 		name:       src.Name,
 		origin:     src.Origin,
@@ -301,8 +364,9 @@ func Load(fsys fs.FS, src Source) (*Module, error) {
 		secretHelp: map[string]string{},
 		v:          map[string]string{},
 		l:          map[string]int{},
+		nth:        map[string]int{},
 	}
-	t := &tree{fsys: fsys}
+	t := &tree{fsys: fsys, files: map[string][]byte{}}
 	id, err := t.id(".")
 	var bad *badEntry
 	switch {
@@ -318,45 +382,50 @@ func Load(fsys fs.FS, src Source) (*Module, error) {
 		return m, nil
 	case err != nil:
 		return nil, err
-	case t.manifest == nil:
+	case t.files["module.toml"] == nil:
 		return nil, fmt.Errorf("%s: no module.toml", src.Dir)
 	}
 	m.tree = id
 	// The bytes of the tree id are the bytes of the Manifest.
-	data := t.manifest
+	data := t.files["module.toml"]
 	sum := sha256.Sum256(data)
 	m.sha = hex.EncodeToString(sum[:])
 	if info, err := fs.Lstat(fsys, "mcp.sh"); err == nil && info.Mode().IsRegular() {
 		m.hasCode = true
 	}
 	m.declared.Code = m.hasCode
-	if err := m.read(data, filepath.Join(src.SchemaDir, "manifest.toml")); err != nil {
+	if err := m.read(data, src.SchemaDir, open); err != nil {
 		return nil, err
 	}
 	if len(m.problems) > 0 {
 		return m, nil
 	}
-	if err := m.check(); err != nil && !errors.Is(err, errStop) {
+	m.raw, m.texts, m.segments = t.files, map[string]string{}, map[string][]segment{}
+	err = m.check()
+	m.raw, m.texts, m.segments = nil, nil, nil
+	if err != nil && !errors.Is(err, errStop) {
 		return nil, err
 	}
 	return m, nil
 }
 
 // read reads module.toml with the TOML reader into v and l. A file of
-// format 2 is read again with the rules of format 2.
-func (m *Module) read(data []byte, schema string) error {
-	recs, err := toml.ReadManifest(schema, data, 0)
+// format 2 is read again with the schema of format 2. open: as loadSource.
+func (m *Module) read(data []byte, schemaDir string, open bool) error {
+	recs, err := toml.ReadManifest(filepath.Join(schemaDir, "manifest.toml"), data)
 	if err != nil {
 		return err
 	}
 	if len(recs) > 0 && recs[0].Type == "error" && recs[0].Key == "newer-format" {
-		two, err := toml.ReadManifest(schema, data, 2)
+		two, err := toml.ReadManifest(filepath.Join(schemaDir, "manifest-2.toml"), data)
 		if err != nil {
 			return err
 		}
-		if len(two) == 0 || two[0].Type != "error" || two[0].Key != "newer-format" {
+		if len(two) > 0 && two[0].Type == "error" && two[0].Key == "newer-format" {
+			recs = two
+		} else {
 			// Format 2.
-			if m.origin != Shared {
+			if m.origin != Shared && !open {
 				m.broken("newer-format", "format", recs[0].Line,
 					"format 2 for your Modules and Modules from git comes in a later agentbox release; run `agentbox update`")
 				return nil
@@ -364,18 +433,19 @@ func (m *Module) read(data []byte, schema string) error {
 			recs = two
 		}
 	}
-	for _, r := range recs {
+	for i, r := range recs {
 		if r.Type == "error" {
 			m.broken(r.Key, "", r.Line, r.Text)
 			return nil
 		}
 		m.v[r.Key] = r.Text
 		m.l[r.Key] = r.Line
+		m.nth[r.Key] = i
 	}
 	m.format, _ = strconv.Atoi(m.v["format"])
 	if _, ok := m.v["own_secrets"]; ok && m.format >= 2 {
 		m.broken("unknown-key", "own_secrets", m.l["own_secrets"],
-			"unknown key 'own_secrets': format 2 has no own_secrets")
+			"unknown key 'own_secrets': format 2 has no own_secrets; use generate = true in the table of the secret")
 	}
 	return nil
 }
@@ -424,7 +494,7 @@ func words(s string) []string {
 // settingAt gives the path that has the line of the header of
 // [settings.<name>].
 func (m *Module) settingAt(name string) string {
-	for _, key := range []string{"required", "default", "check", "lowercase", "list", "help"} {
+	for _, key := range []string{"required", "default", "check", "lowercase", "list", "help", "regex", "range", "not_empty"} {
 		p := "settings." + name + "." + key
 		if _, ok := m.l[p]; ok {
 			return p
@@ -505,16 +575,23 @@ func (m *Module) check() error {
 			m.help[k] = h
 		}
 		if c := m.v["settings."+s+".check"]; c != "" {
-			if _, ok := checkFields[c]; !ok {
+			if names := m.checkNames(); !slices.Contains(names, c) {
+				last := len(names) - 1
 				return m.brokenAt("unknown-check", "settings."+s+".check",
-					fmt.Sprintf("settings.%s.check: '%s' is not a check: use url, url-base, port, name or file", s, c))
+					fmt.Sprintf("settings.%s.check: '%s' is not a check: use %s or %s", s, c, strings.Join(names[:last], ", "), names[last]))
 			}
+		}
+		if err := m.settingChecks(s); err != nil {
+			return err
 		}
 	}
 	for _, k := range words(m.v["secrets"]) {
 		if k == "mcp_caller" {
 			return m.brokenAt("reserved-secret", m.secretAt(k),
 				"secrets.mcp_caller: agentbox makes this secret for a server with caller = true; remove it")
+		}
+		if err := m.secretMaker(k); err != nil {
+			return err
 		}
 		if m.has("secrets." + k + ".for_each") {
 			m.declared.Secrets = append(m.declared.Secrets, m.spre+k)
@@ -525,6 +602,10 @@ func (m *Module) check() error {
 				fmt.Sprintf("secrets.%s: {item} needs for_each in its table", k))
 		}
 		m.secret[k] = m.spre + k
+		if m.v["secrets."+k+".generate"] == "1" {
+			m.ownSecrets = append(m.ownSecrets, m.spre+k)
+			continue
+		}
 		m.secrets = append(m.secrets, m.spre+k)
 		m.declared.Secrets = append(m.declared.Secrets, m.spre+k)
 		if h := m.v["secrets."+k+".help"]; h != "" {
@@ -564,7 +645,13 @@ func (m *Module) check() error {
 		m.secret["mcp_caller"] = m.callerSecret
 	}
 	m.declared.CallerSecret = m.callerSecret
-	return m.checkTemplates()
+	if err := m.checkTemplates(); err != nil {
+		return err
+	}
+	if m.format >= 2 {
+		return m.checkFormat2()
+	}
+	return nil
 }
 
 // checkTemplates runs step 5: the templates, with no values yet.

@@ -1,0 +1,63 @@
+format = 2
+description = "A remote browser on the browser server"
+egress = ["{BB4_URL.hostport}"]
+
+[settings.BB4_URL]
+required = true
+check = "url-base"
+
+[settings.BB4_USER]
+required = true
+check = "name"
+
+[settings.BB4_DEVTOOLS_PORT]
+default = "5100"
+check = "port"
+
+[secrets.bridge_key]
+generate = true
+
+[builds.devtools]
+image = "localhost/agentbox-bb4-devtools"
+containerfile = "devtools/Containerfile"
+context = "devtools"
+inputs = ["devtools/package.json", "devtools/package-lock.json"]
+help = "run npm install --package-lock-only --ignore-scripts in devtools (README, Remote browser (bb4))"
+
+[values.ws]
+when = { setting = "BB4_URL", scheme = "https" }
+text = "wss"
+else = "ws"
+
+[[warnings]]
+text = "BB4 IS ON: THE AGENT DRIVES A BROWSER THAT REACHES THE WHOLE INTERNET, PAST THE EGRESS ALLOWLIST."
+
+[[sidecars]]
+name = "ab-mcp-bb4-devtools"
+image = "devtools"
+networks = ["ab-egress"]
+secret_files = { bridge_key = "/run/secrets/bb4_bridge_key" }
+args = [
+  "--stdio",
+  "chrome-devtools-mcp --wsEndpoint={ws}://{BB4_URL.host}:{BB4_DEVTOOLS_PORT}/u/{BB4_USER}/devtools/browser --no-usage-statistics --no-performance-crux",
+  "--outputTransport", "streamableHttp", "--stateful",
+  "--host", "0.0.0.0", "--port", "8000",
+  "--apiKeyFile", "/run/secrets/bb4_bridge_key", "--logLevel", "none",
+]
+
+[[sidecars]]
+name = "ab-mcp-bb4"
+image = "nginx"
+networks = ["ab-internal", "ab-egress"]
+upstream = "ab-mcp-bb4-devtools"
+secret_env = { BB4_CALLER_TOKEN = "mcp_caller", BB4_BRIDGE_KEY = "bridge_key" }
+files = [{ file = "nginx.conf.template", path = "/etc/nginx/templates/default.conf.template" }]
+
+[[servers]]
+name = "bb4"
+url = "{BB4_URL.base}/u/{BB4_USER}/mcp"
+
+[[servers]]
+name = "bb4-devtools"
+url = "http://ab-mcp-bb4:8080/mcp"
+caller = true

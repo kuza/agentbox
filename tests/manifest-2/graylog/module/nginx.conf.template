@@ -1,0 +1,1 @@
+server { listen 8080; proxy_pass ${GRAYLOG_URL}/api/mcp; }

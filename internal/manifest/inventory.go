@@ -8,7 +8,8 @@ import (
 
 // Inventory has the names of all that a Module can make, for an uninstall.
 type Inventory struct {
-	// Images are the references of the images.
+	// Images are the references of the images: of the Manifest, of the image
+	// pins, and of the images that agentbox builds.
 	Images []string
 	// Secrets are the Podman names of the Secrets with no for_each, of the
 	// own Secrets and of the Caller token.
@@ -44,6 +45,16 @@ func (e *Engine) Inventory(ctx context.Context, m *Module, s Settings, w Where) 
 	}
 	v := e.View(ctx, m, s, w)
 	inv.ForEachSecrets = v.ForEachSecrets
+	for _, img := range v.Images {
+		if !slices.Contains(inv.Images, img.Ref) {
+			inv.Images = append(inv.Images, img.Ref)
+		}
+	}
+	if m.f2 != nil {
+		for _, b := range m.f2.builds {
+			inv.Images = append(inv.Images, b.Image)
+		}
+	}
 	for _, p := range v.Problems {
 		// The step of the Secrets stops at a Broken problem. Thus some
 		// names can be missing.

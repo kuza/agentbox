@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -57,23 +58,34 @@ type resolve struct {
 	field  map[string]string   // "<full name>.<field>" -> the field of its Check
 	items  map[string][]string // the items of each list Setting
 	failed map[string]bool     // the Settings that failed in step 6
-	probs  []Problem
+	place  map[string]string   // the place of the value of each Setting
+	deflt  map[string]bool     // the Settings with the value of the Manifest
+	// command is the absolute path of the program of each Setting with the
+	// Check command.
+	command map[string]string
+	derived map[string]substResult // the values of [values], by their names
+	each    string                 // the list Setting of {item}
+	probs   []Problem
 }
 
 func (m *Module) newResolve(host Host, w Where) *resolve {
 	return &resolve{
 		m: m, host: host, where: w,
-		value:  map[string]string{},
-		field:  map[string]string{},
-		items:  map[string][]string{},
-		failed: map[string]bool{},
+		value:   map[string]string{},
+		field:   map[string]string{},
+		items:   map[string][]string{},
+		failed:  map[string]bool{},
+		place:   map[string]string{},
+		deflt:   map[string]bool{},
+		command: map[string]string{},
+		derived: map[string]substResult{},
 	}
 }
 
 // brokenAt adds a Broken problem at the line of the key path, and returns
 // errStop.
 func (r *resolve) brokenAt(code, path, text string) error {
-	r.probs = append(r.probs, r.m.brokenProblem(code, path, r.m.l[path], text))
+	r.probs = append(r.probs, r.m.brokenProblem(code, path, r.m.lineOf(path), text))
 	return errStop
 }
 
@@ -91,7 +103,8 @@ type substResult struct {
 
 // subst expands the template t of the key path:
 // {SETTING}, {SETTING.field}, {item} with item (only when hasItem), {module},
-// and {{ and }}. A bad template or value is a Broken problem.
+// {value} of [values] (only in the parts of format 2), and {{ and }}. A bad
+// template or value is a Broken problem.
 func (r *resolve) subst(path, t, item string, hasItem bool) (substResult, error) {
 	var res substResult
 	var b strings.Builder
@@ -114,6 +127,7 @@ func (r *resolve) subst(path, t, item string, hasItem bool) (substResult, error)
 			fk = r.m.full[key]
 		}
 		check := r.m.v["settings."+key+".check"]
+		derived, isValue := r.derivedOf(path, name)
 		val, why, code := "", "", "bad-substitution"
 		switch {
 		case len(tok.text) <= 2:
@@ -127,9 +141,15 @@ func (r *resolve) subst(path, t, item string, hasItem bool) (substResult, error)
 			val = r.m.name
 		case key == "module":
 			why = fmt.Sprintf("{%s}: {module} has no fields", name)
+		case isValue:
+			val = derived.text
+			res.unset = append(res.unset, derived.unset...)
+			if res.empty == "" {
+				res.empty = derived.empty
+			}
 		case fk == "":
 			why = fmt.Sprintf("{%s}: %s is not a setting of the manifest", name, key)
-		case check == "":
+		case !r.m.checked(key):
 			why = fmt.Sprintf("{%s}: the setting %s has no check", name, key)
 			code = "unchecked-setting"
 		case r.failed[fk]:
@@ -151,11 +171,19 @@ func (r *resolve) subst(path, t, item string, hasItem bool) (substResult, error)
 			} else if strings.ContainsAny(val, "| ") || shown != val {
 				why, code = fmt.Sprintf("{%s}: the value has a |, a control character or a space", name), "bad-value"
 			}
+			from := fk
+			if name == "item" {
+				from = r.each
+			}
+			if why != "" && r.m.format >= 2 && r.place[from] != "" {
+				// The line of the problem has the text, not the value.
+				why += "; the value of " + from + " is from " + r.place[from]
+			}
 		}
 		if why != "" {
 			return res, r.brokenAt(code, path, path+": "+why)
 		}
-		if name != "item" && name != "module" && r.value[fk] == "" {
+		if name != "item" && name != "module" && !isValue && r.value[fk] == "" {
 			res.unset = append(res.unset, fk)
 		}
 		b.WriteString(val)
@@ -175,9 +203,10 @@ func (r *resolve) itemsOf(path string) ([]string, error) {
 	if fk == "" || !r.m.list[fk] {
 		return nil, r.brokenAt("bad-substitution", path, fmt.Sprintf("%s: '%s' is not a setting with list = true", path, key))
 	}
-	if r.m.v["settings."+key+".check"] == "" {
+	if !r.m.checked(key) {
 		return nil, r.brokenAt("unchecked-setting", path, fmt.Sprintf("%s: the setting %s has no check", path, key))
 	}
+	r.each = fk
 	return r.items[fk], nil
 }
 
@@ -204,6 +233,25 @@ func shownForm(s string) (shown string, notUTF8 bool) {
 	shown, _, notUTF8 = shownCut(s, -1)
 	return shown, notUTF8
 }
+
+// messageText gives a text of a Module or of a port for a message: a help, or
+// the reason or the error of a port. A new line becomes a space, so that the
+// text cannot look like a message of its own. Each other control character
+// has its visible form.
+func messageText(s string) string {
+	shown, _ := shownForm(strings.ReplaceAll(s, "\n", " "))
+	return shown
+}
+
+// shellWord gives s as one word of a shell command.
+func shellWord(s string) string {
+	if shellWordRE.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var shellWordRE = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 
 // shownText gives the visible form of s for a message (mcp_shown_text): at
 // most 40 characters, then "...". A value can hold a token.

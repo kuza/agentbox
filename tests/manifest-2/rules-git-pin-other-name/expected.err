@@ -1,0 +1,3 @@
+effect=take-away
+GITMOD_JIRA_CLOUD__SERVER_IMAGE: image-pin
+  <case>/settings.toml:2: GITMOD_JIRA_CLOUD__SERVER_IMAGE: with git rules, an image pin must be ghcr.io/example/jira@sha256:<digest> (image-pin)

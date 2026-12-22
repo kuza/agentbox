@@ -31,7 +31,7 @@ const RecordFields = 5
 //	decl-secret     <Podman name>: a Secret with for_each is a template
 //	own-secret      <Podman name>
 //	caller-secret   <Podman name>
-//	image           <name> <reference>
+//	image           <name> <reference>: with a view, after the image pins
 //	decl-server     <full name> <URL> <1 for caller> <full name of the for_each Setting>
 //	decl-egress     <host> <full names of the Settings> <warnings>
 //	value           <full name> <value>
@@ -64,10 +64,12 @@ func (m *Module) Records(v *View) [][]string {
 			add("setting-help", k, h)
 		}
 	}
-	names, secrets, help := m.secret, m.secrets, m.secretHelp
-	// A View after a Load problem has no Secrets.
+	names, secrets, help, images := m.secret, m.secrets, m.secretHelp, m.images
+	// A View after a Load problem has no Secrets and no images. The images of
+	// another View have the image pins.
 	if v != nil && v.SecretNames != nil {
 		names, secrets, help = v.SecretNames, v.Secrets, v.SecretHelp
+		images = v.Images
 	}
 	for _, k := range slices.Sorted(maps.Keys(names)) {
 		add("secret", k, names[k])
@@ -92,7 +94,7 @@ func (m *Module) Records(v *View) [][]string {
 	if m.callerSecret != "" {
 		add("caller-secret", m.callerSecret)
 	}
-	for _, img := range m.images {
+	for _, img := range images {
 		add("image", img.Name, img.Ref)
 	}
 	for _, s := range m.declared.Servers {

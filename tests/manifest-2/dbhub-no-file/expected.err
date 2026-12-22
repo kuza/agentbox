@@ -1,0 +1,3 @@
+effect=take-away
+sources: host-file
+  it needs the host file <case>/home/dbhub.toml, and agentbox cannot read it: a [[sources]] entry per database (README, DBHub (MCP)) (host-file)

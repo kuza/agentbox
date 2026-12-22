@@ -41,18 +41,18 @@ func Read(schemaPath, kind, path string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readData(schemaPath, kind, data, 0)
+	return readData(schemaPath, kind, data)
 }
 
 // ReadManifest reads the bytes of a manifest (the kind manifest) with the
-// schema at schemaPath, as Read does. newest replaces the "newest" rule of
-// each key that has one, when it is more than 0: the Go loader of
-// manifests (internal/manifest) reads format 2 with it.
-func ReadManifest(schemaPath string, data []byte, newest int64) ([]Record, error) {
-	return readData(schemaPath, "manifest", data, newest)
+// schema at schemaPath, as Read does. The Go loader of manifests
+// (internal/manifest) reads format 1 with the schema manifest.toml, and
+// format 2 with manifest-2.toml.
+func ReadManifest(schemaPath string, data []byte) ([]Record, error) {
+	return readData(schemaPath, "manifest", data)
 }
 
-func readData(schemaPath, kind string, data []byte, newest int64) ([]Record, error) {
+func readData(schemaPath, kind string, data []byte) ([]Record, error) {
 	raw, err := os.ReadFile(schemaPath)
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func readData(schemaPath, kind string, data []byte, newest int64) ([]Record, err
 	if err != nil {
 		return nil, fmt.Errorf("the schema %s: %w", schemaPath, err)
 	}
-	r := &reader{schema: schema, kind: kind, statement: map[int]bool{}, newest: newest}
+	r := &reader{schema: schema, kind: kind, statement: map[int]bool{}}
 	if err := r.read(data); err != nil {
 		return nil, err
 	}
@@ -119,9 +119,6 @@ type reader struct {
 	// headers: the flat path of a table and a dot -> the line of its header.
 	headers     map[string]int
 	firstHeader int
-	// newest: when more than 0, it replaces the "newest" rule of the
-	// schema (ReadManifest).
-	newest int64
 }
 
 func (r *reader) record(rtype, key string, line, end int, text string) {
@@ -204,9 +201,6 @@ func (r *reader) check(raw []byte) error {
 		rules := ruleTable(r.schema.get(key))
 		v := data.get(key)
 		newest := rules.get("newest")
-		if newest != nil && r.newest > 0 {
-			newest = &value{kind: kindInt, num: r.newest}
-		}
 		if newest != nil && newest.kind == kindInt && v != nil && v.kind == kindInt && v.num > newest.num {
 			line := r.keyLine(key, len(r.lines)+1)
 			if line == 0 {
@@ -667,6 +661,19 @@ func (r *reader) walk(t *table, rules *table, prefix string, line int) {
 			for i, item := range v.list {
 				p := path + "." + strconv.Itoa(i)
 				r.walk(item.table, keys, p+".", r.headerLine(p, line))
+			}
+		case want == "strings":
+			if code, msg, ok := formError(path, v, false); ok {
+				r.error(code, at, msg)
+				continue
+			}
+			if v.kind != kindList || slices.ContainsFunc(v.list, func(x *value) bool { return x.kind != kindString }) {
+				r.error("type", at, fmt.Sprintf("'%s' must be a list of strings", path))
+				continue
+			}
+			r.record("value", path+".#", at, at, strconv.Itoa(len(v.list)))
+			for i, item := range v.list {
+				r.record("value", path+"."+strconv.Itoa(i), at, at, item.str)
 			}
 		default:
 			if code, msg, ok := formError(path, v, ruleFlag(rule, "newline")); ok {

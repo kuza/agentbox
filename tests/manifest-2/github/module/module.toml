@@ -1,0 +1,47 @@
+format = 2
+description = "GitHub pull requests, issues, CI runs and repository contents"
+
+[settings.GH_TOOLSETS]
+list = true
+default = "context,repos,issues,pull_requests,actions"
+regex = '^[a-z_]+$'
+not_empty = true
+
+[settings.GH_OWNERS]
+list = true
+check = "name"
+lowercase = true
+
+[secrets.pat]
+
+[secrets."pat_{item}"]
+for_each = "GH_OWNERS"
+
+[images]
+server = "ghcr.io/github/github-mcp-server:latest"
+
+[[sidecars]]
+name = "ab-mcp-github-srv"
+image = "server"
+networks = ["ab-egress"]
+args = ["http"]
+
+[[sidecars]]
+name = "ab-mcp-github"
+image = "nginx"
+networks = ["ab-internal", "ab-egress"]
+upstream = "ab-mcp-github-srv"
+env = { GH_TOOLSETS = "{GH_TOOLSETS}" }
+secret_env = { GH_PAT = "pat", "GH_PAT_{index}" = "pat_{item}", GH_CALLER_TOKEN = "mcp_caller" }
+files = [{ template = "nginx.conf.template", path = "/etc/nginx/templates/default.conf.template" }]
+
+[[servers]]
+name = "github"
+url = "http://ab-mcp-github:8080/mcp"
+caller = true
+
+[[servers]]
+for_each = "GH_OWNERS"
+name = "github-{item}"
+url = "http://ab-mcp-github:8080/o/{item}/mcp"
+caller = true

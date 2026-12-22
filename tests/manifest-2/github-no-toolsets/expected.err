@@ -1,0 +1,3 @@
+effect=take-away
+GH_TOOLSETS: not-empty
+  <case>/settings.toml:1: GH_TOOLSETS: the list is empty: give at least one item (not-empty)

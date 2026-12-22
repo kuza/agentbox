@@ -1,0 +1,10 @@
+#!/bin/sh
+# The Hook of the fixture Module: it reads the settings as JSON on its
+# input and answers in JSON. The check step accepts each value. The start
+# step fills the slot "config".
+input="$(cat)"
+case "$1" in
+  check) printf '{"problems": []}\n' ;;
+  start) printf '{"slots": {"config": %s}}\n' "$input" ;;
+  *) echo "unknown step: $1" >&2; exit 2 ;;
+esac

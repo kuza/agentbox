@@ -1,0 +1,173 @@
+# The schema of a module manifest of format 2 (mcp/<name>/module.toml). The
+# rules of a schema are in manifest.toml, the schema of format 1. Only the Go
+# package internal/manifest reads format 2 (ticket 25 of the Go core).
+#
+# Format 1 is a part of format 2: this file has each key of manifest.toml.
+# own_secrets is here only for a clear message: Load refuses it (use
+# generate = true). The schema grows until format 2 opens for your modules.
+#
+# One more type of value:
+#
+#   strings          a list of strings. An item can have a space or a comma,
+#                    and can be empty. The records are <path>.# (the
+#                    number of items), <path>.0, <path>.1, ...
+#
+# The order of keys has a meaning in [[sidecars]]. The order of env,
+# secret_env, secret_files and files, and of the keys in the first three, is
+# the order of the Podman arguments. A tool that sorts the keys changes the
+# config hash, and agentbox then makes the sidecars again.
+#
+# tests/manifest-2/README describes each key.
+format = { type = "int", required = true, newest = 2 }
+description = { type = "string" }
+own_secrets = { type = "list", items = '^[a-z0-9_]+$' }  # as a name in [secrets]
+egress = { type = "list" }
+rules = { type = "string" }  # "git": the rules of a module from git, for a module of yours
+
+[settings]
+type = "table"
+
+[settings.keys."*"]
+type = "table"
+names = '^[A-Z][A-Z0-9_]*$'  # a variable name in upper case, as in config.toml
+
+[settings.keys."*".keys]
+required = { type = "bool" }
+default = { type = "any" }
+check = { type = "string" }  # url, url-base, port, name, file or command
+regex = { type = "string" }  # the full value must match
+range = { type = "list", items = '^(0|[1-9][0-9]{0,17})$' }  # [min, max]
+not_empty = { type = "bool" }  # a list setting has one item or more
+lowercase = { type = "bool" }
+list = { type = "bool" }
+help = { type = "string", newline = true }
+
+[secrets]
+type = "table"
+
+[secrets.keys."*"]
+type = "table"
+names = '^[a-z0-9_]+(\{item\}[a-z0-9_]*)?$'  # sa, bridge_key, pat_{item}
+
+[secrets.keys."*".keys]
+help = { type = "string", newline = true }
+for_each = { type = "string" }
+generate = { type = "bool" }  # agentbox makes a random value
+base64 = { type = "string" }  # stores base64 of this pattern with {value}
+hook = { type = "bool" }      # the step secret_value of the hook makes the value
+
+[servers]
+type = "array-of-tables"
+
+[servers.keys]
+name = { type = "string" }  # required without git rules (no-server-name)
+url = { type = "string", required = true }
+description = { type = "string" }
+caller = { type = "bool" }
+for_each = { type = "string" }
+
+[images]
+type = "table"
+keys."*" = { type = "string", names = '^[a-z0-9][a-z0-9_-]*$' }
+
+[image_pins]  # <image> = "<SETTING>": the setting replaces the image
+type = "table"
+keys."*" = { type = "string", names = '^[a-z0-9][a-z0-9_-]*$' }
+
+[builds]  # images that agentbox builds on this host
+type = "table"
+
+[builds.keys."*"]
+type = "table"
+names = '^[a-z0-9][a-z0-9_-]*$'
+
+[builds.keys."*".keys]
+image = { type = "string", required = true }
+containerfile = { type = "string", required = true }
+context = { type = "string", required = true }
+inputs = { type = "list" }
+help = { type = "string", newline = true }
+
+[values]  # values that agentbox makes from settings: {name}
+type = "table"
+
+[values.keys."*"]
+type = "table"
+names = '^[a-z][a-z0-9_]*$'
+
+[values.keys."*".keys]
+url = { type = "string" }
+trim_suffix = { type = "array-of-tables", keys = { suffix = { type = "string", required = true }, repeat = { type = "bool" } } }
+text = { type = "string" }
+else = { type = "string" }
+when = { type = "table", keys = { setting = { type = "string", required = true }, scheme = { type = "string" }, set = { type = "bool" } } }
+
+[networks]
+type = "array-of-tables"
+
+[networks.keys]
+name = { type = "string", required = true }
+internal = { type = "bool", required = true }
+
+[sidecars]
+type = "array-of-tables"
+
+[sidecars.keys]
+name = { type = "string", required = true }
+image = { type = "string", required = true }
+networks = { type = "list", required = true }
+dns = { type = "list" }
+env = { type = "table", keys."*" = { type = "string", names = '^[A-Za-z_][A-Za-z0-9_]*$' } }
+secret_env = { type = "table", keys."*" = { type = "string", names = '^[A-Za-z_][A-Za-z0-9_]*(\{index\}[A-Za-z0-9_]*)?$' } }
+secret_files = { type = "table", keys."*" = { type = "string", names = '^[a-z0-9_]+$' } }
+args = { type = "strings" }
+upstream = { type = "string" }
+
+[sidecars.keys.files]
+type = "array-of-tables"
+
+[sidecars.keys.files.keys]
+file = { type = "string" }       # a file of the module, as it is
+template = { type = "string" }   # a file of the module with for_each blocks
+host_file = { type = "string" }  # the name of a [[host_access]] item
+slot = { type = "string" }       # the name of a slot of the hook
+path = { type = "string", required = true }
+when = { type = "table", keys = { setting = { type = "string", required = true }, scheme = { type = "string" }, set = { type = "bool" } } }
+
+[warnings]
+type = "array-of-tables"
+
+[warnings.keys]
+text = { type = "string", required = true }
+when = { type = "table", keys = { setting = { type = "string", required = true }, scheme = { type = "string" }, set = { type = "bool" } } }
+
+[host_access]
+type = "array-of-tables"
+
+[host_access.keys]
+name = { type = "string", required = true }
+kind = { type = "string", required = true }  # file or program
+setting = { type = "string" }
+file = { type = "string" }
+optional = { type = "bool" }
+private = { type = "bool" }
+args = { type = "strings" }
+port = { type = "string" }
+help = { type = "string", newline = true }
+
+[hook]
+type = "table"
+
+[hook.keys]
+image = { type = "string", required = true }
+program = { type = "string", required = true }
+steps = { type = "list", required = true }
+files = { type = "list" }
+take_away_on_failure = { type = "bool" }
+
+[hook.keys.slots]
+type = "array-of-tables"
+
+[hook.keys.slots.keys]
+name = { type = "string", required = true }
+secret = { type = "bool" }
