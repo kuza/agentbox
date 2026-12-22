@@ -1,12 +1,14 @@
 # The conversion of your files from agentbox v0.1.x to TOML, one time, and
 # the removal of the old files after the conversion.
 #
-#   convert_old_files   the entry point: run.sh and agentbox setup call it
-#                       before they read the settings
-#   old_files_list      the old files, and which of them can go (the item
-#                       o of agentbox setup)
-#   old_files_remove    removes old files that can go, under the lock
+#   convert_old_files   the entry point: run.sh calls it before it reads
+#                       the settings
+#   old_files_list      the old files, and which of them can go
 #   old_files_remind    the reminder of the start, at most one time a day
+#
+# agentbox setup converts the files and removes the old files in Go
+# (internal/oldfiles): its item o. The rules of old_files_why are the same
+# as the rules of State.why there.
 #
 # The Go binary converts the files (agentbox internal convert-old-files,
 # internal/oldfiles). Each old file <name>.conf or <name>.env becomes
@@ -147,60 +149,6 @@ old_files_list() {
     for old in "${!CONVERT_FOUND[@]}"; do convert_listed "$old" || printf '%s\n' "$old"; done | sort
   )
   return "$can"
-}
-
-# Removes each <old file> that can go now, and its line in CONVERT_LIST.
-# Under the lock, it reads the list and the files again: a start at the
-# same time can change them. It also removes the line of each file that is
-# not on disk. It keeps a relative line, and the line of a file that rm
-# cannot remove. Prints "removed <path>" or "kept <path>: <reason>" for
-# each <old file> on disk. Returns 0 when it removed each of them, 1 when
-# one stays, and 2 when it cannot take the lock or write the list.
-old_files_remove() {  # <old files...>
-  local lock old why line rc=0 removed="" total=0 lines=()
-  if ! { mkdir -p -- "$AB_HOME_DIR" && exec {lock}>> "$CONVERT_LOCK"; } 2>/dev/null; then
-    echo "error: cannot change $CONVERT_LIST: nothing removed" >&2
-    return 2
-  fi
-  if ! flock "$lock"; then
-    exec {lock}>&-
-    echo "error: cannot change $CONVERT_LIST: nothing removed" >&2
-    return 2
-  fi
-  convert_read_list
-  for old in "$@"; do
-    [[ -f "$old" ]] || continue
-    why="$(old_files_why "$old")"
-    if [[ -z "$why" ]] && ! rm -f -- "$old" 2>/dev/null; then why="cannot remove it"; fi
-    if [[ -z "$why" ]]; then
-      echo "removed $old"
-      removed=1
-    else
-      echo "kept $old: $why"
-      rc=1
-    fi
-  done
-  if [[ -f "$CONVERT_LIST" ]]; then
-    while IFS= read -r line; do
-      total=$((total + 1))
-      old="${line#kept }"
-      if [[ -n "$line" ]] && [[ "$old" != /* || -f "$old" ]]; then lines+=("$line"); fi
-    done < "$CONVERT_LIST"
-    # A fixed name is safe under the lock.
-    if (( ${#lines[@]} != total )) && ! { { if (( ${#lines[@]} )); then printf '%s\n' "${lines[@]}"; fi; } > "$CONVERT_LIST.new" &&
-        mv -f -- "$CONVERT_LIST.new" "$CONVERT_LIST"; } 2>/dev/null; then
-      rm -f -- "$CONVERT_LIST.new" 2>/dev/null
-      if [[ -n "$removed" ]]; then
-        echo "error: removed the files, but cannot write $CONVERT_LIST; the next removal cleans it" >&2
-      else
-        echo "error: cannot change $CONVERT_LIST: nothing removed" >&2
-      fi
-      rc=2
-    fi
-  fi
-  convert_read_list
-  exec {lock}>&-
-  return "$rc"
 }
 
 # The reminder of the start: one line on stderr when at least one old file

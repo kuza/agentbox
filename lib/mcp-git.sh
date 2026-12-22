@@ -117,9 +117,8 @@ mcp_git_values_check() {  # <url> <ref> <subdir> <at url> <at ref> <at subdir>
     MCP_GIT_URL=""
     return 2
   fi
-  # A control character from the keyboard, in the item of agentbox setup.
   # The TOML reader refuses each control character in a source file, also
-  # as an escape (\t, \u0001).
+  # as an escape (\t, \u0001). This check is a second guard.
   if [[ "$MCP_GIT_URL" == *[[:cntrl:]]* ]] || ! mcp_git_url_ok "$MCP_GIT_URL"; then
     MCP_GIT_REASON="$4: '$MCP_GIT_URL' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path"
     return 2
@@ -157,7 +156,7 @@ mcp_git_record() {  # <file> <array>
 # The links of this start. mcp_git_links_fix reads the link of each name
 # in mcp.git/ one time. After it, mcp_git_link gives these directories, so
 # that the start uses one version of each module from start to end, also
-# when the link changes. Before it (agentbox setup, uninstall), mcp_git_link
+# when the link changes. Before it (agentbox uninstall), mcp_git_link
 # reads the link each time.
 MCP_GIT_FIXED=""
 declare -gA MCP_GIT_AT=()
@@ -268,7 +267,7 @@ mcp_git_has_pending() {  # <name>
 
 # 0 if agentbox has data of module <name> on disk: the link, a record or
 # the pending directory. A skip record alone is not data of a module, as
-# in mcp_git_old_data.
+# in Sync.oldData (internal/gitsource/menu.go).
 mcp_git_has_data() {  # <name>
   local f
   [[ -L "$USER_MCP_GIT_DIR/$1" || -e "$USER_MCP_GIT_DIR/$1" || -e "$USER_MCP_GIT_DATA/pending/$1" ]] && return 0
@@ -342,176 +341,7 @@ mcp_git_state() {  # <name>
   mcp_git_origin "$1"
 }
 
-# --- The item "Add a module from git" and the skip ---------------------------
-
-# 0 if the item "Add a module from git" of agentbox setup can add a source
-# file for module <name>. Status 2: a rule refuses the name, and
-# MCP_GIT_REASON gives the reason. These rules refuse a name:
-#   - the name rule of a module from git (mcp_git_name_ok), and "git";
-#   - a source file of that name;
-#   - a shared module (also context7) or a module in mcp.local/;
-#   - data of an earlier module from git with that name (the state
-#     "removed", mcp_git_old_data). Its records could install the earlier
-#     version again. The next start removes the data (the sync). A
-#     skip record alone does not refuse the name: mcp_git_add removes it.
-mcp_git_add_name_ok() {  # <name>
-  local src="$USER_MCP_SOURCES_DIR/$1.toml" more=""
-  MCP_GIT_REASON=""
-  if [[ "$1" == git ]]; then
-    MCP_GIT_REASON="the name 'git' is not allowed for a module"
-  elif ! mcp_git_name_ok "$1"; then
-    MCP_GIT_REASON="the name '$1' must have only a-z, 0-9 and single '-' characters, with no '-' at the end"
-  elif [[ -e "$src" || -L "$src" ]]; then
-    MCP_GIT_REASON="the source file $src exists already"
-  elif [[ "$1" == context7 || -e "$SCRIPT_DIR/mcp/$1" || -L "$SCRIPT_DIR/mcp/$1" ]]; then
-    MCP_GIT_REASON="'$1' is the name of a shared module of agentbox"
-  elif [[ -e "$USER_MCP_DIR/$1" || -L "$USER_MCP_DIR/$1" ]]; then
-    MCP_GIT_REASON="'$1' is the name of your module in $USER_MCP_DIR"
-  elif mcp_git_old_data "$1"; then
-    (( ${#MCP_GIT_OLD[@]} <= 2 )) || more=" and $(( ${#MCP_GIT_OLD[@]} - 2 )) more"
-    MCP_GIT_REASON="the data of an earlier module from git '$1' is still in $AB_HOME_DIR: ${MCP_GIT_OLD[*]:0:2}$more."
-    if mcp_git_source_gone "$1"; then
-      MCP_GIT_REASON+=" The next start of agentbox removes it. Then you can use the name, or use another name now."
-    else
-      MCP_GIT_REASON+=" agentbox cannot read $USER_MCP_SOURCES_DIR, so no start removes it. Use another name."
-    fi
-  fi
-  [[ -z "$MCP_GIT_REASON" ]] || return 2
-}
-
-# 0 if data of an earlier module from git <name> is on disk: the link, the
-# pending directory, a version directory, or a record other than the skip
-# record. MCP_GIT_OLD gets their paths in AB_HOME.
-mcp_git_old_data() {  # <name>
-  local f d="$USER_MCP_GIT_DATA"
-  MCP_GIT_OLD=()
-  for f in "$USER_MCP_GIT_DIR/$1" "$d/pending/$1" "$d/versions/$1".* "$d/records/$1".*; do
-    [[ ( -e "$f" || -L "$f" ) && "$f" != "$d/records/$1.skip" ]] && MCP_GIT_OLD+=("${f#"$AB_HOME_DIR/"}")
-  done
-  (( ${#MCP_GIT_OLD[@]} ))
-}
-
-# Writes the source file of module <name> with <url> and <subdir>, for
-# the item "Add a module from git" of agentbox setup. The item has no ref.
-# The checks come first: the name (mcp_git_add_name_ok) and the values
-# (mcp_git_values_check). The work runs under the write lock: the sync
-# removes the temporary files .add-* that a stop left. A skip record of an
-# earlier module of that name goes. The file comes in one step (ln), and
-# never replaces a file. The TOML reader of the start reads it before that
-# step. Status 0: the file is there. Status 2: a rule refuses a value.
-# Status 1: agentbox cannot write the file. With status 1 and 2, nothing is
-# written, and MCP_GIT_REASON gives the reason.
-mcp_git_add() {  # <name> <url> <subdir>
-  local name="$1" dir="$USER_MCP_SOURCES_DIR" url rc=0
-  mcp_git_add_name_ok "$name" || return 2
-  mcp_git_values_check "$2" "" "$3" url ref subdir || return 2
-  if ! mcp_git_lock; then
-    MCP_GIT_REASON="cannot lock $USER_MCP_GIT_DATA/lock"
-    return 1
-  fi
-  # Again under the lock: a start can write data of the name.
-  if ! mcp_git_add_name_ok "$name"; then
-    mcp_git_unlock
-    return 2
-  fi
-  if ! rm -f -- "$USER_MCP_GIT_DATA/records/$name.skip" 2>/dev/null; then
-    mcp_git_unlock
-    MCP_GIT_REASON="cannot remove $USER_MCP_GIT_DATA/records/$name.skip"
-    return 1
-  fi
-  # A TOML basic string. The normal form of the subdir has only
-  # A-Z, a-z, 0-9, ".", "_", "/" and "-".
-  url="${MCP_GIT_URL//\\/\\\\}"
-  url="${url//\"/\\\"}"
-  MCP_GIT_REASON="$(
-    tmp=""
-    trap 'rm -f -- "$tmp"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
-    if ! { mkdir -p -- "$dir" && tmp="$(mktemp "$dir/.add-$name.XXXXXX")" \
-           && printf '%s\n' "# The source of MCP module $name, from agentbox setup." "url = \"$url\"" \
-                ${MCP_GIT_SUBDIR:+"subdir = \"$MCP_GIT_SUBDIR\""} > "$tmp"; } 2>/dev/null; then
-      echo "cannot write in $dir"
-      exit 1
-    fi
-    rc=0
-    declare -A v=()
-    toml_load mcp-module-source "$tmp" v >/dev/null 2>&1 || rc=$?
-    if (( rc )); then
-      # The reason of the reader, with no path: for example a format
-      # character (U+202E), or a byte that is not UTF-8.
-      err="$(toml_load mcp-module-source "$tmp" v 2>&1 >/dev/null | head -1)" || true
-      err="${err#error: }"
-      err="${err#"$tmp":}"
-      err="${err#*: }"
-      err="${err#\'url\': }"
-      echo "url: the TOML reader refuses the value: ${err:-it must be UTF-8 text with no control character}"
-      exit 2
-    fi
-    if ! ln -- "$tmp" "$dir/$name.toml" 2>/dev/null; then
-      if [[ -e "$dir/$name.toml" || -L "$dir/$name.toml" ]]; then
-        echo "the source file $dir/$name.toml exists already"
-        exit 2
-      fi
-      echo "cannot write $dir/$name.toml"
-      exit 1
-    fi
-  )" || rc=$?
-  mcp_git_unlock
-  (( ! rc )) || MCP_GIT_REASON="${MCP_GIT_REASON:-cannot write $dir/$name.toml}"
-  return "$rc"
-}
-
-# 0 if you skipped the pending version of module <name> (the quiet no).
-# The skip record records/<name>.skip has the TREE, the URL and the
-# SUBDIR of the pending record. Then no start shows the screen of that
-# version. The items of agentbox setup still show it.
-mcp_git_skipped() {  # <name>
-  local -A skip=() pend=()
-  mcp_git_has_pending "$1" \
-    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.skip" skip \
-    && mcp_git_record "$USER_MCP_GIT_DATA/records/$1.pending" pend || return 1
-  mcp_git_tree_ok "${skip[TREE]-}" && [[ "${skip[TREE]}" == "${pend[TREE]-}" \
-    && "${skip[URL]-}" == "${pend[URL]-}" && "${skip[SUBDIR]-}" == "${pend[SUBDIR]-}" ]]
-}
-
 # --- The locks ---------------------------------------------------------------
-
-# The file descriptor of the write lock while mcp_git_add holds it.
-MCP_GIT_LOCK_FD=""
-
-# Takes the write lock mcp.git.d/lock (MCP_GIT_LOCK_FD), and waits while
-# another process holds it. Nothing to do when this process holds it
-# already. Status 1: no lock, with a warning. mcp_git_add uses it. The sync
-# in Go takes the same lock with flock(2) (internal/gitsource).
-mcp_git_lock() {
-  local rc=0 tries=0
-  [[ -z "$MCP_GIT_LOCK_FD" ]] || return 0
-  if ! { mkdir -p -- "$USER_MCP_GIT_DATA" && exec {MCP_GIT_LOCK_FD}>> "$USER_MCP_GIT_DATA/lock"; } 2>/dev/null; then
-    MCP_GIT_LOCK_FD=""
-    ab_warn "cannot open $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
-    return 1
-  fi
-  flock -n -E 75 "$MCP_GIT_LOCK_FD" || rc=$?
-  (( rc != 75 )) || echo "agentbox: another agentbox process holds the lock $USER_MCP_GIT_DATA/lock: agentbox waits for it" >&2
-  # 75: another process holds the lock. Else flock failed: try one more
-  # time with no message, and then give the warning.
-  while (( rc )) && (( rc == 75 || tries++ < 1 )); do
-    rc=0
-    flock -w 1 -E 75 "$MCP_GIT_LOCK_FD" || rc=$?
-  done
-  (( rc )) || return 0
-  mcp_git_unlock
-  ab_warn "cannot lock $USER_MCP_GIT_DATA/lock: the modules from git stay as they are"
-  return 1
-}
-
-# Releases the write lock: closes MCP_GIT_LOCK_FD.
-mcp_git_unlock() {
-  [[ -z "$MCP_GIT_LOCK_FD" ]] || exec {MCP_GIT_LOCK_FD}>&-
-  MCP_GIT_LOCK_FD=""
-}
 
 # The use lock mcp.git.d/use.lock (spec M2). A start holds it shared from
 # the read of the links (mcp_git_links_fix) until mcp_write_configs ends.
@@ -594,9 +424,10 @@ declare -gA MCP_GIT_REMOVED=()
 # SIGHUP with 129.
 mcp_git_sync() {  # [now]
   [[ "${AB_LOGIN:-}" != 1 ]] || return 0
-  # No source file, no temporary file of mcp_git_add and no data: nothing
-  # to do, and no process. The directory part of the glob is quoted: "["
-  # and "*" in AB_HOME are no pattern.
+  # No source file, no temporary file of the item "g" of agentbox setup
+  # (internal/gitsource, Sync.Add) and no data: nothing to do, and no
+  # process. The directory part of the glob is quoted: "[" and "*" in
+  # AB_HOME are no pattern.
   local f found=""
   for f in "$USER_MCP_SOURCES_DIR"/*.toml "$USER_MCP_SOURCES_DIR"/.add-*; do
     if [[ -e "$f" || -L "$f" ]]; then found=1; break; fi
@@ -605,19 +436,7 @@ mcp_git_sync() {  # [now]
   mcp_git_go "${1:-sync}"
 }
 
-# The items "Install and allow", "Allow this module" and "Allow the update"
-# of agentbox setup (lib/setup.sh) for module <name>. They run the sync of
-# this module in Go, in the mode of the menu. The consent screen shows also
-# when the input is not a terminal: you run agentbox setup yourself, and
-# piped input is for your own scripts. The standard error must be a
-# terminal: the screen goes there. agentbox setup holds no use lock. A
-# signal stops agentbox setup with the status 130, 143 or 129, as at a
-# start.
-mcp_git_allow() {  # <name>
-  mcp_git_go allow "$1"
-}
-
-# Runs "agentbox internal git-sync <mode> [name]" (internal/gitsource),
+# Runs "agentbox internal git-sync <mode>" (internal/gitsource),
 # and waits for it. Its arguments are the paths of this agentbox, and the
 # environment gives the settings of the start: AB_MCP, AB_CHECK_UPDATES,
 # AB_UPDATE_EVERY, AB_UPGRADE and AB_WARNINGS_FILE. The names of the
@@ -630,7 +449,7 @@ mcp_git_allow() {  # <name>
 # the signals only after its start. Thus a trap sends the signal again
 # each 0.2 seconds, until the command ends. After a signal, this function
 # writes "agentbox: stopped" and exits with the status of the signal.
-mcp_git_go() {  # <mode> [name]
+mcp_git_go() {  # <mode>
   local rc=0 pid="" in="" removed name sig="" signame=""
   local -a cmd=()
   internal_binary || return 0

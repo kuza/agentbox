@@ -10,15 +10,14 @@ import (
 )
 
 // internalGitSync runs the sync of the Modules from git
-// (internal/gitsource), for mcp_git_sync and mcp_git_allow
-// (lib/mcp-git.sh):
+// (internal/gitsource), for mcp_git_sync (lib/mcp-git.sh):
 //
 //	agentbox internal git-sync <script dir> <home dir> <removed file> sync
 //	agentbox internal git-sync <script dir> <home dir> <removed file> now
-//	agentbox internal git-sync <script dir> <home dir> <removed file> allow <name>
 //
-// sync is the sync of a start, now the sync of a manual run of
-// check-updates.sh, and allow the item of agentbox setup for one Module.
+// sync is the sync of a start, and now the sync of a manual run of
+// check-updates.sh. The item "a" of agentbox setup runs the sync of one
+// Module in its own process (setup.go).
 // The environment gives AB_MCP, AB_CHECK_UPDATES, AB_UPDATE_EVERY,
 // AB_UPGRADE and AB_WARNINGS_FILE of the bash start. The command writes
 // the names that the removal removed with a warning into <removed file>,
@@ -26,13 +25,13 @@ import (
 // Exit 129, 130 or 143: a signal stopped the sync. The bash caller
 // writes "agentbox: stopped".
 func internalGitSync(args []string, stdout, stderr io.Writer) int {
-	const usage = "agentbox internal git-sync: usage: git-sync <script dir> <home dir> <removed file> sync|now|allow <name>\n"
-	if len(args) < 4 {
+	const usage = "agentbox internal git-sync: usage: git-sync <script dir> <home dir> <removed file> sync|now\n"
+	if len(args) != 4 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	mode := args[3]
-	if (mode == "allow") != (len(args) == 5) || (mode != "allow" && mode != "sync" && mode != "now") || len(args) > 5 {
+	if mode != "sync" && mode != "now" {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -49,8 +48,6 @@ func internalGitSync(args []string, stdout, stderr io.Writer) int {
 	case "now":
 		s.Now = true
 		s.Run()
-	case "allow":
-		s.Allow(args[4])
 	}
 	stop()
 	if len(s.Removed) > 0 {

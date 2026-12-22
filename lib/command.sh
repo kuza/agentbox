@@ -15,7 +15,7 @@
 #   agentbox rollback                     back to the version before
 #   agentbox setup                        a menu to edit config.toml: MCP
 #                                         modules, skills, egress, settings
-#                                         (lib/setup.sh)
+#                                         (Go, internal/setupmenu)
 #   agentbox uninstall [--yes] [--all]    remove agentbox from this host
 #                                         (lib/uninstall.sh)
 #   agentbox sync-skills [--remove] <git-url> [ref]
@@ -28,7 +28,7 @@
 #
 # The words above are commands; a repository directory with such a name is
 # opened as ./pi, ./update and so on. The binary runs update, rollback,
-# sync-skills and sync-pi-extension itself, and keeps the word internal
+# sync-skills, sync-pi-extension and setup itself, and keeps the word internal
 # (agentbox internal: commands for the bash scripts).
 set -euo pipefail
 
@@ -48,26 +48,14 @@ case "${1:-}" in
   shell)    shift; exec env AB_AGENT=shell "$SCRIPT_DIR/run.sh" "$@" ;;
   login)    shift; exec env AB_LOGIN=1 "$SCRIPT_DIR/run.sh" "$@" ;;
   version)  agentbox_version ;;
-  # The binary runs update, rollback, sync-skills and sync-pi-extension.
-  # The launcher gives rollback to bash only on a system with no build of
-  # the binary. Thus only a direct call of this script gets the others
-  # here.
-  update|sync-skills|sync-pi-extension)
+  # The binary runs update, rollback, sync-skills, sync-pi-extension and
+  # setup. The launcher gives rollback to bash only on a system with no
+  # build of the binary. Thus only a direct call of this script gets the
+  # others here.
+  update|sync-skills|sync-pi-extension|setup)
     echo "error: agentbox $1 needs the Go binary of agentbox. This system has no build of it: only Linux on x86_64 has one." >&2
     exit 2 ;;
   rollback) release_rollback ;;
-  setup)
-    shift
-    # shellcheck source=lib/paths.sh
-    source "$SCRIPT_DIR/lib/paths.sh"
-    # shellcheck source=lib/config.sh
-    source "$SCRIPT_DIR/lib/config.sh"
-    for lib in toml convert sidecars mcp mcp-git git-source egress skills pi-extensions setup; do
-      # shellcheck source=/dev/null
-      source "$SCRIPT_DIR/lib/$lib.sh"
-    done
-    convert_old_files
-    agentbox_setup "$@" ;;
   uninstall)
     shift
     # shellcheck source=lib/paths.sh

@@ -844,7 +844,7 @@ func (s *Sync) Run() {
 }
 
 // Allow is the items "Install and allow", "Allow this module" and "Allow
-// the update" of agentbox setup for the Module <name> (mcp_git_allow). It
+// the update" of agentbox setup for the Module <name> (the item "a"). It
 // does the work of the sync on this Module with Menu, under the write
 // lock. The consent screen shows also when the input is not a terminal.
 // stderr must be a terminal: the screen goes there.

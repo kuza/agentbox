@@ -261,7 +261,8 @@ func hasControl(t string) bool {
 
 // valuesCheck checks the values of a source (mcp_git_values_check). The
 // at* texts start the messages. The message does not show a user part or a
-// password of the URL.
+// password of the URL. After a failure, the Source keeps the URL and the
+// ref, as in bash: the origin text shows them. A URL with a secret goes.
 func valuesCheck(url, ref, subdir, atURL, atRef, atSubdir string) (Source, string, bool) {
 	if httpUserRE.MatchString(url) {
 		return Source{}, atURL + ": the URL has a user name, a password or a token before '@': agentbox does not keep secrets in a source file; remove the part before '@', and use a git credential helper", false
@@ -270,14 +271,14 @@ func valuesCheck(url, ref, subdir, atURL, atRef, atSubdir string) (Source, strin
 		return Source{}, atURL + ": the URL has a password or a token (user:password@): agentbox does not keep secrets in a source file; use a git credential helper or an ssh key", false
 	}
 	if hasControl(url) || !urlOK(url) {
-		return Source{}, fmt.Sprintf("%s: '%s' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path", atURL, url), false
+		return Source{URL: url, Ref: ref}, fmt.Sprintf("%s: '%s' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path", atURL, url), false
 	}
 	if strings.HasPrefix(ref, "-") {
-		return Source{}, fmt.Sprintf("%s: '%s' must not start with '-'", atRef, ref), false
+		return Source{URL: url, Ref: ref}, fmt.Sprintf("%s: '%s' must not start with '-'", atRef, ref), false
 	}
 	sub, err := sources.Subdir(subdir, atSubdir)
 	if err != nil {
-		return Source{}, strings.TrimPrefix(err.Error(), "error: "), false
+		return Source{URL: url, Ref: ref}, strings.TrimPrefix(err.Error(), "error: "), false
 	}
 	return Source{URL: url, Ref: ref, Subdir: sub}, "", true
 }

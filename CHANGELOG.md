@@ -49,6 +49,26 @@ the steps a release needs from you, such as a rebuild.
   - The menu sorts the names of these sections in the order of their
     bytes. Before, it used the sort order of your locale, and the order
     of names with `-` or `.` could change with the locale.
+- Changed: the Go binary runs all of `agentbox setup`: the menu, the
+  section of the MCP modules, the modules from git, the items `a`, `g`
+  and `o`, and the save. The bash menu (`lib/setup.sh`) is gone. The code
+  of a module with an `mcp.sh` (its `mcp_check` and its
+  `mcp_secret_value`) still runs in bash. The menu, the questions, the
+  answers from a pipe and the saved files stay the same, except for these
+  changes:
+  - The menu sorts the names of the MCP modules in the order of their
+    bytes. Before, it used the sort order of your locale, and the order
+    of names with `-` or `.` could change with the locale.
+  - The save writes the changed keys into `config.toml` in the order of
+    their names. Before, the order of the new lines at the end of the
+    file could change from one run to the next.
+  - The save stores the Podman secrets in the order of their names, and
+    its messages come in that order.
+  - The item `o` lists the old files that did not convert in the order of
+    their bytes. Before, it used the sort order of your locale.
+  - A save that cannot make its work copy next to `config.toml` gives only
+    "could not write ...; nothing saved". Before, an error message of
+    `mktemp` came first.
 - Fixed: when the reader of a manifest fails (for example, `/tmp` is
   full), agentbox keeps the pending version of a module from git. Before,
   it removed the pending version, and the next start fetched it again.

@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/kuza/agentbox/internal/stopsignal"
 )
 
 // GitTimeout is the longest time of one git call. A clone that takes
@@ -34,18 +36,16 @@ type signals struct {
 
 // Watch starts the signal handler of the sync. The function that it
 // gives stops it. SIGTERM and SIGHUP stay ignored when the process got
-// them ignored. SIGINT does not: bash starts the sync as a job in the
-// background, and such a job gets SIGINT ignored.
+// them ignored (stopsignal). SIGINT does not: bash starts the sync as a
+// job in the background, and such a job gets SIGINT ignored. The item "a"
+// of agentbox setup stops on SIGINT too, as when bash started the sync.
+// After the stop, an ignored SIGINT is ignored again.
 func (s *Sync) Watch() func() {
 	ch := make(chan os.Signal, 1)
 	done := make(chan struct{})
-	sigs := []os.Signal{syscall.SIGINT}
-	for _, sig := range []os.Signal{syscall.SIGTERM, syscall.SIGHUP} {
-		if !signal.Ignored(sig) {
-			sigs = append(sigs, sig)
-		}
-	}
-	signal.Notify(ch, sigs...)
+	intIgnored := signal.Ignored(syscall.SIGINT)
+	signal.Notify(ch, syscall.SIGINT)
+	stopsignal.Notify(ch, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		for {
 			select {
@@ -59,6 +59,9 @@ func (s *Sync) Watch() func() {
 	return func() {
 		signal.Stop(ch)
 		close(done)
+		if intIgnored {
+			signal.Ignore(syscall.SIGINT)
+		}
 	}
 }
 

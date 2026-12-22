@@ -1,17 +1,22 @@
-// Package setupmenu has the logic of the menu of "agentbox setup". Model
-// holds the logic, and the line view (line.go) shows it.
+// Package setupmenu has the menu of "agentbox setup". The menu has these
+// parts:
 //
-// Model has the sections that are not about Modules: the skill Sources
-// (AB_SKILLS), the pi extension Sources (AB_PI_EXTENSIONS), the Egress
-// groups (AB_EGRESS) and the other Settings of agentbox. The bash menu
-// (lib/setup.sh) still has the section of the Modules, the items "a", "g"
-// and "o", the save, and the loop that reads the commands. It calls
-// "agentbox internal setup-menu" (cmd/agentbox/setupmenu.go) for these
-// sections.
+//   - Menu (menu.go) is the loop of the line mode: it shows the menu,
+//     reads the commands, and has the items "a", "g", "o", "s" and "q".
+//   - The section of the Modules (modules.go): the Modules, their Settings
+//     and their Secrets, and the Modules from git.
+//   - Model (this file) has the other sections: the skill Sources
+//     (AB_SKILLS), the pi extension Sources (AB_PI_EXTENSIONS), the Egress
+//     groups (AB_EGRESS) and the other Settings of agentbox. The line
+//     view (line.go) shows it.
+//
+// Before ticket 23, the loop and the section of the Modules were in bash
+// (lib/setup.sh). The text of the menu is the text of the bash menu.
 //
 // A change is a string, as in the bash menu: "set <value>" or "unset".
-// File has the value of each key in config.toml, and Pending has the
-// changes that are not saved yet. A key that is not in File is not set.
+// The file map has the value of each key in config.toml, and the pending
+// map has the changes that are not saved yet. A key that is not in the
+// file map is not set. Menu and Model share the two maps.
 package setupmenu
 
 import (
@@ -118,23 +123,21 @@ type Model struct {
 }
 
 // New makes the Model of the sections. first is the number of the first
-// entry: the entries of the Modules come before it. file and pending have
-// the values and the changes of the bash menu. Keys that Model does not
-// change are ignored.
+// entry: the entries of the Modules come before it. file and pending are
+// the maps of the menu: Model reads them and changes only its keys in
+// pending. A nil map is an empty map.
 func New(p Places, first int, file, pending map[string]string) (*Model, error) {
 	finder, err := sources.NewFinder(p.Home, nil)
 	if err != nil {
 		return nil, err
 	}
-	m := &Model{places: p, first: first, file: map[string]string{}, pending: map[string]string{}, finder: finder}
-	for _, k := range Keys() {
-		if v, ok := file[k]; ok {
-			m.file[k] = v
-		}
-		if v, ok := pending[k]; ok {
-			m.pending[k] = v
-		}
+	if file == nil {
+		file = map[string]string{}
 	}
+	if pending == nil {
+		pending = map[string]string{}
+	}
+	m := &Model{places: p, first: first, file: file, pending: pending, finder: finder}
 	for _, kind := range []string{KindSkill, KindPiExt, KindEgress} {
 		for _, n := range m.names(m.dirs(kind)) {
 			m.entries = append(m.entries, entry{kind: kind, name: n})
@@ -185,8 +188,10 @@ func (m *Model) names(dirs []string) []string {
 // "unset" for each changed key.
 func (m *Model) Pending() map[string]string {
 	out := map[string]string{}
-	for k, v := range m.pending {
-		out[k] = v
+	for _, k := range Keys() {
+		if v, ok := m.pending[k]; ok {
+			out[k] = v
+		}
 	}
 	return out
 }

@@ -1,0 +1,1265 @@
+agentbox: warning: <T>/home/.config/agentbox/egress.local.d/legacy.conf:1: one host per line
+agentbox: warning: agentbox did not convert <T>/home/.config/agentbox/egress.local.d/legacy.conf to TOML, and does not read it. Correct it, and start again.
+agentbox: warning: <T>/home/.config/agentbox/egress.local.d/pypi.conf:1: one host per line
+agentbox: warning: agentbox did not convert <T>/home/.config/agentbox/egress.local.d/pypi.conf to TOML, and does not read it. Correct it, and start again.
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   module inst: nothing to install or allow now
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   a is for the modules from git; mod is not one
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> agentbox: MCP module 'newmod' waits: the consent screen needs a terminal on the standard error of agentbox setup, and it is not one
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> no entry 0
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   module broken: <T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key); not turned on
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   module old: old format: see README, Converting a module
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   PATH is a reserved name: rename this setting
+  the menu does not ask for the secrets of res until you rename the setting: PATH is a reserved name: rename this setting
+  note: agentbox leaves res out of the start until this is fixed: PATH is a reserved name: rename this setting
+
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   PATH is a reserved name: rename this setting
+  the menu does not ask for the secrets of res until you rename the setting: PATH is a reserved name: rename this setting
+  note: agentbox leaves res out of the start until this is fixed: PATH is a reserved name: rename this setting
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [x] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> 
+agentbox setup: <T>/home/.config/agentbox/config.toml
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [ ] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   note: agentbox leaves newmod out of the start until you allow it: a 6 (Install and allow)
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [ ] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY NEEDED · secret git_waits_tok: MISSING · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   GITMOD_WAITS__KEY (setting of waits) []; Enter keeps it, - unsets:   The author of module waits (https://git.test/waits) wrote this help, not agentbox.
+  secret git_waits_tok for waits (The waits token; hidden; Enter: later): 
+  note: agentbox leaves waits out of the start until you allow it: a 11 (Allow this module)
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   GITMOD_WAITS__KEY (setting of waits) [red]; Enter keeps it, - unsets:   The author of module waits (https://git.test/waits) wrote this help, not agentbox.
+  secret git_waits_tok is entered, not saved yet; a new value replaces it (The waits token; hidden; Enter keeps it): 
+  note: agentbox leaves waits out of the start until you allow it: a 11 (Allow this module)
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [ ] shr            Shared one
+        SHR_URL NEEDED · SHR_MODE (default) · secret shr_tok: MISSING · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   SHR_URL (setting of shr: The URL of shr) []; Enter keeps it, - unsets:   SHR_URL is needed
+  SHR_URL (setting of shr: The URL of shr) []; Enter keeps it, - unsets:   SHR_URL is needed
+  SHR_URL (setting of shr: The URL of shr) []; Enter keeps it, - unsets:   SHR_MODE (setting of shr, optional) []; Enter keeps it, - unsets:   secret shr_tok for shr (The shr token; hidden; Enter: later): 
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   TR_URL (setting of tr, optional: The URL of the tracker) [https://tr.example/bad]; Enter keeps it, - unsets:   TR_TEAMS (setting of tr, optional: Your teams) []; Enter keeps it, - unsets:   secret tr_tok for tr (A tracker token; hidden; Enter: later): 
+  secret tr_team_red for tr (The token of team red; hidden; Enter: later): 
+  secret tr_team_blue for tr (The token of team blue; hidden; Enter: later): 
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/ok · TR_TEAMS=red blue · secret tr_tok: new · secret tr_team_red: new · secret tr_team_blue: MISSING · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> 
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [ ] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: MISSING · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+>   TR_URL (setting of tr, optional: The URL of the tracker) [https://tr.example/bad]; Enter keeps it, - unsets:   TR_TEAMS (setting of tr, optional: Your teams) []; Enter keeps it, - unsets:   secret tr_tok for tr (A tracker token; hidden; Enter: later): 
+  note: agentbox leaves tr out of the start until this is fixed: TR_URL must not have bad
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> 
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> 
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> a number, e <number>, a <number>, g, s or q
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> a number, e <number>, a <number>, g, s or q
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> no entry 0
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> no entry 99
+
+agentbox setup: <T>/home/.config/agentbox/config.toml (changed, not saved)
+MCP servers (AB_MCP; context7 is always on)
+  1 [ ] broken         (<T>/home/.config/agentbox/mcp.local/broken/module.toml:2: unknown key 'colour' (unknown-key))
+  2 [ ] clash          <T>/home/.config/agentbox/mcp-modules.local.d/clash.toml:1: url: 'file:///tmp/x' is not a URL that agentbox accepts: use https://, ssh:// or user@host:path
+        from git, file:///tmp/x
+  3 [ ] gone           removed: the next start removes it
+        from git, https://git.test/gone, commit 89abcde
+  4 [x] inst           Installed
+        from git, https://git.test/inst, commit 89abcde
+        secret git_inst_tok: stored · NOT USABLE: inst is bad · e 4
+  5 [ ] mod            (yours) My module
+  6 [x] newmod         not installed
+        from git, https://git.test/newmod · a 6: Install and allow
+  7 [ ] old            (old format: see README, Converting a module)
+  8 [ ] res            (yours) 
+        secret res_tok: MISSING · NOT USABLE: PATH is a reserved name: rename this setting · e 8
+  9 [x] shr            Shared one
+        SHR_URL=https://shr.example/mcp · SHR_MODE (default) · secret shr_tok: new · e 9
+ 10 [x] tr             (yours) Tracker
+        TR_URL=https://tr.example/bad · TR_TEAMS (default) · secret tr_tok: new · NOT USABLE: TR_URL must not have bad · e 10
+ 11 [x] waits          (not allowed yet) Pending one
+        from git, https://git.test/waits, commit 89abcde · a 11: Allow this module
+        GITMOD_WAITS__KEY=red · secret git_waits_tok: new · e 11
+Skill sources (AB_SKILLS)
+ 12 [x] mine           (yours) https://example.com/me/skills
+ 13 [ ] one            https://example.com/one/skills
+pi extensions (AB_PI_EXTENSIONS; code that pi runs: read it first)
+ 14 [ ] bad            (yours) (bad.toml:1: unknown key 'uri' (unknown-key))
+ 15 [ ] ext            https://example.com/ext
+Hosts the agent may reach (AB_EGRESS)
+ 16 [-] Upper          cannot be used: names are a-z, 0-9 and - only
+ 17 [x] anthropic      api.anthropic.com
+ 18 [ ] corp           (yours) corp.example
+ 19 [x] go             proxy.golang.org sum.golang.org
+ 20 [ ] legacy         (yours) (not converted, see the warning above)
+ 21 [ ] many           h1.example.com h2.example.com h3.example.com h4.example.com ...
+ 22 [-] my group       cannot be used: names are a-z, 0-9 and - only
+ 23 [x] pypi           (yours) (not converted, see the warning above)
+ 24 [ ] typo           (yours) (typo.toml:1: unknown key 'hostz' (unknown-key))
+Other settings
+ 25 [ ]                AB_TRIVY: Trivy in the box (rebuilds the image)
+ 26                    AB_SERVICES=  (your dev containers the agent may reach, e.g. redis postgres)
+ 27                    AB_FORWARD=  (services outside the box, e.g. db=db.test.example:5432)
+ 28                    AB_LLM_LOCAL_PORT=  (port of a model server on 127.0.0.1 of this computer, e.g. 8080)
+ 29                    AB_PYTHON_VERSIONS=  (Python versions in the image, e.g. 3.12 3.13)
+ 30                    AB_GO_VERSION=  (Go version in the image (empty: latest))
+ 31                    AB_GOLANGCI_LINT_VERSION=  (golangci-lint version (empty: latest))
+ 32                    AB_GRAPHIFY_EXTRAS=  (graphify extras, e.g. [terraform])
+ 33                    AB_UPDATE_EVERY=  (seconds between update checks (default 21600))
+ 34 [x]                AB_CHECK_UPDATES: update checks before a session (images, skills, modules from git)
+  g  Add a module from git
+number: toggle or edit; e <number>: settings and secrets of a module; a <number>: install or allow a module from git; g: add a module from git; s: save; q: quit
+> agentbox: saved <T>/home/.config/agentbox/config.toml (the previous one is <T>/home/.config/agentbox/config.toml.bak)
+agentbox: stored the Podman secret git_waits_tok
+agentbox: stored the Podman secret shr_tok
+agentbox: stored the Podman secret tr_tok
+agentbox: the next agentbox start applies it; open sessions keep what they started with
+--- config.toml (exit status 0)
+AB_MCP = ["inst", "newmod", "waits", "shr", "tr"]
+TR_URL = "https://tr.example/bad"
+AB_SKILLS = ["mine"]
+GITMOD_WAITS__KEY = "red"
+SHR_URL = "https://shr.example/mcp"

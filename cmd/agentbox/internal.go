@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -29,11 +28,9 @@ var internalCommands = map[string]internalCommand{
 	"module-index":          internalModuleIndex,
 	"pi-extensions-sources": internalPiExtensionsSources,
 	"settings-read":         internalSettingsRead,
-	"setup-menu":            internalSetupMenu,
 	"skills-sources":        internalSkillsSources,
 	"toml-convert":          internalTOMLConvert,
 	"toml-read":             internalTOMLRead,
-	"toml-set":              internalTOMLSet,
 }
 
 // openHint helps a user who wants to open a repository named internal.
@@ -157,52 +154,6 @@ func internalTOMLConvert(args []string, stdout, stderr io.Writer) int {
 	}
 	if _, err := stdout.Write(c.Out); err != nil {
 		fmt.Fprintf(stderr, "agentbox internal toml-convert: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-// internalTOMLSet changes one key of a flat settings file, line by line,
-// for config_set (lib/config.sh):
-//
-//	agentbox internal toml-set <schema file> <file> <name> <list keys> <true keys> <key> [<value>]
-//
-// <name> is the name of the file in messages. <list keys> are the keys of
-// the modules that take a list. <true keys> are the bool keys that are
-// true when not set. Spaces separate the keys of each list (toml.Edit). Without
-// <value>, it unsets the key. It writes the changed file to stdout, and
-// does not change <file>. Exit 0: stdout has the file. Exit 3: there is
-// nothing to change, and stdout is empty. Exit 4: the change is refused,
-// with the reason on stderr. Any other exit status is a failure.
-func internalTOMLSet(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 6 && len(args) != 7 {
-		fmt.Fprintf(stderr, "agentbox internal toml-set: usage: toml-set <schema file> <file> <name> <list keys> <true keys> <key> [<value>]\n")
-		return 2
-	}
-	e := toml.Edit{
-		Name:          args[2],
-		Lists:         strings.Fields(args[3]),
-		TrueWhenUnset: strings.Fields(args[4]),
-		Key:           args[5],
-		Unset:         len(args) == 6,
-	}
-	if !e.Unset {
-		e.Value = args[6]
-	}
-	out, changed, err := toml.SetLine(args[0], args[1], e)
-	var refused *toml.Refused
-	switch {
-	case errors.As(err, &refused):
-		fmt.Fprintln(stderr, refused.Message)
-		return 4
-	case err != nil:
-		fmt.Fprintf(stderr, "agentbox internal toml-set: %v\n", err)
-		return 1
-	case !changed:
-		return 3
-	}
-	if _, err := stdout.Write(out); err != nil {
-		fmt.Fprintf(stderr, "agentbox internal toml-set: %v\n", err)
 		return 1
 	}
 	return 0

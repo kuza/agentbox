@@ -5836,10 +5836,21 @@ test_old_files_failed_rm_keeps_the_line() {
 # the text. fifo_wait <ERE>: waits at most 10 seconds for the ERE in the
 # output. fifo_setup_end: ends the input, waits for the menu, RC.
 fifo_setup_start() {
+  local cmd
   mkfifo "$T/in"
   if [[ -n "${FIFO_TTY:-}" ]]; then
-    timeout -k 5 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
-      bash "$AB/agentbox" setup) < $(printf '%q' "$T/in")" /dev/null < /dev/null > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+    # FIFO_WRAP: a shell text around the command, with @CMD@ in its place.
+    # FIFO_PTY: the input goes through the terminal too (script reads the
+    # FIFO), so the menu reads a terminal on its standard input.
+    cmd="$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/agentbox" setup)"
+    [[ -n "${FIFO_PTY:-}" ]] || cmd+=" < $(printf '%q' "$T/in")"
+    [[ -z "${FIFO_WRAP:-}" ]] || cmd="${FIFO_WRAP//@CMD@/$cmd}"
+    if [[ -n "${FIFO_PTY:-}" ]]; then
+      timeout -k 5 60 script -qec "$cmd" /dev/null < "$T/in" > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+    else
+      timeout -k 5 60 script -qec "$cmd" /dev/null < /dev/null > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+    fi
   else
     timeout -k 5 30 env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
       bash "$AB/agentbox" setup < "$T/in" > "$T/out" 2>&1 &
@@ -5915,10 +5926,12 @@ test_old_files_race_line_removed() {
   assert_eq "$(cat "$CFG/converted.list")" "" "converted.list"
 }
 
-# A direct call with a path that converted.list names, but that is not a
-# place of old files: it stays, also with an older TOML file next to it.
+# A path that converted.list names, but that is not a place of old files:
+# it stays, also with an older TOML file next to it. The item o names it
+# with its reason, and removes the others.
 test_old_files_remove_foreign_path() {
   setup "${FUNCNAME[0]}"
+  copy_command
   old_pypi_group
   ab_run --
   assert_rc 0
@@ -5927,16 +5940,11 @@ test_old_files_remove_foreign_path() {
   echo x.example > "$T/data/x.conf"
   touch -d '-1 minute' "$T/data/x.conf"
   echo "$T/data/x.conf" >> "$CFG/converted.list"
-  local out rc
-  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/convert.sh"
-    convert_old_files
-    old_files_remove "$T/data/x.conf" "$CFG/egress.local.d/pypi.conf" 2>&1
-    echo "status $?"
-  )"
-  assert_eq "$out" "kept $T/data/x.conf: not a place of old files: remove it yourself
-removed $CFG/egress.local.d/pypi.conf
-status 1" "old_files_remove"
+  setup_run "o\ny\nq\n"
+  assert_rc 0
+  assert_out "^  $T/data/x.conf: not a place of old files: remove it yourself$"
+  assert_out "^remove these files\? \[y/N\] removed $CFG/egress.local.d/pypi.conf$"
+  assert_no_out "removed $T/data/x.conf"
   [[ -f "$T/data/x.conf" ]] || fail "the foreign file is gone"
   assert_eq "$(cat "$CFG/converted.list")" "$T/data/x.conf" "converted.list"
 }
@@ -7855,7 +7863,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, setup-menu, skills-sources, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -9985,51 +9993,225 @@ TABULARIS_CMD = "my \"tab\" c:\\x"' "the new lines"
   return 0
 }
 
-# config_set on its own: the word "unset" as a value, and a setting of a
-# module that keeps the form of its line (an array, a number).
-test_config_set_forms() {
+# The save of the menu: the word "unset" as a value, and a setting of a
+# module that keeps the form of its line (an array, a number). A comment
+# in words that starts like a key stays.
+test_setup_save_forms() {
   setup "${FUNCNAME[0]}"
-  # A comment in words that starts like a key stays.
+  copy_command
   printf '%s\n' '#GH_TOOLSETS = ["repos"]' '#TABULARIS_PORT = 47821' 'GRAFANA_URL = "x"' \
-    '# AB_SERVICES = names of containers' > "$CFG/c.toml"
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" GH_TOOLSETS "repos, issues"
-    config_set "$CFG/c.toml" TABULARIS_PORT 5000
-    config_set "$CFG/c.toml" GRAFANA_URL unset
-    config_set "$CFG/c.toml" AB_SERVICES redis ) || fail "config_set failed"
-  assert_eq "$(cat "$CFG/c.toml")" 'GH_TOOLSETS = ["repos", "issues"]
+    '# AB_SERVICES = names of containers' > "$CFG/config.toml"
+  local gh tab graf svc trivy inode
+  gh="$(setup_entry github)"; tab="$(setup_entry tabularis)"; graf="$(setup_entry grafana)"
+  svc="$(setup_entry AB_SERVICES)"; trivy="$(setup_entry AB_TRIVY)"
+  setup_run "e $gh\nrepos, issues\n\n\ne $tab\n\n5000\ne $graf\nunset\n\n$svc\nredis\ns\n"
+  assert_rc 0
+  assert_eq "$(cat "$CFG/config.toml")" 'GH_TOOLSETS = ["repos", "issues"]
 TABULARIS_PORT = 5000
 GRAFANA_URL = "unset"
 # AB_SERVICES = names of containers
-AB_SERVICES = ["redis"]'
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" GRAFANA_URL ) || fail "config_set without a value failed"
-  assert_eq "$(sed -n 3p "$CFG/c.toml")" '#GRAFANA_URL = "unset"' "the key without a value"
-  # A change keeps the mode of the file, and a new file takes its place
-  # (mv): the inode changes.
-  chmod 640 "$CFG/c.toml"
-  local inode rc; inode="$(stat -c %i "$CFG/c.toml")"
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" TABULARIS_PORT 5001 ) || fail "config_set of a mode 640 file failed"
-  assert_eq "$(stat -c %a "$CFG/c.toml")" 640 "the mode after a change"
-  [[ "$(stat -c %i "$CFG/c.toml")" != "$inode" ]] || fail "config_set wrote the file in place, not through a new file"
-  # Unset a key that is not set (AB_TRIVY 0 unsets the bool): nothing
-  # changes, and no temp file is made. Also in a directory that agentbox
-  # cannot write.
-  cp -p "$CFG/c.toml" "$T/c.before"
+AB_SERVICES = ["redis"]' "config.toml"
+  # A key without a value: its line becomes a comment. A change keeps the
+  # mode of the file, and a new file takes its place: the inode changes.
+  chmod 640 "$CFG/config.toml"
+  inode="$(stat -c %i "$CFG/config.toml")"
+  setup_run "e $gh\n-\n\n\ns\n"
+  assert_rc 0
+  assert_eq "$(sed -n 1p "$CFG/config.toml")" '#GH_TOOLSETS = ["repos", "issues"]' "the key without a value"
+  assert_eq "$(stat -c %a "$CFG/config.toml")" 640 "the mode after a change"
+  [[ "$(stat -c %i "$CFG/config.toml")" != "$inode" ]] || fail "the save wrote the file in place, not through a new file"
+  # A change and its undo: nothing to save, and no work copy, also in a
+  # directory that agentbox cannot write.
+  cp -p "$CFG/config.toml" "$T/c.before"
   chmod 555 "$CFG"
-  rc=0
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" NOT_SET_KEY && config_set "$CFG/c.toml" AB_TRIVY 0 ) > "$T/set.out" 2>&1 || rc=$?
+  setup_run "$trivy\n$trivy\ns\n"
   chmod 755 "$CFG"
-  assert_eq "$rc" 0 "status of an unset of a key that is not set"$'\n'"$(cat "$T/set.out")"
-  cmp -s "$T/c.before" "$CFG/c.toml" || fail "an unset of a key that is not set changed the file"
-  compgen -G "$CFG/c.toml.??????" >/dev/null && fail "a temp file is left: $(compgen -G "$CFG/c.toml.??????")"
-  return 0
+  assert_rc 0
+  assert_out "agentbox: nothing to save"
+  cmp -s "$T/c.before" "$CFG/config.toml" || fail "a change and its undo changed the file"
+  if compgen -G "$CFG/config.toml.*" | grep -v '\.bak$' >/dev/null; then fail "a work copy is left: $(compgen -G "$CFG/config.toml.*")"; fi
+}
+
+# A save that cannot write config.toml says so, keeps the changes, and
+# the menu goes on: q asks about the changes.
+test_setup_save_write_fails() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc
+  svc="$(setup_entry AB_SERVICES)"
+  chmod 555 "$CFG"
+  setup_run "$svc\nredis\ns\nq\ny\n"
+  chmod 755 "$CFG"
+  assert_rc 0
+  assert_out "^> error: could not write $CFG/config.toml; nothing saved$"
+  assert_out "quit without saving the changes\? \[y/N\] $"
+  if grep -q redis "$CFG/config.toml"; then fail "config.toml changed"; fi
+}
+
+# A Podman secret that cannot be stored stays a change: the save says so,
+# and q asks about it. The settings are saved.
+test_setup_save_secret_fails() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf
+  graf="$(setup_entry grafana)"
+  STUB_SECRET_CREATE_FAIL=1 setup_run "e $graf\nhttps://g.example\nsa-tok\ns\nq\ny\n"
+  assert_rc 0
+  assert_out "^error: could not store the Podman secret grafana_sa$"
+  assert_no_out "stored the Podman secret grafana_sa"
+  assert_no_out "the next agentbox start applies it"
+  assert_out "secret grafana_sa: new"
+  assert_out "quit without saving the changes\? \[y/N\] $"
+  grep -q 'GRAFANA_URL = "https://g.example"' "$CFG/config.toml" || fail "the setting is not saved"
+}
+
+# A new value of a Secret that exists replaces it: podman secret create
+# --replace, and on podman before 4.7 podman secret rm, then create.
+test_setup_save_secret_replace() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf old
+  graf="$(setup_entry grafana)"
+  config 'GRAFANA_URL=https://g.example'
+  for old in "" 1; do
+    secrets grafana_sa
+    printf 'old' > "$STUB_DIR/secret-grafana_sa"
+    : > "$STUB_DIR/calls"
+    STUB_OLD_PODMAN="$old" setup_run "e $graf\n\nnew-$old\ns\n"
+    assert_rc 0
+    assert_out "agentbox: stored the Podman secret grafana_sa$"
+    assert_eq "$(cat "$STUB_DIR/secret-grafana_sa")" "new-$old" "the new value (STUB_OLD_PODMAN='$old')"
+    if [[ -z "$old" ]]; then
+      grep -qx 'podman secret create --replace grafana_sa -' "$STUB_DIR/calls" || fail "no create --replace:"$'\n'"$(cat "$STUB_DIR/calls")"
+    else
+      assert_eq "$(grep -E '^podman secret (rm|create) grafana_sa' "$STUB_DIR/calls")" 'podman secret rm grafana_sa
+podman secret create grafana_sa -' "rm, then create (podman before 4.7)"
+    fi
+  done
+}
+
+# A change that the file has already when the save comes (another process
+# wrote it): no new file, no .bak and no "saved".
+test_setup_save_no_byte_change() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc
+  config 'AB_SERVICES=postgres'
+  svc="$(setup_entry AB_SERVICES)"
+  fifo_setup_start
+  fifo_send "$svc\nredis\n"
+  fifo_wait "AB_SERVICES=redis " || { fifo_setup_end; return 0; }
+  printf '%s\n' 'AB_SERVICES = ["redis"]' > "$CFG/config.toml"
+  fifo_send "s\n"
+  fifo_setup_end
+  assert_rc 0
+  assert_out "the next agentbox start applies it"
+  assert_no_out "agentbox: saved"
+  if [[ -e "$CFG/config.toml.bak" ]]; then fail "a .bak came"; fi
+}
+
+# The .bak file keeps the time of the old file, as cp -p did.
+test_setup_save_bak_time() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc
+  config 'AB_SERVICES=postgres'
+  touch -d '2020-01-02 03:04:05' "$CFG/config.toml"
+  svc="$(setup_entry AB_SERVICES)"
+  setup_run "$svc\nredis\ns\n"
+  assert_rc 0
+  assert_eq "$(stat -c %Y "$CFG/config.toml.bak")" "$(date -d '2020-01-02 03:04:05' +%s)" "the time of the .bak"
+}
+
+# A SIGTERM during the save removes the work copy, and the status is 130.
+# The example of config.toml is a FIFO: the save waits in its read, with
+# the work copy made.
+test_setup_save_signal() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc i pid
+  svc="$(setup_entry AB_SERVICES)"
+  rm -f "$CFG/config.toml" "$AB/config.toml.example"
+  mkfifo "$AB/config.toml.example"
+  fifo_setup_start
+  fifo_send "$svc\nredis\ns\n"
+  for i in $(seq 100); do compgen -G "$CFG/config.toml.*" >/dev/null && break; sleep 0.1; done
+  compgen -G "$CFG/config.toml.*" >/dev/null || fail "no work copy"
+  pid="$(setup_main_pid)"
+  kill -TERM "$pid"
+  fifo_setup_end
+  assert_eq "$RC" 130 "the exit status"
+  if compgen -G "$CFG/config.toml*" >/dev/null; then fail "files are left: $(compgen -G "$CFG/config.toml*")"; fi
+}
+
+# The hidden prompt of a Secret: the terminal shows no echo of the value,
+# also when it comes at once after the prompt. A SIGTERM at the prompt
+# puts the echo back before the menu stops.
+test_setup_secret_prompt_echo() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf
+  graf="$(setup_entry grafana)"
+  FIFO_TTY=1 FIFO_PTY=1 FIFO_WRAP='@CMD@; echo "status $?"; stty -a' fifo_setup_start
+  fifo_send "e $graf\nhttps://g.example\n"
+  fifo_wait "secret grafana_sa for grafana .*hidden; Enter: later\): $" || { fifo_setup_end; return 0; }
+  fifo_send "topsecret-xyz\n"
+  fifo_wait "secret grafana_sa: new" || { fifo_setup_end; return 0; }
+  fifo_send "e $graf\n\n"
+  fifo_wait "secret grafana_sa is entered, not saved yet; .*Enter keeps it\): $" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  fifo_wait "^status 143$" || { fifo_setup_end; return 0; }
+  fifo_wait " echo " || { fifo_setup_end; return 0; }
+  fifo_setup_end
+  assert_no_out "topsecret-xyz"
+  assert_no_out " -echo "
+}
+
+# A SIGTERM that the caller ignored stays ignored: at the hidden prompt,
+# at the prompt of the menu after it, and after a save that fails.
+test_setup_ignored_signal_stays_ignored() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf
+  graf="$(setup_entry grafana)"
+  FIFO_TTY=1 FIFO_PTY=1 FIFO_WRAP="trap '' TERM; @CMD@; echo \"status \$?\"" fifo_setup_start
+  fifo_send "e $graf\nhttps://g.example\n"
+  fifo_wait "secret grafana_sa for grafana .*hidden; Enter: later\): $" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  sleep 0.5
+  fifo_send "\n"
+  fifo_wait_n 2 "; s: save; q: quit$" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  sleep 0.5
+  chmod 555 "$CFG"
+  fifo_send "s\n"
+  fifo_wait "nothing saved$" || { chmod 755 "$CFG"; fifo_setup_end; return 0; }
+  chmod 755 "$CFG"
+  fifo_wait_n 3 "; s: save; q: quit$" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  sleep 0.5
+  fifo_send "q\ny\n"
+  # The pty can show the reply y and the status on the line of the prompt.
+  fifo_wait "status 0$" || { fifo_setup_end; return 0; }
+  fifo_setup_end
+  assert_out "quit without saving the changes\? \[y/N\]"
+}
+
+# The value of mcp_secret_value loses the new lines at its end, as $(...)
+# of bash did.
+test_setup_script_secret_value_newline() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local sv
+  manifest_module sv 'format = 1' '[secrets.tok]' '[[servers]]' 'name = "sv"' 'url = "https://sv.example/mcp"'
+  printf '%s\n' 'mcp_secret_value() { echo "v-$2"; echo; }' > "$CFG/mcp.local/sv/mcp.sh"
+  sv="$(setup_entry sv)"
+  setup_run "e $sv\nx\ns\n"
+  assert_rc 0
+  assert_out "agentbox: stored the Podman secret sv_tok$"
+  printf 'v-x' | cmp -s - "$STUB_DIR/secret-sv_tok" || fail "the stored value: $(od -c "$STUB_DIR/secret-sv_tok")"
 }
 
 test_setup_quit_and_new_config() {
@@ -10416,19 +10598,60 @@ test_setup_golden_quit() {
   setup_golden_check quit
 }
 
-# setup_menu_pids: the pids of the Go processes "agentbox internal
-# setup-menu" of this test.
-setup_menu_pids() {
-  local p c
-  for p in /proc/[0-9]*; do
-    c="$( { tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null)" || continue
-    [[ "$c" == *" internal setup-menu "*"$AB/lib/toml-schema "* ]] && echo "${p#/proc/}"
-  done
-  return 0
+# The section of the Modules and the items a, g and o, byte by byte: the
+# golden files came from the menu in bash, before the move of the whole
+# menu to Go (ticket 23). The Modules: a shared Module, Modules of yours
+# (a Script module with mcp_check and mcp_secret_value, a broken Module,
+# an old-format Module, a reserved name), and Modules from git in their
+# states. The visit uses each kind of question of a Module, and a save
+# with Secrets.
+test_setup_golden_modules() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  local d="$CFG/mcp.git.d"
+  mkdir -p "$AB/mcp/shr"
+  printf '%s\n' 'format = 1' 'description = "Shared one"' '[settings.SHR_URL]' 'required = true' 'check = "url"' \
+    'help = "The URL of shr"' '[settings.SHR_MODE]' 'default = "fast"' '[secrets.tok]' 'help = "The shr token"' \
+    '[[servers]]' 'name = "shr"' 'url = "{SHR_URL}"' > "$AB/mcp/shr/module.toml"
+  manifest_module tr 'format = 1' 'description = "Tracker"' \
+    '[settings.TR_URL]' 'check = "url"' 'help = "The URL of the tracker"' \
+    '[settings.TR_TEAMS]' 'list = true' 'check = "name"' 'help = "Your teams"' \
+    '[secrets.tok]' 'help = "A tracker token"' \
+    '[secrets."team_{item}"]' 'for_each = "TR_TEAMS"' 'help = "The token of team {item}"' \
+    '[[servers]]' 'name = "tr"' 'url = "{TR_URL.base}/mcp"'
+  printf '%s\n' 'mcp_check() { [[ "${TR_URL:-}" != *bad* ]] || echo "TR_URL must not have bad"; }' \
+    'mcp_secret_value() { printf "made:%s:%s" "$2" "$TR_TEAMS"; }' > "$CFG/mcp.local/tr/mcp.sh"
+  manifest_module broken 'format = 1' 'colour = "red"' '[[servers]]' 'name = "broken"' 'url = "https://b.example/mcp"'
+  mkdir -p "$CFG/mcp.local/old"
+  printf '%s\n' 'MCP_URL="https://o.example/mcp"' > "$CFG/mcp.local/old/mcp.sh"
+  manifest_module res 'format = 1' '[settings.PATH]' '[secrets.tok]' '[[servers]]' 'name = "res"' 'url = "https://r.example/mcp"'
+  git_source newmod 'url = "https://git.test/newmod"'
+  git_source waits 'url = "https://git.test/waits"'
+  git_pending waits
+  printf '%s\n' 'format = 1' 'description = "Pending one"' '[settings.KEY]' 'required = true' 'check = "name"' \
+    '[secrets.tok]' 'help = "The waits token"' '[[servers]]' 'url = "https://p.example/{KEY}"' > "$d/pending/waits/module.toml"
+  git_module inst 'format = 1' 'description = "Installed"' '[secrets.tok]' '[[servers]]' 'url = "https://i.example/mcp"'
+  printf '%s\n' 'mcp_check() { echo "inst is bad"; }' > "$GIT_VDIR/mcp.sh"
+  git_version "$CFG" gone https://git.test/gone
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://g.example/mcp"' > "$GIT_VDIR/module.toml"
+  git_source clash 'url = "file:///tmp/x"'
+  config "AB_MCP=inst,tr" "TR_URL=https://tr.example/bad" "AB_SKILLS=mine"
+  secrets git_inst_tok
+  SHR_MODE=slow setup_run "q\n"
+  setup_golden_check modules-menu
+  local shr tr broken old res newmod waits inst mod
+  shr="$(setup_entry shr)"; tr="$(setup_entry tr)"; broken="$(setup_entry broken)"; old="$(setup_entry old)"
+  res="$(setup_entry res)"; newmod="$(setup_entry newmod)"; waits="$(setup_entry waits)"; inst="$(setup_entry inst)"
+  mod="$(setup_entry mod)"
+  setup_run "a $inst\na $mod\na $newmod\na 0\n$broken\ne $old\ne $res\n$res\n$res\n$newmod\n$waits\nred\nwt\ne $waits\n\n\n$shr\n\n-\nhttps://shr.example/mcp\n\nshr-tok\ne $tr\nhttps://tr.example/ok\nred blue\nt-main\nt-red\n\n$tr\n$tr\n\n\nt2\n\n\nx\ne x\n0\ne 99\ns\n"
+  setup_golden_check modules-visit
+  setup_run "q\n"
+  setup_golden_check modules-saved
 }
 
-# A SIGTERM to the bash menu only, at a question of Go: the Go process ends
-# too, and does not read the next line of the input.
+# A SIGTERM to agentbox setup at a question: the menu ends, and no
+# process reads the next line of the input.
 test_setup_go_ends_with_the_menu() {
   setup "${FUNCNAME[0]}"
   copy_command
@@ -10452,19 +10675,14 @@ test_setup_go_ends_with_the_menu() {
   fi
   kill -TERM "$pid"
   wait "$pid" 2>/dev/null
-  for i in $(seq 50); do
-    [[ -z "$(setup_menu_pids)" ]] && break
-    sleep 0.1
-  done
   printf 'hello\n' >&"$fd"
   read -r -t 2 -u "$fd" line || true
   exec {fd}>&-
-  if [[ -n "$(setup_menu_pids)" ]]; then
-    fail "the Go process of the menu stays after the end of the menu: $(setup_menu_pids)"
-    kill -KILL $(setup_menu_pids) 2>/dev/null
+  if setup_main_pid >/dev/null; then
+    fail "the process of the menu stays after the SIGTERM: $(setup_main_pid)"
+    kill -KILL "$(setup_main_pid)" 2>/dev/null
   fi
-  [[ "$line" == hello ]] || fail "a process read the input after the end of the menu: '$line'"
-  return 0
+  if [[ "$line" != hello ]]; then fail "a process read the input after the end of the menu: '$line'"; fi
 }
 
 # The text of an entry in the menu (the hosts of an egress group) is cut at
@@ -10836,6 +11054,28 @@ setup_git_remote_install() {
   setup_run_tty "a $(setup_entry "$1")\ny\nq\n"
 }
 
+# The install message of the item "a" names AB_MCP of the environment,
+# which wins over the menu: with AB_MCP=jira in the environment, it says
+# no "add it to AB_MCP".
+test_setup_git_install_env_ab_mcp() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local n
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  n="$(setup_entry jira)"
+  AB_MCP=jira FIFO_TTY=1 fifo_setup_start
+  fifo_send "a $n\n"
+  fifo_wait "allow module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
+  fifo_send "y\n"
+  fifo_wait "MCP module 'jira' \\(from git, .*\\) is installed" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit [0-9a-f]{7}\\) is installed$"
+  assert_no_out "add it to AB_MCP"
+}
+
 # "Install and allow" (FIFO): the item clones the module and shows the
 # consent screen. A no keeps the pending version: the module is "not
 # allowed yet", and the message does not send you to agentbox setup.
@@ -10977,24 +11217,23 @@ test_setup_git_allow_signal() {
   FIFO_TTY=1 fifo_setup_start
   fifo_send "a $n\n"
   for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
-  # The bash of agentbox setup: script(1) does not pass SIGTERM on.
+  # The process of agentbox setup: script(1) does not pass SIGTERM on.
   kill -TERM "$(setup_main_pid)"
   fifo_setup_end
   assert_fetch_stopped 143 $(( SECONDS - start ))
 }
 
-# setup_main_pid: the pid of the main bash of agentbox setup, not of one of
-# its subshells. No ps or pgrep is needed: it reads /proc. The launcher and
-# the Go binary start bash with exec, thus the process has the command
-# line of lib/command.sh.
+# setup_main_pid: the pid of agentbox setup: the Go binary with the
+# argument setup. The launcher starts it with exec and gives it
+# AGENTBOX_LAUNCHER_ROOT=$AB, so the pid is the one of this test. No ps or
+# pgrep is needed: it reads /proc.
 setup_main_pid() {
-  local f p pp want="bash $AB/lib/command.sh setup "
+  local f p
   for f in /proc/[0-9]*/cmdline; do
-    [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" == "$want" ]] || continue
+    [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" =~ ^[^\ ]*/agentbox-linux-amd64[^\ /]*\ setup\ $ ]] || continue
     p="${f#/proc/}"
     p="${p%/cmdline}"
-    pp="$(awk '{ print $4 }' "/proc/$p/stat" 2>/dev/null)"
-    [[ "$(tr '\0' ' ' 2>/dev/null < "/proc/$pp/cmdline")" == "$want" ]] && continue
+    tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -qxF "AGENTBOX_LAUNCHER_ROOT=$AB" || continue
     echo "$p"
     return 0
   done
@@ -11307,42 +11546,28 @@ test_setup_git_skip_update() {
   [[ ! -e "$d/records/jira.skip" && ! -e "$d/records/jira.pending" ]] || fail "the skip record or the pending record stays"
 }
 
-# The rules of the skip record and of the write of mcp_git_add, as units.
-# A skip record applies only with the TREE, the URL and the SUBDIR of the
-# pending record. The write of the source file never replaces a file that
-# comes during the write (ln).
-test_mcp_git_skip_add_units() {
+# The rules of the skip record: a skip record applies only with the TREE,
+# the URL and the SUBDIR of the pending record. The menu shows "skipped"
+# only then.
+test_setup_git_skip_rules() {
   setup "${FUNCNAME[0]}"
-  local out
-  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    set -uo pipefail
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    source "$AB/lib/git-source.sh"; source "$AB/lib/mcp.sh"; source "$AB/lib/mcp-git.sh"
-    d="$USER_MCP_GIT_DATA"
-    mkdir -p "$d/pending/jira" "$d/records"
-    printf '%s\n' URL=https://git.test/jira REF= SUBDIR=mcp "COMMIT=$GIT_COMMIT" "TREE=$GIT_TREE" > "$d/records/jira.pending"
-    skip() {  # <url> <subdir> <tree>
-      printf '%s\n' MODULE=jira "URL=$1" "SUBDIR=$2" "TREE=$3" "COMMIT=$GIT_COMMIT" > "$d/records/jira.skip"
-      if mcp_git_skipped jira; then echo yes; else echo no; fi
-    }
-    skip https://git.test/jira mcp "$GIT_TREE"
-    skip https://git.test/other mcp "$GIT_TREE"
-    skip https://git.test/jira other "$GIT_TREE"
-    skip https://git.test/jira mcp fedcba9876543210fedcba9876543210fedcba98
-    # A file of the name comes after the checks, before the ln.
-    toml_load() { echo 'url = "x"' > "$USER_MCP_SOURCES_DIR/race.toml"; }
-    rc=0; mcp_git_add race https://git.test/race "" || rc=$?
-    echo "race $rc $MCP_GIT_REASON"
-    cat "$USER_MCP_SOURCES_DIR/race.toml"
-    ls -A "$USER_MCP_SOURCES_DIR"
-  )"
-  assert_eq "$out" "yes
-no
-no
-no
-race 2 the source file $CFG/mcp-modules.local.d/race.toml exists already
-url = \"x\"
-race.toml" "the skip rules and the race"
+  copy_command
+  local d="$CFG/mcp.git.d" case want
+  git_source jira 'url = "https://git.test/jira"'
+  git_pending jira
+  sed -i 's/^SUBDIR=$/SUBDIR=mcp/' "$d/records/jira.pending"
+  for case in "https://git.test/jira mcp $GIT_TREE yes" "https://git.test/other mcp $GIT_TREE no" \
+      "https://git.test/jira other $GIT_TREE no" "https://git.test/jira mcp fedcba9876543210fedcba9876543210fedcba98 no"; do
+    read -r -a want <<<"$case"
+    printf '%s\n' MODULE=jira "URL=${want[0]}" "SUBDIR=${want[1]}" "TREE=${want[2]}" "COMMIT=$GIT_COMMIT" > "$d/records/jira.skip"
+    setup_run "q\n"
+    assert_rc 0
+    if [[ "${want[3]}" == yes ]]; then
+      assert_out "^ +from git, .* · skipped: no start asks for this version · a [0-9]+: Allow this module$"
+    else
+      assert_no_out "skipped: no start asks"
+    fi
+  done
 }
 
 # The screen keeps the tree, the commit, the URL and the SUBDIR of the

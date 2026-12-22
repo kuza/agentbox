@@ -4,8 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
 	"syscall"
+	"unsafe"
+
+	"github.com/kuza/agentbox/internal/stopsignal"
 )
 
 // The line view: the text of the sections, one line for each entry, and
@@ -74,8 +79,8 @@ func writeLines(w io.Writer, lines []string) error {
 }
 
 // FDReader reads lines from a file descriptor one byte at a time, as read
-// -r of bash. Thus the rest of the input stays for the bash menu. NUL
-// bytes go.
+// -r of bash. Thus the rest of the input stays for the programs that the
+// menu starts. NUL bytes go.
 type FDReader struct {
 	FD int
 }
@@ -103,4 +108,57 @@ func (r FDReader) ReadLine() (string, bool) {
 			return string(line), false
 		}
 	}
+}
+
+// HiddenReader reads a line with no echo at a terminal, as read -s of
+// bash. The menu reads a Secret with it.
+type HiddenReader interface {
+	// ReadHidden writes prompt to w, and reads one line.
+	ReadHidden(prompt string, w io.Writer) (line string, ok bool)
+}
+
+// ReadHidden reads one line with the echo of the terminal off. It turns
+// the echo off first, and then writes the prompt, as read -s -p of bash:
+// a reply that comes at once after the prompt does not show. When the
+// file descriptor is not a terminal, it writes the prompt and reads with
+// ReadLine. A stop signal during the read puts the echo back on, and then
+// stops the program as before. A signal that the process ignores stays
+// ignored (stopsignal).
+func (r FDReader) ReadHidden(prompt string, w io.Writer) (string, bool) {
+	var old syscall.Termios
+	if ioctl(r.FD, syscall.TCGETS, &old) != nil {
+		io.WriteString(w, prompt)
+		return r.ReadLine()
+	}
+	// The handler comes first: a signal must find the echo to put back.
+	stop := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	stopsignal.Notify(stop, stopsignal.All...)
+	go func() {
+		select {
+		case sig := <-stop:
+			_ = ioctl(r.FD, syscall.TCSETS, &old)
+			signal.Reset(sig)
+			_ = syscall.Kill(syscall.Getpid(), sig.(syscall.Signal))
+		case <-done:
+		}
+	}()
+	defer func() {
+		signal.Stop(stop)
+		close(done)
+		_ = ioctl(r.FD, syscall.TCSETS, &old)
+	}()
+	quiet := old
+	quiet.Lflag &^= syscall.ECHO
+	// When the terminal refuses the change, the read still works.
+	_ = ioctl(r.FD, syscall.TCSETS, &quiet)
+	io.WriteString(w, prompt)
+	return r.ReadLine()
+}
+
+func ioctl(fd int, req uintptr, t *syscall.Termios) error {
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(unsafe.Pointer(t))); errno != 0 {
+		return errno
+	}
+	return nil
 }

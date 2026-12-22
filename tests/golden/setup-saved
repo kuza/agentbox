@@ -39,9 +39,9 @@ number: toggle or edit; e <number>: settings and secrets of a module; g: add a m
 AB_SKILLS = ["mine", "one"]
 #AB_UPDATE_EVERY = 100
 #AB_TRIVY = false
+AB_CHECK_UPDATES = false
+AB_EGRESS = ["openai", "pypi", "go", "many"]
 AB_GO_VERSION = "1.23"
+AB_LLM_LOCAL_PORT = 1024
 AB_PI_EXTENSIONS = ["ext"]
 AB_SERVICES = ["redis", "postgres"]
-AB_EGRESS = ["openai", "pypi", "go", "many"]
-AB_CHECK_UPDATES = false
-AB_LLM_LOCAL_PORT = 1024

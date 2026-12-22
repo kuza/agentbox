@@ -50,8 +50,8 @@
 #                        services it asked for.
 #
 # Sourced by run.sh. Provides mcp_init, mcp_check_secrets, mcp_write_configs,
-# mcp_start_all, and for other files mcp_names (setup, uninstall),
-# mcp_index_save (setup), mcp_index_tree (release.sh) and
+# mcp_start_all, and for other files mcp_names (uninstall),
+# mcp_index_tree (release.sh) and
 # mcp_uninstall_names (uninstall). The results: MCP_ENABLED,
 # MCP_CONFIG_KEYS, MCP_IMAGES_ALL, MCP_SESSION_ARGS, MCP_NO_PROXY,
 # MCP_CLAUDE_JSON, MCP_PI_JSON, MCP_EGRESS_ALL ("host module" per entry,
@@ -1184,7 +1184,7 @@ write_file() {  # <path> <content>: replace atomically (new inode)
 # mcp_load. The Go reader of mcp_load_manifest makes the same decision
 # from its own read (bad-rules, rules-in-shared). A module from git with
 # only a pending version has the git rules too: agentbox setup reads it
-# (lib/setup.sh).
+# (internal/setupmenu, through lib/setup-helper.sh).
 mcp_has_git_rules() {  # <name>
   local d rc=0
   local -A manifest=()
