@@ -11231,7 +11231,9 @@ setup_main_pid() {
     [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" =~ ^[^\ ]*/agentbox-linux-amd64[^\ /]*\ setup\ $ ]] || continue
     p="${f#/proc/}"
     p="${p%/cmdline}"
-    tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -qxF "AGENTBOX_LAUNCHER_ROOT=$AB" || continue
+    # No pipe into grep -q: grep stops at the match, tr can then get SIGPIPE,
+    # and pipefail makes a failure of it.
+    grep -qzxF "AGENTBOX_LAUNCHER_ROOT=$AB" "/proc/$p/environ" 2>/dev/null || continue
     echo "$p"
     return 0
   done
