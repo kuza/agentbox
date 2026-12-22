@@ -34,16 +34,7 @@ func runSetup() int {
 
 	home := sources.Home()
 	abConfig := os.Getenv("AB_CONFIG")
-	// The settings file (CONFIG_FILE of lib/config.sh): config.toml in
-	// AB_HOME, or the file of AB_CONFIG. For a .env file of v0.1.x, the
-	// TOML file next to it.
-	config := abConfig
-	if config == "" {
-		config = filepath.Join(home, "config.toml")
-	}
-	if c, ok := strings.CutSuffix(config, ".env"); ok {
-		config = c + ".toml"
-	}
+	config, configOld := configFiles(home, abConfig)
 	p := setupmenu.Paths{
 		Places: setupmenu.Places{
 			SchemaDir:     filepath.Join(root, "lib", "toml-schema"),
@@ -55,7 +46,7 @@ func runSetup() int {
 		},
 		ScriptDir:  root,
 		ConfigFile: config,
-		ConfigOld:  strings.TrimSuffix(config, ".toml") + ".env",
+		ConfigOld:  configOld,
 		ABConfig:   abConfig,
 	}
 	envDir, envSet := os.LookupEnv("AB_ENV_DIR")
@@ -85,6 +76,21 @@ func runSetup() int {
 		},
 	}
 	return setupmenu.NewMenu(p, ports, state, setupmenu.FDReader{FD: 0}, os.Stdout, os.Stderr).Run()
+}
+
+// configFiles gives the settings file (CONFIG_FILE of lib/config.sh), and
+// the settings file of v0.1.x next to it (CONFIG_OLD_FILE). The settings
+// file is config.toml in AB_HOME, or the file of AB_CONFIG. For a .env file
+// of v0.1.x, it is the TOML file next to it.
+func configFiles(home, abConfig string) (config, old string) {
+	config = abConfig
+	if config == "" {
+		config = filepath.Join(home, "config.toml")
+	}
+	if c, ok := strings.CutSuffix(config, ".env"); ok {
+		config = c + ".toml"
+	}
+	return config, strings.TrimSuffix(config, ".toml") + ".env"
 }
 
 // setupAllow runs the item "a" of the Module from git <name> in this

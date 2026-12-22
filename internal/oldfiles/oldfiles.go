@@ -342,7 +342,7 @@ func (r *run) convertFile(kind, form, old, newFile string) bool {
 	tmp := newFile + ".new"
 	c, err := toml.ConvertOld(r.schema(kind), form, old)
 	if err != nil {
-		r.warn("%s: the conversion to TOML failed: agentbox internal toml-convert: %v", old, err)
+		r.warn("%s: the conversion to TOML failed: %v", old, err)
 		r.warn("agentbox did not convert %s to TOML, and does not read it. Correct it, and start again.", old)
 		return false
 	}

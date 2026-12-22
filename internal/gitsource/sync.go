@@ -186,12 +186,7 @@ func (s *Sync) removalSecrets(name string) []string {
 		if data, err := os.ReadFile(f); err == nil {
 			// A damaged file gives the pairs that it has.
 			fields, _ := index.Read(data)
-			for i := 0; i+1 < len(fields); i += 2 {
-				switch fields[i] {
-				case "secrets", "own_secrets", "caller_secret", "secrets.for_each":
-					names = append(names, index.List(fields[i+1])...)
-				}
-			}
+			names = index.Values(fields, index.SecretKeys...)
 		}
 	}
 	if m, ok := s.loadLinked(name); ok && len(m.Problems()) == 0 {

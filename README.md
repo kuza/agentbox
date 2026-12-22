@@ -1080,7 +1080,7 @@ While an old-format module is in `AB_MCP`, each start leaves it out with `MCP mo
 
 If the old-format module is a copy of a shared module in `mcp.local/`, the warning ends with `; remove <path> to use the shared module`. agentbox does not use the shared module in place of your copy. Remove or convert the copy.
 
-`agentbox uninstall` still removes the secrets and images of an old-format module ([Uninstall](#uninstall)). v0.2.0 cannot run a converted module. Before `agentbox rollback` to v0.2.0, move the converted modules out of `mcp.local/`.
+`agentbox uninstall` keeps the secrets and images of an old-format module, because it does not read an `mcp.sh` ([Uninstall](#uninstall)). After the conversion, it removes them. v0.2.0 cannot run a converted module. Before `agentbox rollback` to v0.2.0, move the converted modules out of `mcp.local/`.
 
 Each variable of the old format becomes a key of the manifest:
 
@@ -1796,7 +1796,7 @@ agentbox uninstall
 
 It lists what it removes and asks before it removes anything:
 
-- containers, volumes and networks with names `ab-*`. Open sessions end. Claude Code and pi, with their logins, session history and caches, are removed with the volumes. Your own containers on `ab-services` ([Local services](#local-services)) are only disconnected, never removed;
+- the containers, volumes and networks of agentbox (`ab-*`). Open sessions end. Claude Code and pi, with their logins, session history and caches, are removed with the volumes. Your own containers on `ab-services` ([Local services](#local-services)) are only disconnected, never removed;
 - the host services that MCP modules started (systemd user services `agentbox-*`, for example the [Tabularis](#tabularis-mcp) bridge);
 - the images of agentbox: `localhost/agentbox`, `localhost/agentbox-squid` and the sidecar images;
 - the cache `~/.cache/agentbox` and its stamps;
@@ -1813,15 +1813,29 @@ Then it asks more questions. The default answer to each is no:
 
 A setting from `environment.d` stays in your login session until you log out.
 
+Uninstall removes nothing by a pattern of names:
+
+- It removes a container only when the container has a label of agentbox and a name `ab-*`. The labels are `agentbox.config` and `agentbox.module` for a sidecar, and `agentbox.repo` for a session. If you make an image from such a container with `podman commit`, your containers of that image have the label too. Uninstall keeps such a container if its name does not start with `ab-`, and writes a line with its name.
+- A network or a volume has no label. Uninstall removes those that agentbox makes by their exact names, for example `ab-internal` and `ab-claude-home`. It also removes each other `ab-*` network or volume that a container of agentbox uses, for example the socket volume of a module of yours.
+- It keeps each other container, network or volume with a name `ab-*`. It writes a line with the name and the command that removes it, for example `kept volume ab-backup: ...`.
+- If you let it remove the secrets, it lists the Podman secrets that stay, because agentbox knows no module that uses them. Remove those that you do not need: `podman secret rm <name>`.
+
+If you stop uninstall (Ctrl-C) after it removed the containers and before it removed the networks and volumes, run it again. The second run still removes the networks and volumes that it knows by their exact names. It keeps the network `ab-fwd-<key>` of a repository ([Test servers](#test-servers)), and the `ab-*` networks and volumes of your own modules: only the removed containers showed that they are from agentbox. Uninstall names each of them, with the command that removes it.
+
+Uninstall refuses to remove `/`, and a path that ends in `.` or `..`, for example `AB_HOME=~/.config/agentbox/..`. It checks the paths of the cache, the installed versions and your files first. If it refuses one, it removes nothing and exits with status 1.
+
+If the cache directory, the directory of the installed versions or `AB_HOME` is a link, uninstall removes only the link. It changes nothing in the target, and names the target: `removed the link <path>; the files in <target> stay`. Remove those files yourself. For example, the target of `AB_HOME` has your passwords in `env/`, and the target of the cache can have copies of them in `sidecars/`. If you keep the secrets and the cache has the index of the modules (`modules/`), the link of the cache stays too.
+
 To find the images and secrets of the MCP modules, uninstall reads an index of each module:
 
 - `mcp/<name>/module.index` of the installed release, for each shared module;
 - `~/.cache/agentbox/modules/<name>`, which each start writes. For a module from git, the file is `~/.cache/agentbox/modules/git/<name>`. It stays after the removal of the module. `agentbox setup` adds to it the `for_each` secrets that it stores. Thus the file has each secret that agentbox made with `for_each`, for example `github_pat_<owner>` for each owner that a start or `agentbox setup` used. A file of a module that is gone still counts.
 
-Uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest, it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`. For an old-format module in `mcp.local/`, uninstall reads its `mcp.sh` as text, as before. Thus it still finds the secrets and images of that module.
+Uninstall also reads the manifest of each module. It also reads the values of the list settings in `config.toml`, for example `GH_OWNERS`, but not from the environment. If uninstall cannot read a manifest, it uses only the index of that module. It removes each of these secrets that exists on the host. It removes no other secret with the prefix `github_pat_`.
 
 If uninstall cannot find a name, it says so, and keeps what it cannot name. Remove those items yourself (`podman secret ls`, `podman images`). This happens in these cases:
 
+- For an old-format module ([Converting a module](#converting-a-module)). Uninstall does not read its `mcp.sh`, and keeps its images and secrets.
 - For a module of yours with a manifest that uninstall cannot read, and no index (it never started). Uninstall keeps its images and secrets.
 - When uninstall cannot read the manifest of a module or `config.toml`, or a list setting fails its check. Then it removes only the `for_each` secrets of that module that its index has.
 

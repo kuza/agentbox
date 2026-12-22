@@ -20,7 +20,8 @@
 #   STUB_NO_TRIVY   the agentbox image has no trivy
 #   STUB_NETWORKS   networks a service container is on (default: podman ab-services)
 # For uninstall: volumes, networks ("<name>" per line) and netconns
-# ("<network> <container>" per line) list what exists.
+# ("<network> <container>" per line) list what exists. mounts has the volumes
+# that a container mounts: "<container> <volume>" per line.
 #   image_labels  "<image> <agentbox.build fingerprint>" per line, written by
 #                 build; an image without a line counts as current
 #   image_pulled  "<image> <agentbox.pulled>" per line, written by build
@@ -47,7 +48,7 @@
 set -u
 S="${STUB_DIR:?}"
 touch "$S/secrets" "$S/running" "$S/labels" "$S/image_labels" "$S/image_pulled" "$S/digests" "$S/image_ids" "$S/container_images" "$S/ids" \
-      "$S/volumes" "$S/networks" "$S/netconns"
+      "$S/volumes" "$S/networks" "$S/netconns" "$S/mounts"
 drop() {  # <file> <first field>: remove its lines
   awk -v x="$2" '$1 != x' "$S/$1" > "$S/$1.new"; mv "$S/$1.new" "$S/$1"
 }
@@ -299,6 +300,19 @@ case "$1 ${2:-}" in
   "container inspect")
     # container inspect --format '{{.Name}} {{index .Config.Labels "<key>"}}' <name>...
     # As podman: a name that is gone is left out, with an error and 125.
+    if [[ "$*" == *'range $n, $_ := .NetworkSettings.Networks'*'|'*.Mounts* ]]; then
+      # The networks and the volumes of each container:
+      # "<network> ... |<volume> ... ".
+      shift 4; rc=0
+      for n in "$@"; do
+        if grep -q "^$n " "$S/running"; then
+          echo "$(awk -v n="$n" '$2 == n { printf "%s ", $1 }' "$S/netconns")|$(awk -v n="$n" '$1 == n { printf "%s ", $2 }' "$S/mounts")"
+        else
+          echo "Error: no such container \"$n\"" >&2; rc=125
+        fi
+      done
+      exit "$rc"
+    fi
     [[ "$3" == --format && "$4" == '{{.Name}} '* ]] || { echo "stub: container inspect: $*" >&2; exit 125; }
     f="${4#'{{.Name}} '}"; shift 4; rc=0
     for n in "$@"; do
@@ -337,11 +351,12 @@ case "$1 ${2:-}" in
       *) echo x ;;
     esac ;;
   "ps -a")
-    # --filter label=<key>=<value>: only containers with that label.
+    # --filter label=<key>=<value>: only containers with that label. With
+    # label=<key>, each value counts.
     filter=""; all="$*"
     while (( $# )); do [[ "$1" == --filter ]] && filter="${2#label=}"; shift; done
     if [[ -n "$filter" ]]; then
-      awk -v f="$filter" '$2 == f { print $1 }' "$S/labels" | sort -u
+      awk -v f="$filter" '$2 == f || (f !~ /=/ && index($2, f "=") == 1) { print $1 }' "$S/labels" | sort -u
     elif [[ "$all" == *'index .Labels'* ]]; then
       # As podman 6: .Labels is a string there, and index fails.
       echo 'Error: template: ps:1:24: executing "ps" at <index .Labels "agentbox.module">: error calling index: cannot index slice/array with type string' >&2

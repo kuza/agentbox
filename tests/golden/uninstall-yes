@@ -1,0 +1,69 @@
+agentbox uninstall removes:
+  the containers, volumes and networks of agentbox, ab-* (open sessions end; Claude Code
+    and pi logins, session history and caches go with the volumes)
+  host services of MCP modules (systemd user services agentbox-*)
+  images: localhost/agentbox and the sidecar images
+  <T>/home/.cache/agentbox and its stamps
+  git-guard (~/.local/bin/git), ~/.config/environment.d/agentbox.conf
+  ~/.local/bin/agentbox, its bash completion and <T>/home/.local/share/agentbox
+  not removed: --yes keeps the images of modules from git:
+    docker.io/x/jira:1
+stopped host service agentbox-mcp-tabularis.service
+removed container ab-mcp-ix
+removed container ab-claude-7
+disconnected ab-mcp-ix from ab-internal
+removed network ab-internal
+disconnected redis from ab-services
+disconnected ab-claude-7 from ab-services
+removed network ab-services
+removed volume ab-claude-home
+removed volume ab-cache
+removed image old-image-id (replaced earlier)
+agentbox: <T>/home/.config/agentbox/mcp.local/noindex/module.toml:2: not valid TOML: invalid character at start of key: U+000A (syntax). There is no index of MCP module 'noindex' (in <T>/home/.local/share/agentbox/versions/v1.0.0/mcp or <T>/home/.cache/agentbox/modules) either, so agentbox keeps its images. If they are on this host, remove them yourself (podman images).
+agentbox: MCP module 'old' (<T>/home/.config/agentbox/mcp.local/old) has the old format, with no module.toml. Thus agentbox does not know its images and keeps them. If they are on this host, remove them yourself (podman images).
+removed image localhost/agentbox
+removed image localhost/agentbox-squid
+removed image docker.io/library/nginx:alpine
+removed image docker.io/x/bad:1
+removed image docker.io/x/gone:1
+removed image docker.io/x/ix:1
+removed image docker.io/x/yours:1
+removed image localhost/agentbox-built
+kept the images of modules from git: docker.io/x/jira:1
+kept <T>/home/.cache/agentbox/modules: the names of the secrets that agentbox made, for agentbox uninstall --all
+removed git-guard; git is the system's again
+removed <T>/home/.local/share/agentbox
+kept <T>/home/.config/agentbox; remove it with: rm -rf '<T>/home/.config/agentbox'
+kept the Podman secrets; list them with: podman secret ls
+agentbox: uninstalled. Settings from environment.d last until you log in again.
+--- calls (exit status 0)
+systemctl --user stop agentbox-mcp-tabularis.service
+podman rm -f -v ab-mcp-ix
+podman rm -f -v ab-claude-7
+podman network disconnect ab-internal ab-mcp-ix
+podman network rm ab-internal
+podman network disconnect ab-services redis
+podman network disconnect ab-services ab-claude-7
+podman network rm ab-services
+podman volume rm ab-claude-home
+podman volume rm ab-cache
+podman rmi old-image-id
+podman rmi localhost/agentbox
+podman rmi localhost/agentbox-squid
+podman rmi docker.io/library/nginx:alpine
+podman rmi docker.io/x/bad:1
+podman rmi docker.io/x/gone:1
+podman rmi docker.io/x/ix:1
+podman rmi docker.io/x/yours:1
+podman rmi localhost/agentbox-built
+--- files
+./.cache/agentbox/modules/bad
+./.cache/agentbox/modules/gone
+./.cache/other
+./.config/agentbox/config.toml
+./.config/agentbox/mcp-modules.local.d/jira.toml
+./.config/agentbox/mcp.local/bad/module.toml
+./.config/agentbox/mcp.local/noindex/module.toml
+./.config/agentbox/mcp.local/old/mcp.sh
+./.config/agentbox/mcp.local/yours/module.toml
+./.gitconfig

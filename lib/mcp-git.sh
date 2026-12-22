@@ -156,8 +156,8 @@ mcp_git_record() {  # <file> <array>
 # The links of this start. mcp_git_links_fix reads the link of each name
 # in mcp.git/ one time. After it, mcp_git_link gives these directories, so
 # that the start uses one version of each module from start to end, also
-# when the link changes. Before it (agentbox uninstall), mcp_git_link
-# reads the link each time.
+# when the link changes. Before it, mcp_git_link reads the link each
+# time.
 MCP_GIT_FIXED=""
 declare -gA MCP_GIT_AT=()
 

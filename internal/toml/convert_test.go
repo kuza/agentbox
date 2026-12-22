@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The conversion runs through "agentbox internal toml-convert" in
+// The conversion runs through "agentbox internal convert-old-files" in
 // tests/run.sh (test_convert_*). These tests are a help for the work on
 // this package. The expected results are those of lib/toml-writer.py of
 // agentbox v0.5.0.

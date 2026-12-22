@@ -29,7 +29,6 @@ var internalCommands = map[string]internalCommand{
 	"pi-extensions-sources": internalPiExtensionsSources,
 	"settings-read":         internalSettingsRead,
 	"skills-sources":        internalSkillsSources,
-	"toml-convert":          internalTOMLConvert,
 	"toml-read":             internalTOMLRead,
 }
 
@@ -120,40 +119,6 @@ func internalTOMLRead(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := w.Flush(); err != nil {
 		fmt.Fprintf(stderr, "agentbox internal toml-read: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-// internalTOMLConvert converts an old file of agentbox v0.1.x to TOML, for
-// uninstall_config (lib/uninstall.sh). The conversion of a start runs in
-// internal/oldfiles (convert-old-files).
-//
-//	agentbox internal toml-convert <schema file> <form> <old file>
-//
-// The form is hosts, keys or source (toml.ConvertOld). It writes the TOML
-// file to stdout, and "<old file>:<line>: <message>" lines to stderr.
-// Exit 0: the conversion worked, and the lines on stderr are warnings.
-// Exit 4: the old file has errors, and stdout is empty. Any other exit
-// status is a failure of the writer.
-func internalTOMLConvert(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 3 {
-		fmt.Fprintf(stderr, "agentbox internal toml-convert: usage: toml-convert <schema file> <form> <old file>\n")
-		return 2
-	}
-	c, err := toml.ConvertOld(args[0], args[1], args[2])
-	if err != nil {
-		fmt.Fprintf(stderr, "agentbox internal toml-convert: %v\n", err)
-		return 1
-	}
-	for _, m := range c.Messages {
-		fmt.Fprintln(stderr, m)
-	}
-	if c.Failed {
-		return 4
-	}
-	if _, err := stdout.Write(c.Out); err != nil {
-		fmt.Fprintf(stderr, "agentbox internal toml-convert: %v\n", err)
 		return 1
 	}
 	return 0

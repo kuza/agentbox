@@ -50,9 +50,7 @@
 #                        services it asked for.
 #
 # Sourced by run.sh. Provides mcp_init, mcp_check_secrets, mcp_write_configs,
-# mcp_start_all, and for other files mcp_names (uninstall),
-# mcp_index_tree (release.sh) and
-# mcp_uninstall_names (uninstall). The results: MCP_ENABLED,
+# mcp_start_all, and mcp_index_tree for release.sh. The results: MCP_ENABLED,
 # MCP_CONFIG_KEYS, MCP_IMAGES_ALL, MCP_SESSION_ARGS, MCP_NO_PROXY,
 # MCP_CLAUDE_JSON, MCP_PI_JSON, MCP_EGRESS_ALL ("host module" per entry,
 # for lib/egress.sh), MCP_MANAGED (name and URL per line, for cleaning up
@@ -776,7 +774,8 @@ mcp_init() {
 #                                     no for_each names
 # The Go binary writes each index (agentbox internal module-index,
 # internal/manifest/index): byte-exact, with the sha256 of the bytes of
-# module.toml that it read.
+# module.toml that it read. agentbox uninstall (internal/uninstall) reads
+# them, and scan.yml reads each mcp/<name>/module.index.
 #
 # The index of the module in MCP_DIR, the directory that mcp_load
 # --declared loaded, with no for_each names, on stdout. Status 1 when the
@@ -814,37 +813,6 @@ mcp_index_file() {  # <name>
   local dir="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules" d
   if d="$(mcp_find "$1")" && [[ "$(mcp_kind "$d")" == git ]]; then dir+=/git; fi
   printf '%s\n' "$dir/$1"
-}
-
-# The fields of the index file <file> in the array <array>, as pairs: a
-# key with no value at the end goes away. Status 2 when it cannot read
-# the file. Status 1 when the file is damaged: the last field has no NUL
-# at the end, the last key has no value, or a key is empty. A field with
-# no NUL at the end stays in the array.
-mcp_index_read() {  # <file> <array>
-  local -n _mir_out="$2"
-  local _mir_x="" _mir_i _mir_rc=0
-  _mir_out=()
-  { while LC_ALL=C IFS= read -r -d '' _mir_x; do _mir_out+=("$_mir_x"); done < "$1"; } 2>/dev/null || return 2
-  if [[ -n "$_mir_x" ]]; then _mir_out+=("$_mir_x"); _mir_rc=1; fi
-  if (( ${#_mir_out[@]} % 2 )); then
-    _mir_out=("${_mir_out[@]:0:${#_mir_out[@]}-1}")
-    _mir_rc=1
-  fi
-  for (( _mir_i = 0; _mir_i < ${#_mir_out[@]}; _mir_i += 2 )); do
-    [[ -n "${_mir_out[_mir_i]}" ]] || _mir_rc=1
-  done
-  return "$_mir_rc"
-}
-
-# The names of the list value <value> of an index field in the array
-# <array>. Each white space separates names, also a new line: agentbox
-# writes one line, but a file from outside agentbox can have more.
-mcp_index_list() {  # <array> <value>
-  local -n _mil_out="$1"
-  _mil_out=()
-  # read returns 1 at the end of the input.
-  read -rd '' -a _mil_out <<<"$2" || true
 }
 
 # The index files of the shared modules in <tree>: mcp/<name>/module.index
@@ -887,108 +855,6 @@ mcp_index_tree() {  # <tree> [--check]
     fi
   done
   return "$rc"
-}
-
-# The images or the secrets of the manifest modules, for agentbox
-# uninstall: names on stdout, what it cannot find on stderr. The names
-# come from the index files: mcp/<name>/module.index of this release and
-# the cache files, also the file of a module that is gone. They also come
-# from each manifest that agentbox can read. The for_each secrets come from
-# the settings in <values>: the values of config.toml. No <values>: agentbox
-# cannot read UNINSTALL_CONFIG. A module of the old format is not here (uninstall reads
-# its mcp.sh as text). The kinds:
-#   images      the images of the shared modules and of the modules in
-#               mcp.local/
-#   git-images  the images of the modules from git: the manifests in
-#               mcp.git/ and the index files in modules/git/ of the cache.
-#               An image that the kind images gives too is not here.
-#   secrets     the secrets of all modules, also of the modules from git
-mcp_uninstall_names() {  # images|git-images|secrets [<values>]
-  local fields=images what=images d f k v name ix cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/modules"
-  # <the reason>, <the module>: for_each secrets that can stay.
-  local keep="agentbox: %s, so it removes only the secrets of the list settings of MCP module '%s' that its index has. If you have other such secrets, remove them yourself (podman secret ls).\n"
-  # mcp.git/ is a directory of its own: a module from git and a module of
-  # yours can have one name.
-  local -a dirs=("$USER_MCP_DIR" "$SCRIPT_DIR/mcp") files=() MCP_DIRS=() names=() pairs=() w=()
-  local i
-  case "$1" in
-    images) files=("$SCRIPT_DIR"/mcp/*/module.index "$cache"/*) ;;
-    git-images) dirs=("$USER_MCP_GIT_DIR"); files=("$cache"/git/*) ;;
-    *)
-      fields="secrets own_secrets caller_secret secrets.for_each" what=secrets
-      dirs+=("$USER_MCP_GIT_DIR")
-      files=("$SCRIPT_DIR"/mcp/*/module.index "$cache"/* "$cache"/git/*) ;;
-  esac
-  for f in "${files[@]}"; do
-    name="${f%/module.index}"; name="${name##*/}"
-    # A name with a dot is a temporary file of mcp_index_save.
-    [[ -f "$f" && "$name" =~ $AB_NAME_RE ]] || continue
-    # A damaged file (status 1) gives the pairs that it has.
-    mcp_index_read "$f" pairs || (( $? == 1 )) || {
-      echo "agentbox: cannot read $f, so its $what stay: if they are on this host, remove them yourself (podman ${what/secrets/secret ls})." >&2
-      continue
-    }
-    for (( i = 0; i < ${#pairs[@]}; i += 2 )); do
-      k="${pairs[i]}" v="${pairs[i+1]}"
-      [[ " $fields " != *" $k "* ]] || { mcp_index_list w "$v"; names+=(${w[@]+"${w[@]}"}); }
-    done
-  done
-  for d in "${dirs[@]}"; do
-    # One directory at a time: a module of yours and the shared one of that
-    # name both count.
-    MCP_DIRS=("$d")
-    for f in "$d"/*/module.toml; do
-      name="${f%/module.toml}"; name="${name##*/}"
-      [[ -f "$f" && "$name" =~ $AB_NAME_RE ]] || continue
-      if ! mcp_load "$name" --declared; then
-        # The release index is of the shared module, not of yours.
-        ix="$cache/$name"
-        [[ "$d" != "$USER_MCP_GIT_DIR" ]] || ix="$cache/git/$name"
-        if [[ -f "$ix" || ( "$d" == "$SCRIPT_DIR/mcp" && -f "$SCRIPT_DIR/mcp/$name/module.index" ) ]]; then
-          # The index has only the for_each names of the starts and of
-          # setup, not those of a token from before v0.2.1.
-          [[ "$what" != secrets ]] || ! grep -qE '^[[:space:]]*for_each[[:space:]]*=' "$f" ||
-            printf "$keep" "$MCP_PROBLEM" "$name" >&2
-        else
-          if [[ "$d" == "$USER_MCP_GIT_DIR" ]]; then ix="$cache/git"; else ix="$SCRIPT_DIR/mcp or $cache"; fi
-          echo "agentbox: $MCP_PROBLEM. There is no index of MCP module '$name' (in $ix) either, so agentbox keeps its $what. If they are on this host, remove them yourself (podman ${what/secrets/secret ls})." >&2
-        fi
-        continue
-      fi
-      if [[ "$what" == images ]]; then
-        names+=(${MCP_IMAGES[@]+"${MCP_IMAGES[@]}"})
-        continue
-      fi
-      names+=(${MCP_SECRETS[@]+"${MCP_SECRETS[@]}"} ${MCP_OWN_SECRETS[@]+"${MCP_OWN_SECRETS[@]}"} "$MCP_CALLER_SECRET")
-      (( ${#MCP_LIST_CONFIG[@]} )) || continue
-      if [[ -z "${2:-}" ]]; then
-        printf "$keep" "agentbox cannot read ${UNINSTALL_CONFIG:-config.toml}" "$name" >&2
-        continue
-      fi
-      # The for_each secrets from the values in config.toml, not from the
-      # environment.
-      mapfile -t -O "${#names[@]}" names < <(
-        local -n values="$2"
-        for k in "${MCP_CONFIG[@]}"; do
-          unset "$k" 2>/dev/null || true
-          [[ -z "${values[$k]+x}" ]] || printf -v "$k" '%s' "${values[$k]}"
-        done
-        mcp_load "$name" || true
-        # A list setting that fails its check gives no names.
-        for k in ${MCP_FAILED[@]+"${MCP_FAILED[@]}"}; do
-          [[ " ${MCP_LIST_CONFIG[*]} " != *" ${k%%:*} "* ]] || { printf "$keep" "$MCP_PROBLEM" "$name" >&2; break; }
-        done
-        printf '%s\n' ${MCP_FOR_EACH_SECRETS[@]+"${MCP_FOR_EACH_SECRETS[@]}"}
-      )
-    done
-  done
-  if [[ "$1" == git-images ]]; then
-    # An image of both kinds goes into the kind images only.
-    LC_ALL=C comm -23 <(printf '%s\n' ${names[@]+"${names[@]}"} | grep -E '^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$' | LC_ALL=C sort -u) \
-      <(mcp_uninstall_names images 2>/dev/null | LC_ALL=C sort -u) || true
-    return 0
-  fi
-  printf '%s\n' ${names[@]+"${names[@]}"} | grep -E '^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$' | sort -u || true
 }
 
 # A module that cannot run is left out of this start, with a warning: the

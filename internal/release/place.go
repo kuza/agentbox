@@ -46,8 +46,12 @@ func (e *Env) Place(tree, version string) error {
 }
 
 // removeTree removes path and all in it, also when it is read-only. A
-// missing path is no error. A link is removed, not followed.
+// missing path is no error. A link is removed, not followed. It refuses the
+// paths of CheckRemovable.
 func removeTree(path string) error {
+	if err := CheckRemovable(path); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

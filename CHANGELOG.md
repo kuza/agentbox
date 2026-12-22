@@ -69,12 +69,62 @@ the steps a release needs from you, such as a rebuild.
   - A save that cannot make its work copy next to `config.toml` gives only
     "could not write ...; nothing saved". Before, an error message of
     `mktemp` came first.
+- Changed: `agentbox uninstall` runs in the Go binary, and removes nothing
+  by a pattern of names. The questions, `--yes`, `--all` and the order of
+  the steps stay the same, except for these changes:
+  - It removes a container only when the container has a label of
+    agentbox and a name `ab-*`. It removes the networks and the volumes
+    that agentbox makes by their exact names, and each other `ab-*`
+    network or volume that such a container uses. Before, it removed each
+    container, network and volume with a name `ab-*`, also one of yours.
+    Now it keeps the others, and writes a line with the name and the
+    command that removes it. It also names a container that has a label of
+    agentbox and another name.
+    It can also keep a session container of a version before the label
+    `agentbox.repo`.
+  - It does not read the `mcp.sh` of an old-format module any more. It
+    keeps the images and the secrets of such a module, and says so.
+  - When it removes the secrets, it lists the Podman secrets that stay,
+    because agentbox knows no module that uses them.
+  - It removes the four stamp files of agentbox next to the cache by
+    their names. Before, it removed each file `agentbox.*` there.
+  - When it cannot remove a file or directory, it stops with
+    `error: agentbox uninstall stops: ...` and the exit status 1. It
+    refuses to run with no `HOME`.
+  - It checks the paths of the cache, the installed versions and your
+    files (`AB_HOME`) before the first step. If a path is `/`, or ends in
+    `.` or `..`, it removes nothing and exits with status 1. Before, `rm`
+    refused such a path only after the containers, volumes and images were
+    gone.
+  - When the cache, the directory of the installed versions or `AB_HOME`
+    is a link, it changes nothing in the target of the link, also when
+    the path has a slash at its end. It says `removed the link ...; the
+    files in ... stay`. Before, it said "removed", and with a slash at
+    the end, `rm` could remove the files in the target. If the secrets
+    stay and the cache has the index of the modules, the link stays too.
+  - An answer at the end of the input with no new line counts as no.
+  - For a link in `mcp.git/` that names no installed version of the
+    module, it says "the link ... does not name an installed version of
+    the module".
+  - After Ctrl-C, or another stop signal, it stops the program that runs
+    (such as `podman`), waits for it, and then ends.
+  - When a list setting gives a name that no secret can have, uninstall
+    says that `for_each` secrets of the module can stay. Before, it said
+    nothing.
+  - It sorts the names in the order of their bytes. Before, it used the
+    sort order of your locale.
+- Changed: `UNINSTALL_CONFIG` is not a reserved name for a setting of a
+  module any more. agentbox does not use this variable now.
 - Fixed: when the reader of a manifest fails (for example, `/tmp` is
   full), agentbox keeps the pending version of a module from git. Before,
   it removed the pending version, and the next start fetched it again.
 
 Action: if a module of yours in `mcp.local/` has a symbolic link, replace
 the link with a copy of the file.
+
+Action: if you have an old-format module (an `mcp.sh` with no
+`module.toml`), remove its images and secrets yourself after an
+uninstall: `podman images`, `podman secret ls`.
 
 ## v0.8.0
 

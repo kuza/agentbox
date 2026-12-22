@@ -78,15 +78,15 @@ func Names(names []string) string {
 
 // List gives the names of a list value of an index field. A space, a tab
 // and a new line separate names: agentbox writes one line, but a file
-// from outside agentbox can have more (mcp_index_list).
+// from outside agentbox can have more.
 func List(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })
 }
 
-// Read gives the fields of an index file, as pairs (mcp_index_read). It is
-// damaged when the last field has no NUL at its end, when the last key has
-// no value, or when a key is empty. A damaged file gives the pairs that it
-// has: a last field with no NUL stays, and a last key with no value goes.
+// Read gives the fields of an index file, as pairs. It is damaged when the
+// last field has no NUL at its end, when the last key has no value, or when
+// a key is empty. A damaged file gives the pairs that it has: a last field
+// with no NUL stays, and a last key with no value goes.
 func Read(data []byte) (fields []string, damaged bool) {
 	if len(data) > 0 {
 		parts := strings.Split(string(data), "\x00")
@@ -108,6 +108,22 @@ func Read(data []byte) (fields []string, damaged bool) {
 	}
 	return fields, damaged
 }
+
+// Values gives the names in the list values of the fields with the keys,
+// in the order of the fields. A key that is there two times gives the
+// names of both.
+func Values(fields []string, keys ...string) []string {
+	var out []string
+	for i := 0; i+1 < len(fields); i += 2 {
+		if slices.Contains(keys, fields[i]) {
+			out = append(out, List(fields[i+1])...)
+		}
+	}
+	return out
+}
+
+// SecretKeys are the fields with the Podman names of the Secrets.
+var SecretKeys = []string{"secrets", "own_secrets", "caller_secret", "secrets.for_each"}
 
 // value gives the value of key in fields. The last pair with the key wins.
 func value(fields []string, key string) (string, bool) {

@@ -12,8 +12,8 @@ import (
 )
 
 // ConvertOld is the writer of the conversion: an old file of agentbox
-// v0.1.x as TOML. lib/convert.sh runs it through
-// "agentbox internal toml-convert". The forms of the old file:
+// v0.1.x as TOML. A start uses it (internal/oldfiles), and also agentbox
+// uninstall (internal/uninstall). The forms of the old file:
 //
 //	hosts  one host per line, # starts a comment (an egress group)
 //	keys   KEY=VALUE lines, as load_config of v0.1.x read them (the

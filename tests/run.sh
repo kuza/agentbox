@@ -7863,7 +7863,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-read$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -9371,17 +9371,14 @@ test_uninstall() {
   echo 'AB_SERVICES = ["redis"]' >> "$CFG/config.toml"
   echo 'GH_OWNERS = ["MyOrg"]' >> "$CFG/config.toml"
   printf '%s\n' "ab-mcp-grafana x" "ab-claude-7 localhost/agentbox" "redis docker.io/library/redis:7" > "$STUB_DIR/running"
+  printf '%s\n' "ab-mcp-grafana agentbox.config=1" "ab-mcp-grafana agentbox.module=grafana" "ab-claude-7 agentbox.repo=/r" > "$STUB_DIR/labels"
   printf '%s\n' ab-claude-home ab-cache mydata > "$STUB_DIR/volumes"
   printf '%s\n' ab-internal ab-services podman > "$STUB_DIR/networks"
   printf '%s\n' "ab-services redis" "ab-services ab-claude-7" > "$STUB_DIR/netconns"
   printf '%s\n' claude_oauth grafana_sa grafana_mcp_caller tabularis_bridge_key github_pat_myorg github_pat_ci mine > "$STUB_DIR/secrets"
   printf '%s\n' "agentbox-mcp-tabularis.service agentbox host service [abc]" "agentbox-mine.service my own" > "$STUB_DIR/units"
-  # A module of yours: indented, in single quotes, ${VAR}.
-  mkdir -p "$CFG/mcp.local/mine"
-  printf '%s\n' "  MINE_IMAGE='ghcr.io/me/mine:1'" "  MCP_IMAGES=(\"\${MINE_IMAGE}\" 'ghcr.io/me/other:2')" > "$CFG/mcp.local/mine/mcp.sh"
   # A module of yours that replaces a shared one: the images of both go.
-  mkdir -p "$CFG/mcp.local/grafana"
-  echo "MCP_IMAGES=(ghcr.io/me/grafana:1)" > "$CFG/mcp.local/grafana/mcp.sh"
+  manifest_module grafana 'format = 1' '[images]' 'app = "ghcr.io/me/grafana:1"' '[[servers]]' 'name = "grafana"' 'url = "https://g.example/mcp"'
   mkdir -p "$T/home/.cache/agentbox"
   echo "localhost/agentbox old-image-id" > "$T/home/.cache/agentbox/retired-images"
   : > "$STUB_DIR/calls"
@@ -9396,7 +9393,7 @@ test_uninstall() {
   grep -qx 'podman rmi old-image-id' "$STUB_DIR/calls" || fail "replaced image left behind"
   local img
   for img in docker.io/grafana/mcp-grafana:latest docker.io/bytebase/dbhub:1.5.0 ghcr.io/rtuszik/woodpecker-mcp:0.5.3 \
-             ghcr.io/me/mine:1 ghcr.io/me/other:2 ghcr.io/me/grafana:1; do
+             ghcr.io/me/grafana:1; do
     grep -qx "podman rmi $img" "$STUB_DIR/calls" || fail "module image $img left behind"
   done
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "claude_oauth grafana_sa grafana_mcp_caller tabularis_bridge_key github_pat_myorg github_pat_ci mine" "secrets kept"
@@ -9414,6 +9411,7 @@ test_uninstall() {
   # The secret of an owner in GH_OWNERS goes; one of the same prefix that
   # agentbox does not use stays.
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci mine" "secrets after --all"
+  assert_eq "$(sed -n '/^kept these Podman secrets, /,/^[^ k]/p' "$T/out" | grep '^  ' | paste -sd' ' -)" "  github_pat_ci   mine" "the list of the secrets that stay"
   if [[ -e "$CFG" ]]; then fail "your files left after --all"; fi
 }
 
@@ -13636,13 +13634,7 @@ test_mcp_index_damaged() {
       mcp_index_save ix "${@:3}" || echo "$1: status $?"
       echo "$1 $(stat -c %Y "$f") $(tr '\0\n' '|~' < "$f")"
     }
-    # names <what> <file content>: the secrets that uninstall finds in the
-    # cache index, with no other index and no manifest.
-    names() {
-      printf "$2" > "$f"
-      echo "$1 $(SCRIPT_DIR="$T/no-tree"; USER_MCP_DIR="$T/no-tree/local"; mcp_uninstall_names secrets | paste -sd' ' -)"
-    }
-    mkdir -p "$T/no-tree/mcp" "$T/glob"
+    mkdir -p "$T/glob"
     touch "$T/glob/ix_team_x" "$T/glob/ix_team_y"
     full="index.format\0001\000manifest.sha\000$sha\000images\000\000secrets\000\000own_secrets\000\000caller_secret\000\000secrets.for_each\000ix_team_a"
     save current "$full\000"
@@ -13658,12 +13650,9 @@ test_mcp_index_damaged() {
     save lf "$lf\000"
     save add-lf "index.format\0001\000secrets.for_each\000ix_team_a\nix_team_b\000" --add ix_team_c
     save add-lf-current "index.format\0001\000secrets.for_each\000ix_team_a\nix_team_b\000" --add ix_team_b
-    names names-no-nul "index.format\0001\000secrets.for_each\000ix_team_a ix_team_b"
-    names names-lf "index.format\0001\000secrets.for_each\000ix_team_a\nix_team_b\000"
     # A "*" in a name does not expand as a glob, also in a directory with
-    # files that match. The name filter of uninstall then refuses it.
+    # files that match.
     cd "$T/glob"
-    names names-glob "index.format\0001\000secrets.for_each\000ix_team_a ix_team_*\000"
     save add-glob "index.format\0001\000secrets.for_each\000ix_team_a ix_team_*\000" --add ix_team_c
   ) > "$T/out" 2>&1
   out="$(cat "$T/out")"
@@ -13681,12 +13670,9 @@ test_mcp_index_damaged() {
     "--add, a list value with a new line"
   assert_eq "$(sed -n 11p <<<"$out")" "add-lf-current 1000000000 index.format|1|secrets.for_each|ix_team_a~ix_team_b|" \
     "--add, a name after a new line"
-  assert_eq "$(sed -n 12p <<<"$out")" "names-no-nul ix_team_a ix_team_b" "uninstall, a file with no NUL at the end"
-  assert_eq "$(sed -n 13p <<<"$out")" "names-lf ix_team_a ix_team_b" "uninstall, a list value with a new line"
-  assert_eq "$(sed -n 14p <<<"$out")" "names-glob ix_team_a" "uninstall, a name with a glob"
-  assert_eq "$(sed -n 15p <<<"$out" | sed 's/ [0-9]* / NEW /')" "add-glob NEW index.format|1|secrets.for_each|ix_team_* ix_team_a ix_team_c|" \
+  assert_eq "$(sed -n 12p <<<"$out" | sed 's/ [0-9]* / NEW /')" "add-glob NEW index.format|1|secrets.for_each|ix_team_* ix_team_a ix_team_c|" \
     "--add, a name with a glob"
-  assert_eq "$(sed -n '16,$p' <<<"$out")" "" "more output"
+  assert_eq "$(sed -n '13,$p' <<<"$out")" "" "more output"
   [[ "$(sed -n '2,3p;5,10p' <<<"$out")" != *" 1000000000 "* ]] || fail "a damaged file without a write"$'\n'"$out"
 }
 # index_stamps: the name, the time and the inode of each cache index file.
@@ -13880,9 +13866,82 @@ uninstall_all() {
   RC=$?
 }
 
+# --- The output of uninstall byte by byte -------------------------------------
+# The golden files came from the uninstall in bash (lib/uninstall.sh), before
+# its move to Go (ticket 24). Then they got the changes on purpose: the marks,
+# the exact names, and the Secrets that stay. If a change of uninstall is on
+# purpose, do these steps:
+#   1. Write the golden files again:
+#      GOLDEN_UPDATE=1 bash tests/run.sh uninstall_golden
+#   2. Read the diff of tests/golden/uninstall-*.
+#   3. Name each change in the ticket.
+
+# uninstall_golden_check <case>: the output of uninstall, the calls that
+# change something, and the paths that stay in the home directory.
+uninstall_golden_check() {
+  local want="$ROOT/tests/golden/uninstall-$1" got="$T/uninstall-$1" v
+  v="$(printf '%s' "$T" | sed 's/[][\\.*^$|/]/\\&/g')"
+  { cat "$T/out"; echo "--- calls (exit status $RC)"
+    grep -E '^(podman (rm|rmi|volume rm|network (rm|disconnect)|secret rm)|systemctl --user stop) ' "$STUB_DIR/calls"
+    echo "--- files"
+    (cd "$T/home" && find . \( -type f -o -type l \) ! -path '*/mcp.git*' ! -path './.local/share/agentbox/*' | LC_ALL=C sort)
+  } | sed "s/$v/<T>/g" > "$got"
+  if [[ "${GOLDEN_UPDATE:-}" == 1 ]]; then
+    cp "$got" "$want"
+  elif ! diff -u "$want" "$got" > "$T/uninstall.diff"; then
+    fail "uninstall differs from tests/golden/uninstall-$1 (-golden, +uninstall):"$'\n'"$(sed 's/^/      | /' "$T/uninstall.diff")"
+  fi
+}
+
+test_uninstall_golden() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  find "$T/rel/agentbox-v1.0.0/mcp" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  ix_manifest "$T/rel/agentbox-v1.0.0"
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh" --git-guard
+  assert_rc 0
+  # The Modules: of yours with a list Setting, one that agentbox cannot
+  # read (with and with no index), an old-format Module, a Module from git,
+  # and an index of a Module that is gone.
+  manifest_module yours 'format = 1' '[settings.YOURS_TEAMS]' 'list = true' 'check = "name"' '[secrets.tok]' \
+    '[secrets."team_{item}"]' 'for_each = "YOURS_TEAMS"' '[images]' 'app = "docker.io/x/yours:1"' \
+    '[[servers]]' 'name = "yours"' 'url = "https://yours.example/mcp"'
+  manifest_module bad 'format = 1' '[settings.BAD_TEAMS]' 'for_each = "BAD_TEAMS"' '[['
+  sed -i '2s/$/\nlist = true/' "$CFG/mcp.local/bad/module.toml"
+  manifest_module noindex 'format = 1' '[['
+  mkdir -p "$CFG/mcp.local/old" "$(cache modules/git)"
+  printf '%s\n' 'MCP_SECRETS=(old_s)' 'MCP_IMAGES=(docker.io/x/old:1)' > "$CFG/mcp.local/old/mcp.sh"
+  git_module jira 'format = 1' '[secrets.tok]' '[images]' 'app = "docker.io/x/jira:1"' '[[servers]]' 'url = "https://jira.example/mcp"'
+  printf '%s\0' index.format 1 images docker.io/x/bad:1 secrets bad_tok secrets.for_each bad_team_a > "$(cache modules/bad)"
+  printf '%s\0' index.format 1 images docker.io/x/gone:1 secrets gone_tok > "$(cache modules/gone)"
+  config 'YOURS_TEAMS = ["a", "b"]' 'IX_TEAMS = ["c"]'
+  touch "$T/home/.cache/agentbox.updates.checked" "$T/home/.cache/agentbox.claude.updated" "$T/home/.cache/other"
+  echo "localhost/agentbox old-image-id" > "$(cache retired-images)"
+  echo "localhost/agentbox-built fp" > "$STUB_DIR/image_labels"
+  uninstall_podman_state() {
+    printf '%s\n' "agentbox-mcp-tabularis.service agentbox host service of tabularis [abc]" "agentbox-mine.service my own" > "$STUB_DIR/units"
+    printf '%s\n' "ab-mcp-ix x" "ab-claude-7 localhost/agentbox" "redis docker.io/library/redis:7" > "$STUB_DIR/running"
+    printf '%s\n' "ab-mcp-ix agentbox.config=1" "ab-mcp-ix agentbox.module=ix" "ab-claude-7 agentbox.repo=/r" > "$STUB_DIR/labels"
+    printf '%s\n' ab-claude-home ab-cache mydata > "$STUB_DIR/volumes"
+    printf '%s\n' ab-internal ab-services podman > "$STUB_DIR/networks"
+    printf '%s\n' "ab-services redis" "ab-services ab-claude-7" "ab-internal ab-mcp-ix" "podman redis" > "$STUB_DIR/netconns"
+    : > "$STUB_DIR/calls"
+  }
+  printf '%s\n' claude_oauth ix_tok ix_db ix_mcp_caller ix_team_c ix_team_x yours_tok yours_team_a yours_team_b bad_tok bad_team_a gone_tok old_s git_jira_tok mine > "$STUB_DIR/secrets"
+  cp -r -- "$T/home" "$T/home.before"
+  uninstall_podman_state
+  ab_cmd env PATH="$T/bin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes
+  uninstall_golden_check yes
+  chmod -R u+w -- "$T/home"; rm -rf -- "$T/home"; cp -r -- "$T/home.before" "$T/home"
+  uninstall_podman_state
+  ab_cmd env PATH="$T/bin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
+  uninstall_golden_check all
+}
+
 # Uninstall: the manifests, the for_each secrets of the values
 # in config.toml (not of the environment), and the for_each names of the
-# index. A module of the old format: its mcp.sh, read as text.
+# index. A module of the old format: uninstall does not read its mcp.sh.
+# Its names stay, with a message.
 test_uninstall_manifest_readable() {
   setup "${FUNCNAME[0]}"
   index_tree
@@ -13906,8 +13965,10 @@ test_uninstall_manifest_readable() {
   [[ -f "$(cache modules/ix)" ]] || fail "the cache index removed by an uninstall that keeps the secrets"
   uninstall_all IX_TEAMS=env
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x git_gm_team_d" "secrets after --all"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env old_s github_pat_x git_gm_team_d" "secrets after --all"
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
+  assert_out "^agentbox: MCP module 'old' \(.*/mcp.local/old\) has the old format, .* its images and keeps them.*podman images"
+  assert_out "^agentbox: MCP module 'old' \(.*/mcp.local/old\) has the old format, .* its secrets and keeps them.*podman secret ls"
   assert_no_out "no index|cannot read|command not found"
 }
 
@@ -13940,7 +14001,7 @@ test_uninstall_manifest_unreadable() {
   echo '[[' >> "$CFG/mcp.local/yours/module.toml"
   uninstall_all
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_x yours_tok junk_s" "secrets after --all"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_x yours_tok old_s junk_s" "secrets after --all"
   grep -Eq '^podman secret (inspect|rm) (ix_\*|-x)$' "$STUB_DIR/calls" && fail "a secret name that the filter must refuse"
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
   assert_out "no index of MCP module 'yours' .*keeps its images"
@@ -14034,6 +14095,410 @@ test_uninstall_index_unreadable() {
   assert_out "^agentbox: cannot read $(cache modules/iz), so its images stay: .*\(podman images\)"
   assert_out "^agentbox: cannot read $(cache modules/iz), so its secrets stay: .*\(podman secret ls\)"
   assert_no_out "Permission denied"
+}
+
+# Uninstall and damaged index files of the cache: a last field with no NUL
+# at the end counts, and a new line separates names. A "*" in a name does
+# not expand, also in a directory with files that match: the name filter
+# refuses the name.
+test_uninstall_index_damaged() {
+  setup "${FUNCNAME[0]}"
+  index_tree
+  mkdir -p "$(cache modules)" "$T/glob"
+  touch "$T/glob/ix_glob_x" "$T/glob/-a"
+  printf 'index.format\0001\000secrets.for_each\000no_nul_a no_nul_b' > "$(cache modules/aa)"
+  printf 'secrets\000lf_a\nlf_b\000lone' > "$(cache modules/bb)"
+  printf '%s\0' secrets 'ok_a ix_glob_* -a' > "$(cache modules/cc)"
+  secrets no_nul_a no_nul_b lf_a lf_b ok_a ix_glob_x lone
+  : > "$STUB_DIR/calls"
+  ( cd "$T/glob" && env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$T/tree/agentbox" uninstall --yes --all ) > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_glob_x lone" "secrets after --all"
+  if grep -Eq '^podman secret (inspect|rm) (ix_glob|-a|lone)' "$STUB_DIR/calls"; then fail "a name that the filter must refuse"; fi
+}
+
+# uninstall_run <args...>: agentbox uninstall <args> of the copy AB, with the
+# binary of this run (copy_command): no build in the test. Output in $T/out.
+uninstall_run() {
+  # One time in each test: a write to a binary that ran a moment ago can fail.
+  [[ -d "$AB/bin" ]] || copy_command
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" uninstall "$@" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+}
+
+# uninstall_removed: the calls of the last uninstall_run that remove or stop
+# something.
+uninstall_removed() {
+  grep -E '^(podman (rm|rmi|volume rm|network (rm|disconnect)|secret rm)|systemctl --user stop) ' "$STUB_DIR/calls"
+}
+
+# Uninstall deletes nothing by a pattern of names. A container goes by its
+# mark, when its name also starts with ab-. A network or a volume goes by
+# its exact name, or when such a container uses it. Each other ab-* stays,
+# and uninstall names it.
+test_uninstall_marks() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' "ab-mcp-y x" "own-name x" "ab-fwd-1-db x" "ab-pi-9 localhost/agentbox" "ab-mine x" "from-session x" "ab-claude-dev x" "redis x" \
+    > "$STUB_DIR/running"
+  # own-name and from-session: a container with a mark and another name
+  # stays. ab-claude-dev has a mark and a name ab-*: it goes.
+  printf '%s\n' "ab-mcp-y agentbox.config=1" "own-name agentbox.module=y" "ab-fwd-1-db agentbox.config=2" "ab-pi-9 agentbox.repo=/r" \
+    "from-session agentbox.repo=/r" "ab-claude-dev agentbox.repo=/r" "ab-mine mine=1" > "$STUB_DIR/labels"
+  printf '%s\n' ab-go ab-mcp-y-data ab-backup yours > "$STUB_DIR/volumes"
+  printf '%s\n' "ab-mcp-y ab-mcp-y-data" "ab-mcp-y yours" "ab-mine ab-backup" "own-name yours" > "$STUB_DIR/mounts"
+  printf '%s\n' ab-internal ab-fwd-1 ab-lab podman yours-net > "$STUB_DIR/networks"
+  printf '%s\n' "ab-fwd-1 ab-fwd-1-db" "yours-net ab-mcp-y" "ab-lab ab-mine" "ab-internal redis" > "$STUB_DIR/netconns"
+  uninstall_run --yes
+  assert_rc 0
+  assert_eq "$(started)" "ab-mine from-session own-name redis" "containers left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/volumes")" "ab-backup yours" "volumes left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-lab podman yours-net" "networks left"
+  assert_out "^kept container ab-mine: it has no mark of agentbox.*podman rm -f ab-mine$"
+  assert_out "^kept container own-name: it has a mark of agentbox, but no name ab-\\*\\. .*podman rm -f own-name$"
+  assert_out "^kept container from-session: it has a mark of agentbox, but no name ab-"
+  assert_out "^kept network ab-lab: .*podman network rm ab-lab$"
+  assert_out "^kept volume ab-backup: .*podman volume rm ab-backup$"
+  assert_no_out "kept (container|network|volume) (redis|yours|podman)"
+  if grep -Eq 'disconnect (ab-lab|yours-net|podman) ' "$STUB_DIR/calls"; then fail "a disconnect from a network that stays"; fi
+}
+
+# A container mytool of an image that you made from a sidecar (podman commit)
+# has each label of the sidecar. The container stays, with its anonymous
+# volumes, and with the network and the volume ab-* that only it uses.
+test_uninstall_commit_copy() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' "ab-mcp-grafana x" "mytool my/debug" > "$STUB_DIR/running"
+  local c
+  for c in ab-mcp-grafana mytool; do
+    printf '%s\n' "$c agentbox.config=1" "$c agentbox.module=grafana" "$c agentbox.repo=/r"
+  done > "$STUB_DIR/labels"
+  printf '%s\n' ab-mcp-grafana-data ab-mytool-data mytool-data > "$STUB_DIR/volumes"
+  printf '%s\n' "ab-mcp-grafana ab-mcp-grafana-data" "mytool ab-mytool-data" "mytool mytool-data" > "$STUB_DIR/mounts"
+  printf '%s\n' ab-egress ab-mytool podman > "$STUB_DIR/networks"
+  printf '%s\n' "ab-egress ab-mcp-grafana" "ab-mytool mytool" > "$STUB_DIR/netconns"
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(started)" "mytool" "containers left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/volumes")" "ab-mytool-data mytool-data" "volumes left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-mytool podman" "networks left"
+  assert_out "^kept container mytool: it has a mark of agentbox, but no name ab-"
+  assert_out "^kept network ab-mytool: "
+  assert_out "^kept volume ab-mytool-data: "
+  if uninstall_removed | grep -q mytool; then fail "a call for mytool:"$'\n'"$(uninstall_removed)"; fi
+}
+
+# A path that ends in "." or "..", also with a slash after it: uninstall
+# refuses it before the first removal of any kind.
+test_uninstall_refuses_dot_paths() {
+  setup "${FUNCNAME[0]}"
+  local var last
+  echo "ab-mcp-y x" > "$STUB_DIR/running"
+  echo "ab-mcp-y agentbox.config=1" > "$STUB_DIR/labels"
+  echo ab-cache > "$STUB_DIR/volumes"
+  echo ab-internal > "$STUB_DIR/networks"
+  secrets claude_oauth
+  echo "agentbox-mcp-tabularis.service agentbox host service [abc]" > "$STUB_DIR/units"
+  mkdir -p "$T/data/inner" "$(cache modules)"
+  touch "$T/data/sibling" "$T/data/inner/f" "$(cache retired-images)"
+  for var in AB_HOME AB_INSTALL_DIR; do
+    for last in .. ../ ..// . ./; do
+      ( export "$var=$T/data/inner/$last"; uninstall_run --yes --all; exit "$RC" )
+      RC=$?
+      assert_rc 1
+      assert_out "^error: agentbox uninstall removes nothing: it does not remove $T/data/inner/$last, because the last part of the path is '\\.\\.?'$"
+      assert_no_out "^(removed|stopped|disconnected|agentbox: uninstalled)"
+      assert_eq "$(uninstall_removed)" "" "removals with $var=.../$last"
+      [[ -e "$T/data/sibling" && -e "$T/data/inner/f" ]] || fail "$var=.../$last: a file in the directory is gone"
+      [[ -e "$(cache retired-images)" && -e "$CFG/config.toml" ]] || fail "$var=.../$last: the cache or your files are gone"
+    done
+  done
+  # The root directory: the same refusal, with no removal before it.
+  ( export AB_INSTALL_DIR="$T/data/root"; ln -s / "$T/data/root"; uninstall_run --yes; exit "$RC" )
+  RC=$?
+  assert_rc 1
+  assert_out "removes nothing: .*the root directory"
+  assert_eq "$(uninstall_removed)" "" "removals with a link to the root directory"
+  # A bad AB_HOME stops uninstall also when your files would stay.
+  for last in .. ./; do
+    ( export AB_HOME="$T/data/inner/$last"; uninstall_run --yes; exit "$RC" )
+    RC=$?
+    assert_rc 1
+    assert_out "removes nothing: it does not remove $T/data/inner/$last, because"
+    assert_eq "$(uninstall_removed)" "" "removals with AB_HOME=.../$last and --yes alone"
+    [[ -e "$T/data/sibling" && -e "$(cache retired-images)" ]] || fail "AB_HOME=.../$last and --yes: a file is gone"
+  done
+  # The cache path: a link to the root directory.
+  mv -- "$T/home/.cache/agentbox" "$T/data/cache"
+  ln -s / "$T/home/.cache/agentbox"
+  uninstall_run --yes
+  assert_rc 1
+  assert_out "removes nothing: it does not remove $T/home/.cache/agentbox, the root directory"
+  assert_eq "$(uninstall_removed)" "" "removals with a cache that is a link to the root directory"
+  [[ -L "$T/home/.cache/agentbox" ]] || fail "uninstall removed the link of the cache"
+}
+
+# The cache, the install directory or AB_HOME is a link: uninstall changes
+# nothing in the target, and says that the files there stay.
+test_uninstall_links() {
+  setup "${FUNCNAME[0]}"
+  local slash d
+  links_make() {
+    mkdir -p "$T/disk/cache/modules" "$T/disk/inst/versions" "$T/disk/cfg/env" "$T/home/.cache"
+    touch "$T/disk/cache/modules/ix" "$T/disk/cache/yours" "$T/disk/inst/versions/f" "$T/disk/cfg/env/passwords"
+    chmod 400 "$T/disk/inst/versions/f"
+    rm -f -- "$T/home/.cache/agentbox" "$T/inst" "$T/cfg"
+    ln -s "$T/disk/cache" "$T/home/.cache/agentbox"
+    ln -s disk/inst "$T/inst"
+    ln -s "$T/disk/cfg" "$T/cfg"
+  }
+  links_state() { ( cd "$T/disk" && find . -printf '%p %m\n' | LC_ALL=C sort ); }
+  links_make
+  local before; before="$(links_state)"
+  for slash in "" /; do
+    links_make
+    # The secrets stay: the index of the modules, thus the link of the cache.
+    ( export AB_HOME="$T/cfg$slash" AB_INSTALL_DIR="$T/inst$slash"; uninstall_run --yes; exit "$RC" )
+    RC=$?
+    assert_rc 0
+    assert_eq "$(links_state)" "$before" "the targets after --yes, slash '$slash'"
+    [[ -L "$T/home/.cache/agentbox" ]] || fail "--yes removed the link of the cache"
+    [[ -L "$T/cfg" ]] || fail "--yes removed the link of AB_HOME"
+    [[ ! -L "$T/inst" ]] || fail "--yes kept the link of the install directory"
+    assert_out "^kept the link $T/home/.cache/agentbox; the files in $T/disk/cache stay: "
+    assert_out "^removed the link $T/inst$slash; the files in $T/disk/inst stay$"
+    links_make
+    ( export AB_HOME="$T/cfg$slash" AB_INSTALL_DIR="$T/inst$slash"; uninstall_run --yes --all; exit "$RC" )
+    RC=$?
+    assert_rc 0
+    assert_eq "$(links_state)" "$before" "the targets after --all, slash '$slash'"
+    for d in "$T/home/.cache/agentbox" "$T/inst" "$T/cfg"; do
+      [[ ! -L "$d" ]] || fail "--all kept the link $d"
+    done
+    assert_out "^removed the link $T/home/.cache/agentbox; the files in $T/disk/cache stay$"
+    assert_out "^removed the link $T/inst$slash; the files in $T/disk/inst stay$"
+    assert_out "^removed the link $T/cfg$slash; the files in $T/disk/cfg stay$"
+    assert_no_out "^removed $T"
+  done
+  # No modules/ in the target: --yes removes the link of the cache too.
+  links_make
+  rm -r -- "$T/disk/cache/modules"
+  uninstall_run --yes
+  assert_rc 0
+  assert_out "^removed the link $T/home/.cache/agentbox; the files in $T/disk/cache stay$"
+  [[ -e "$T/disk/cache/yours" ]] || fail "uninstall removed a file in the target of the cache"
+}
+
+# The label agentbox.build alone does not remove an image: an image that you
+# built from an image of agentbox has it too.
+test_uninstall_built_images() {
+  setup "${FUNCNAME[0]}"
+  local img
+  local -a yours=(localhost/my-agentbox-tool:1 localhost/agentboxer:1 docker.io/me/agentbox-tool:1 docker.io/localhost/agentbox-x:1)
+  printf '%s fp\n' localhost/agentbox-bb4-devtools:latest "${yours[@]}" > "$STUB_DIR/image_labels"
+  uninstall_run --yes --all
+  assert_rc 0
+  grep -qx 'podman rmi localhost/agentbox-bb4-devtools:latest' "$STUB_DIR/calls" || fail "the image that agentbox built kept"
+  for img in "${yours[@]}"; do
+    if grep -qF "podman rmi $img" "$STUB_DIR/calls"; then fail "uninstall removed your image $img"; fi
+  done
+}
+
+# With no container left, each network and volume that agentbox makes goes by
+# its name. With the secrets kept, the index of the modules and its lock
+# stay. The four stamps next to the cache go, and no other file there.
+test_uninstall_exact_names() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' ab-internal ab-egress ab-services ab-forward ab-mcp-woodpecker ab-mcp-woodpecker2 podman > "$STUB_DIR/networks"
+  mkdir -p "$(cache modules)" "$(cache sidecars)"
+  touch "$(cache modules/ix)" "$(cache modules.lock)" "$(cache sidecars/f)"
+  local f
+  for f in updates.checked claude.updated pi.updated trivy.updated mine; do touch "$T/home/.cache/agentbox.$f"; done
+  uninstall_run --yes
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-mcp-woodpecker2 podman" "networks left"
+  assert_eq "$(cd "$(cache .)" && find . -mindepth 1 | LC_ALL=C sort | paste -sd' ' -)" "./modules ./modules.lock ./modules/ix" "the cache"
+  assert_eq "$(cd "$T/home/.cache" && printf '%s ' agentbox.*)" "agentbox.mine " "the files next to the cache"
+  # The secrets go too: then the index and its lock go.
+  uninstall_run --yes --all
+  assert_rc 0
+  if [[ -e "$(cache .)" ]]; then fail "the cache left after --all"; fi
+}
+
+# AB_CONFIG names the settings file, also a .env file of v0.1.x. The file is
+# not in AB_HOME, so it stays.
+test_uninstall_ab_config() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$T/other"
+  echo 'GH_OWNERS = ["inhome"]' > "$CFG/config.toml"
+  echo 'GH_OWNERS = ["intoml"]' > "$T/other/my.toml"
+  echo 'GH_OWNERS="inenv"' > "$T/other/old.env"
+  secrets github_pat_inhome github_pat_intoml github_pat_inenv
+  AB_CONFIG="$T/other/my.toml" uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_inhome github_pat_inenv" "secrets after --all with my.toml"
+  AB_CONFIG="$T/other/old.env" uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_inhome" "secrets after --all with old.env"
+  assert_eq "$(ls "$T/other" | paste -sd' ' -)" "my.toml old.env" "the files of AB_CONFIG"
+}
+
+# A link in mcp.git/ that names no installed version: uninstall says so, and
+# does not use the manifest there.
+test_uninstall_git_link_foreign() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$T/foreign" "$CFG/mcp.git"
+  printf '%s\n' 'format = 1' '[secrets.tok]' '[images]' 'app = "docker.io/x/jira:1"' '[[servers]]' 'url = "https://jira.example/mcp"' > "$T/foreign/module.toml"
+  ln -s "$T/foreign" "$CFG/mcp.git/jira"
+  secrets git_jira_tok
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_out "^agentbox: the link $CFG/mcp.git/jira does not name an installed version of the module\\. There is no index of MCP module 'jira' .*keeps its images"
+  assert_out "^agentbox: the link $CFG/mcp.git/jira does not name .*keeps its secrets"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "git_jira_tok" "secrets after --all"
+  if grep -q 'docker.io/x/jira' "$STUB_DIR/calls"; then fail "uninstall used the manifest of a foreign link"; fi
+  [[ -e "$T/foreign/module.toml" ]] || fail "uninstall removed the target of the link"
+}
+
+# A setting with a reserved name has no value from config.toml, as in a
+# start. Thus it gives no for_each secret. The other setting does.
+test_uninstall_reserved_setting() {
+  setup "${FUNCNAME[0]}"
+  manifest_module rs 'format = 1' '[settings.SKILL]' 'list = true' 'check = "name"' '[settings.RS_TEAMS]' 'list = true' 'check = "name"' \
+    '[secrets."skill_{item}"]' 'for_each = "SKILL"' '[secrets."team_{item}"]' 'for_each = "RS_TEAMS"' \
+    '[[servers]]' 'name = "rs"' 'url = "https://rs.example/mcp"'
+  printf '%s\n' 'SKILL = ["a"]' 'RS_TEAMS = ["a"]' >> "$CFG/config.toml"
+  secrets rs_skill_a rs_team_a
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "rs_skill_a" "secrets after --all"
+  assert_out "^  rs_skill_a$"
+}
+
+# No mcp.sh runs, and uninstall does not read one: an mcp.sh that it cannot
+# read gives no error.
+test_uninstall_old_format() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$CFG/mcp.local/old" "$CFG/mcp.local/closed"
+  printf '%s\n' "touch '$T/ran'" 'MCP_SECRETS=(old_s)' 'MCP_IMAGES=(docker.io/x/old:1)' > "$CFG/mcp.local/old/mcp.sh"
+  echo 'MCP_SECRETS=(closed_s)' > "$CFG/mcp.local/closed/mcp.sh"
+  chmod 000 "$CFG/mcp.local/closed/mcp.sh"
+  secrets old_s closed_s
+  uninstall_run --yes --all
+  assert_rc 0
+  [[ ! -e "$T/ran" ]] || fail "uninstall ran an mcp.sh"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "old_s closed_s" "secrets after --all"
+  if grep -q '^podman rmi docker.io/x/old:1' "$STUB_DIR/calls"; then fail "uninstall read an mcp.sh"; fi
+  assert_eq "$(grep -c "^agentbox: MCP module '\(old\|closed\)' .* has the old format" "$T/out")" 4 "messages about the old format"
+  assert_no_out "Permission denied|cannot read"
+  assert_out "^  old_s$"
+  assert_out "^  closed_s$"
+}
+
+# podman cannot list the secrets: uninstall says so, and goes on.
+test_uninstall_secret_ls_fails() {
+  setup "${FUNCNAME[0]}"
+  secrets mine
+  STUB_SECRET_LS_FAIL=1 uninstall_run --yes --all
+  assert_rc 0
+  assert_out "^agentbox: podman cannot list the secrets that stay; list them with: podman secret ls$"
+  assert_no_out "kept these Podman secrets"
+  if [[ -e "$CFG" ]]; then fail "your files left after --all"; fi
+}
+
+# The settings file is not valid: uninstall names the line, and the
+# for_each secrets stay.
+test_uninstall_config_unreadable() {
+  setup "${FUNCNAME[0]}"
+  echo 'GH_OWNERS = [' > "$CFG/config.toml"
+  secrets github_pat github_pat_a
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_out "config.toml:[0-9]+: "
+  assert_out "^agentbox: agentbox cannot read .*config.toml, so it removes only the secrets of the list settings of MCP module 'github' that its index has"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_a" "secrets after --all"
+}
+
+# An unknown option, a call with no HOME, and the bash part alone remove
+# nothing.
+test_uninstall_refuses() {
+  setup "${FUNCNAME[0]}"
+  uninstall_run --yes --al
+  assert_rc 2
+  assert_out "^error: unknown option '--al' \(agentbox uninstall \[--yes\] \[--all\]\)$"
+  assert_eq "$(cat "$STUB_DIR/calls")" "" "podman calls with an unknown option"
+  env HOME= XDG_CACHE_HOME="$T/home/.cache" AB_HOME="$CFG" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" uninstall --yes --all > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 1
+  assert_out "HOME is not set"
+  assert_eq "$(cat "$STUB_DIR/calls")" "" "podman calls with no HOME"
+  env HOME="$T/home" PATH="$T/bin:$PATH" bash "$ROOT/lib/command.sh" uninstall --yes --all > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 2
+  assert_out "agentbox uninstall needs the Go binary"
+  if [[ ! -e "$CFG/config.toml" ]]; then fail "a refused uninstall removed your files"; fi
+}
+
+# A directory that uninstall cannot remove: it names the path, and stops
+# there with status 1.
+test_uninstall_file_stays() {
+  setup "${FUNCNAME[0]}"
+  if (( ! EUID )); then skip "root can remove each file"; return 0; fi
+  mkdir -p "$(cache fixed)"
+  touch "$(cache fixed/f)"
+  chmod 500 "$(cache fixed)"
+  uninstall_run --yes --all
+  chmod 700 "$(cache fixed)"
+  assert_rc 1
+  assert_out "^error: agentbox uninstall stops: .*fixed/f: permission denied$"
+  assert_no_out "^agentbox: uninstalled"
+  if [[ ! -e "$CFG/config.toml" ]]; then fail "uninstall went on after the error"; fi
+}
+
+# SIGTERM during a call of podman: podman gets it too, uninstall waits for
+# podman, and dies by the signal. Nothing after that call goes. A signal
+# that the caller ignores stays ignored.
+test_uninstall_signal() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local pid i
+  echo "ab-mcp-y x" > "$STUB_DIR/running"
+  echo "ab-mcp-y agentbox.config=1" > "$STUB_DIR/labels"
+  mkdir -p "$T/slow"
+  # The stand-in stops at "podman rm" until $T/go is there.
+  printf '%s\n' '#!/usr/bin/env bash' 'if [[ "$1" == rm ]]; then' \
+    "  trap 'echo end >> \"$T/order\"; exit 143' TERM" "  echo at >> \"$T/order\"" \
+    "  while [[ ! -e \"$T/go\" ]]; do sleep 0.05; done" 'fi' "exec \"$T/bin/podman\" \"\$@\"" > "$T/slow/podman"
+  chmod +x "$T/slow/podman"
+  slow_uninstall() {  # <shell code before>: starts it, and waits for podman rm
+    rm -f -- "$T/order"
+    ( eval "$1"; exec env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/slow:$T/bin:$PATH" \
+        bash "$AB/agentbox" uninstall --yes --all ) > "$T/out" 2>&1 < /dev/null &
+    pid=$!
+    for (( i = 0; i < 600; i++ )); do
+      [[ ! -e "$T/order" ]] || return 0
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    fail "uninstall did not come to podman rm:"$'\n'"$(cat "$T/out")"
+  }
+  slow_uninstall :
+  kill -TERM "$pid"
+  RC=0; wait "$pid" || RC=$?
+  assert_rc 143
+  assert_eq "$(paste -sd' ' "$T/order")" "at end" "podman after SIGTERM"
+  assert_no_out "removed|uninstalled"
+  if [[ ! -e "$CFG/config.toml" ]]; then fail "uninstall went on after SIGTERM"; fi
+  slow_uninstall "trap '' TERM"
+  kill -TERM "$pid"
+  touch "$T/go"
+  RC=0; wait "$pid" || RC=$?
+  assert_rc 0
+  assert_out "^agentbox: uninstalled"
 }
 
 # After a rollback, uninstall reads the module of the installed release,

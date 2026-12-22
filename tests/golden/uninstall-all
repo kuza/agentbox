@@ -1,0 +1,93 @@
+agentbox uninstall removes:
+  the containers, volumes and networks of agentbox, ab-* (open sessions end; Claude Code
+    and pi logins, session history and caches go with the volumes)
+  host services of MCP modules (systemd user services agentbox-*)
+  images: localhost/agentbox and the sidecar images
+  <T>/home/.cache/agentbox and its stamps
+  git-guard (~/.local/bin/git), ~/.config/environment.d/agentbox.conf
+  ~/.local/bin/agentbox, its bash completion and <T>/home/.local/share/agentbox
+  --all: the Podman secrets agentbox uses (tokens), and your files in <T>/home/.config/agentbox
+    (config.toml, env/ with passwords, skills, modules from git)
+  --all: the images of modules from git:
+    docker.io/x/jira:1
+stopped host service agentbox-mcp-tabularis.service
+removed container ab-mcp-ix
+removed container ab-claude-7
+disconnected ab-mcp-ix from ab-internal
+removed network ab-internal
+disconnected redis from ab-services
+disconnected ab-claude-7 from ab-services
+removed network ab-services
+removed volume ab-claude-home
+removed volume ab-cache
+removed image old-image-id (replaced earlier)
+agentbox: <T>/home/.config/agentbox/mcp.local/noindex/module.toml:2: not valid TOML: invalid character at start of key: U+000A (syntax). There is no index of MCP module 'noindex' (in <T>/home/.local/share/agentbox/versions/v1.0.0/mcp or <T>/home/.cache/agentbox/modules) either, so agentbox keeps its images. If they are on this host, remove them yourself (podman images).
+agentbox: MCP module 'old' (<T>/home/.config/agentbox/mcp.local/old) has the old format, with no module.toml. Thus agentbox does not know its images and keeps them. If they are on this host, remove them yourself (podman images).
+removed image localhost/agentbox
+removed image localhost/agentbox-squid
+removed image docker.io/library/nginx:alpine
+removed image docker.io/x/bad:1
+removed image docker.io/x/gone:1
+removed image docker.io/x/ix:1
+removed image docker.io/x/yours:1
+removed image localhost/agentbox-built
+removed image docker.io/x/jira:1
+agentbox: <T>/home/.config/agentbox/mcp.local/bad/module.toml:5: not valid TOML: invalid character at start of key: U+000A (syntax), so it removes only the secrets of the list settings of MCP module 'bad' that its index has. If you have other such secrets, remove them yourself (podman secret ls).
+agentbox: <T>/home/.config/agentbox/mcp.local/noindex/module.toml:2: not valid TOML: invalid character at start of key: U+000A (syntax). There is no index of MCP module 'noindex' (in <T>/home/.local/share/agentbox/versions/v1.0.0/mcp or <T>/home/.cache/agentbox/modules) either, so agentbox keeps its secrets. If they are on this host, remove them yourself (podman secret ls).
+agentbox: MCP module 'old' (<T>/home/.config/agentbox/mcp.local/old) has the old format, with no module.toml. Thus agentbox does not know its secrets and keeps them. If they are on this host, remove them yourself (podman secret ls).
+removed secret claude_oauth
+removed secret bad_team_a
+removed secret bad_tok
+removed secret git_jira_tok
+removed secret gone_tok
+removed secret ix_db
+removed secret ix_mcp_caller
+removed secret ix_team_c
+removed secret ix_tok
+removed secret yours_team_a
+removed secret yours_team_b
+removed secret yours_tok
+kept these Podman secrets, because agentbox knows no module that uses them. Remove those that you do not need: podman secret rm <name>
+  ix_team_x
+  old_s
+  mine
+removed git-guard; git is the system's again
+removed <T>/home/.local/share/agentbox
+removed <T>/home/.config/agentbox
+agentbox: uninstalled. Settings from environment.d last until you log in again.
+--- calls (exit status 0)
+systemctl --user stop agentbox-mcp-tabularis.service
+podman rm -f -v ab-mcp-ix
+podman rm -f -v ab-claude-7
+podman network disconnect ab-internal ab-mcp-ix
+podman network rm ab-internal
+podman network disconnect ab-services redis
+podman network disconnect ab-services ab-claude-7
+podman network rm ab-services
+podman volume rm ab-claude-home
+podman volume rm ab-cache
+podman rmi old-image-id
+podman rmi localhost/agentbox
+podman rmi localhost/agentbox-squid
+podman rmi docker.io/library/nginx:alpine
+podman rmi docker.io/x/bad:1
+podman rmi docker.io/x/gone:1
+podman rmi docker.io/x/ix:1
+podman rmi docker.io/x/yours:1
+podman rmi localhost/agentbox-built
+podman rmi docker.io/x/jira:1
+podman secret rm claude_oauth
+podman secret rm bad_team_a
+podman secret rm bad_tok
+podman secret rm git_jira_tok
+podman secret rm gone_tok
+podman secret rm ix_db
+podman secret rm ix_mcp_caller
+podman secret rm ix_team_c
+podman secret rm ix_tok
+podman secret rm yours_team_a
+podman secret rm yours_team_b
+podman secret rm yours_tok
+--- files
+./.cache/other
+./.gitconfig
