@@ -1,0 +1,53 @@
+format = 2
+rules = "git"
+description = "Jira"
+
+[settings.URL]
+required = true
+check = "url"
+
+[settings.TEAMS]
+list = true
+check = "name"
+
+[settings.SERVER_IMAGE]
+
+[secrets."tok_{item}"]
+for_each = "TEAMS"
+
+[secrets.key]
+generate = true
+
+[images]
+server = "ghcr.io/example/jira@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[image_pins]
+server = "SERVER_IMAGE"
+
+[[networks]]
+name = "ab-mcp-{module}"
+internal = true
+
+[[sidecars]]
+name = "ab-mcp-{module}-srv"
+image = "server"
+networks = ["ab-egress", "ab-mcp-{module}"]
+env = { JIRA_URL = "{URL.base}" }
+secret_env = { "TOK_{index}" = "tok_{item}" }
+secret_files = { key = "/run/key" }
+
+[[sidecars]]
+name = "ab-mcp-{module}"
+image = "nginx"
+networks = ["ab-internal", "ab-mcp-{module}"]
+upstream = "ab-mcp-{module}-srv"
+env = { UPSTREAM = "http://ab-mcp-{module}-srv:8000" }
+
+[hook]
+image = "server"
+program = "hook/run"
+steps = ["check"]
+
+[[servers]]
+url = "http://ab-mcp-{module}:8080/mcp"
+caller = true

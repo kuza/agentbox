@@ -1,0 +1,42 @@
+
+agentbox: an update of MCP module 'jira' from git asks for your consent.
+  the full change of module.toml:
+    --- installed/module.toml
+    +++ update/module.toml
+    @@ -1,5 +1,14 @@
+    -format = 1
+    -egress = ["old.example"]
+    -[secrets.old]
+    +format = 1\x0d
+    +# a note\x09with a tab
+    +# long 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000END
+    +egress = [".atlassian.example", "{URL.hostport}"]
+    +[settings.URL]
+    +check = "url"
+    +[secrets.tok]
+    +[images]
+    +app = "docker.io/acme/jira:1"
+     [[servers]]
+    -url = "https://jira.example/mcp"
+    +url = "https://jira2.example/mcp"
+    +[[servers]]
+    +name = "long"
+    +url = "https://long.example/000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  installed:    https://git.test/jira, commit <C1>
+  update:       https://git.test/jira, commit <C2>
+  what the update adds (+) and removes (-):
+    + server jira: https://jira2.example/mcp
+    + server jira-long: https://long.example/000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000...
+    + egress host .atlassian.example: allows each host under atlassian.example
+    + egress host {URL.hostport}: from setting GITMOD_JIRA__URL: the value of the setting gives the host and the port
+    + secret git_jira_tok
+    + image docker.io/acme/jira:1
+    - server jira: https://jira.example/mcp
+    - egress host old.example
+    - secret git_jira_old
+  code:         runs code on the host (mcp.sh), with your rights (new)
+  files:        <T>/home/.config/agentbox/mcp.git.d/pending/jira
+  read the change of the files first: diff -ru <V> <T>/home/.config/agentbox/mcp.git.d/pending/jira | cat -v
+agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module 'jira' until you start that session again.
+agentbox: s skips this version: no start asks again until a new version comes.
+agentbox: allow the update of module 'jira'? [y/N/s] 

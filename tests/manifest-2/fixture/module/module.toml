@@ -1,0 +1,54 @@
+# A fixture Module of format 2 for the tests. It is also the golden case
+# "fixture" of tests/manifest-2. fixture_module_v2 (tests/run.sh) copies it
+# with another name.
+format = 2
+description = "A fixture Module of format 2"
+
+[settings.FIX_ONE_URL]
+required = true
+check = "url"
+help = "the base URL of the service"
+
+[settings.FIX_ONE_CA_FILE]
+check = "file"
+help = "a CA file on the host, optional"
+
+[secrets.tok]
+help = "a token of the service"
+
+[secrets.bridge_key]
+generate = true
+
+[images]
+server = "docker.io/library/nginx:1.27"
+
+[[sidecars]]
+name = "ab-mcp-fix-one"
+image = "server"
+networks = ["ab-internal", "ab-egress"]
+env = { UPSTREAM = "{FIX_ONE_URL}" }
+secret_env = { TOKEN = "tok", BRIDGE_KEY = "bridge_key" }
+files = [
+  { slot = "config", path = "/etc/fix-one/config.json" },
+  { host_file = "ca", path = "/etc/fix-one/ca.pem" },
+]
+
+[[host_access]]
+name = "ca"
+kind = "file"
+setting = "FIX_ONE_CA_FILE"
+optional = true
+
+[hook]
+image = "agentbox"
+program = "hook/run"
+steps = ["check", "start"]
+
+[[hook.slots]]
+name = "config"
+secret = true
+
+[[servers]]
+name = "fix-one"
+url = "http://ab-mcp-fix-one:8000/mcp"
+caller = true

@@ -1,0 +1,3 @@
+effect=take-away
+check: hook
+  FIX_ONE_URL is not a server of the service (hook)

@@ -1,0 +1,26 @@
+format = 2
+description = "Search and analyse logs in Graylog (read-only)"
+
+[settings.GRAYLOG_URL]
+required = true
+check = "url"
+
+[secrets.basic]
+base64 = "{value}:token"
+
+[values.graylog]
+url = "GRAYLOG_URL"
+trim_suffix = [{ suffix = "/api/mcp" }, { suffix = "/api" }, { suffix = "/", repeat = true }]
+
+[[sidecars]]
+name = "ab-mcp-graylog"
+image = "nginx"
+networks = ["ab-internal", "ab-egress"]
+env = { GRAYLOG_URL = "{graylog}" }
+secret_env = { GRAYLOG_BASIC = "basic", GRAYLOG_CALLER_TOKEN = "mcp_caller" }
+files = [{ file = "nginx.conf.template", path = "/etc/nginx/templates/default.conf.template" }]
+
+[[servers]]
+name = "graylog"
+url = "http://ab-mcp-graylog:8080/mcp"
+caller = true

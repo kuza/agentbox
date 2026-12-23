@@ -1,0 +1,37 @@
+format = 2
+description = "SQL databases listed in dbhub.toml: schemas and queries (read-only)"
+
+[images]
+server = "docker.io/bytebase/dbhub:1.5.0"
+
+[[host_access]]
+name = "sources"
+kind = "file"
+file = "dbhub.toml"
+private = true
+help = "a [[sources]] entry per database (README, DBHub (MCP))"
+
+[hook]
+image = "agentbox"
+program = "config.py"
+steps = ["start"]
+files = ["sources"]
+take_away_on_failure = true
+
+[[hook.slots]]
+name = "config"
+secret = true
+
+[[sidecars]]
+name = "ab-mcp-dbhub"
+image = "server"
+networks = ["ab-internal", "ab-egress"]
+secret_env = { DBHUB_AUTH_TOKEN = "mcp_caller" }
+env = { DBHUB_ALLOWED_HOSTS = "ab-mcp-dbhub" }
+files = [{ slot = "config", path = "/etc/dbhub/dbhub.toml" }]
+args = ["--transport", "http", "--port", "8080", "--config", "/etc/dbhub/dbhub.toml"]
+
+[[servers]]
+name = "dbhub"
+url = "http://ab-mcp-dbhub:8080/mcp"
+caller = true

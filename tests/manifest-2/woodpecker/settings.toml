@@ -1,0 +1,2 @@
+WOODPECKER_URL = "https://ci.example.internal/api"
+WOODPECKER_CA = "ca.pem"

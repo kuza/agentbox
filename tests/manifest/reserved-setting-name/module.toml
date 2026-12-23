@@ -1,0 +1,9 @@
+format = 1
+
+[settings.TZ]
+default = "a.example"
+check = "name"
+
+[[servers]]
+name = "tracker"
+url = "https://mcp.tracker.example/mcp"

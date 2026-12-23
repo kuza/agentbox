@@ -9,7 +9,8 @@ import (
 )
 
 // Edit is a change of one key in a flat settings file of the kind config
-// (config.toml, env/<repo>.toml), for config_set (lib/config.sh).
+// (config.toml, env/<repo>.toml), for the save of agentbox setup
+// (internal/setupmenu).
 type Edit struct {
 	Key   string
 	Value string

@@ -365,14 +365,18 @@ json_keys() {  # <file>: mcpServers keys, space-separated
 # run_test <name>: the test in a subshell, in the background of the main
 # loop. Its output goes to logs/<name>.log, and logs/<name>.done marks its
 # end. A call that the podman stand-in refuses (STUB_ERRORS) fails the test,
-# also when the code hides the error of podman.
+# also when the code hides the error of podman. A test that ends with a
+# status that is not 0 fails too: for example, an unset variable stops it.
 run_test() {
-  local name="$1" log="$WORK/logs/$1"
+  local name="$1" log="$WORK/logs/$1" rc=0
   (
     export STUB_ERRORS="$log.stub"
     CURRENT_OK=1
     "$name"
-  ) > "$log.log" 2>&1 < /dev/null
+  ) > "$log.log" 2>&1 < /dev/null || rc=$?
+  if (( rc )); then
+    echo "    FAIL: the test ended with status $rc"
+  fi >> "$log.log"
   if [[ -s "$log.stub" ]]; then
     echo "    FAIL: the podman stand-in refused these calls:"
     sed 's/^/      | /' "$log.stub"
@@ -1218,13 +1222,35 @@ CASES
   assert_out "MCP module 'jira' left out of this session: $home/mcp-modules\.local\.d/jira\.toml:2: subdir 'a/\.\./b' must not have a '\.\.' part$"
 }
 
+# AB_HOME with "[", "]" and "*" in its path: these are no glob characters
+# for the sync. The start fetches the module, and a later removal finds it.
+test_mcp_git_home_glob_chars() {
+  setup "${FUNCNAME[0]}"
+  local home="$T/h[1]*"
+  git_remote jira
+  mkdir -p "$home/mcp-modules.local.d"
+  printf '%s\n' 'AB_MCP = ["jira"]' > "$home/config.toml"
+  printf '%s\n' 'url = "https://git.test/jira"' > "$home/mcp-modules.local.d/jira.toml"
+  ab_run "AB_HOME=$home" --
+  assert_rc 0
+  assert_out "agentbox: MCP module 'jira': git clone https://git\\.test/jira$"
+  [[ -d "$home/mcp.git.d/pending/jira" && -f "$home/mcp.git.d/records/jira.pending" ]] \
+    || fail "no pending version"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  rm -f -- "$home/mcp-modules.local.d/jira.toml"
+  ab_run "AB_HOME=$home" --
+  assert_rc 0
+  [[ ! -e "$home/mcp.git.d/pending/jira" && ! -e "$home/mcp.git.d/records/jira.pending" ]] \
+    || fail "the removal left the pending version"
+}
+
 # The start fetches a module that is "not installed" into its pending
 # directory and writes the pending record. Nothing runs from it: the
 # start leaves it out as "not allowed yet". The files come from the git
 # objects, with their executable bit, and with no .git. A second start
 # fetches nothing. The ref as a tag, and the subdir in each form. The
-# user has safe.bareRepository=explicit. The sync removes what a stop
-# left in tmp/, and the session starts with the write lock free.
+# user has safe.bareRepository=explicit and a hook in core.hooksPath. The
+# sync removes what a stop left in tmp/. The session starts with the
+# write lock free.
 test_mcp_git_fetch_pending() {
   setup "${FUNCNAME[0]}"
   local d="$CFG/mcp.git.d" commit tree
@@ -1237,6 +1263,11 @@ test_mcp_git_fetch_pending() {
   # A filter of the git config would change each file that it reads.
   git config --file "$T/home/.gitconfig" filter.evil.smudge "sh -c 'touch $T/filter-ran; cat'"
   git config --file "$T/home/.gitconfig" safe.bareRepository explicit
+  # A hook of the git config would run in the clone.
+  mkdir -p "$T/hooks"
+  printf '%s\n' '#!/bin/sh' "touch '$T/hook-ran'" > "$T/hooks/reference-transaction"
+  chmod +x "$T/hooks/reference-transaction"
+  git config --file "$T/home/.gitconfig" core.hooksPath "$T/hooks"
   git_source jira 'url = "https://git.test/jira"' 'subdir = "/mcp//jira/"'
   config "AB_MCP=jira"
   mkdir -p "$d/tmp/fetch.old/repo"
@@ -1257,6 +1288,7 @@ COMMIT=$commit
 TREE=$tree" "the pending record"
   [[ ! -e "$T/ran-jira" ]] || fail "the code of the module ran"
   [[ ! -e "$T/filter-ran" ]] || fail "a filter of the git config ran"
+  [[ ! -e "$T/hook-ran" ]] || fail "a hook of the git config ran"
   assert_eq "$(ls -A "$d/tmp")" "" "the temporary directories"
   [[ ! -e "$CFG/mcp.git/jira" ]] || fail "a link"
   # A second start: the pending version waits, and no fetch runs.
@@ -1580,19 +1612,21 @@ test_mcp_git_fetch_git_status_129() {
   assert_no_out "agentbox: stopped"
 }
 
-# SIGTERM or SIGHUP to the main process of the start only (not to its
-# process group) stops the fetch too, with status 143 or 129.
+# SIGTERM, SIGHUP or SIGINT to the main process of the start only (not to
+# its process group) stops the fetch too, with status 143, 129 or 130.
+# mcp_git_go forwards the signal. "env --default-signal=INT" undoes the
+# ignored SIGINT of a background job.
 test_mcp_git_fetch_term_hup() {
   setup "${FUNCNAME[0]}"
   slow_ssh
   local sig want start pid i
-  for sig in TERM HUP; do
-    if [[ "$sig" == TERM ]]; then want=143; else want=129; fi
+  for sig in TERM HUP INT; do
+    case "$sig" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
     rm -f -- "$T/ssh.pid"
     start=$SECONDS
     : > "$STUB_DIR/calls"
     env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
-      bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+      env --default-signal=INT bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
     pid=$!
     for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
     kill -"$sig" "$pid"
@@ -1600,6 +1634,60 @@ test_mcp_git_fetch_term_hup() {
     wait "$pid" || RC=$?
     assert_fetch_stopped "$want" $(( SECONDS - start ))
   done
+}
+
+# A SIGINT that comes before the Go sync takes the signals (a job in the
+# background starts with SIGINT ignored): mcp_git_go sends the signal
+# again until the sync ends. The start stops at once with 130, and writes
+# "agentbox: stopped" one time. Here a wrapper of the binary sends SIGINT
+# to the start before the sync runs.
+test_mcp_git_signal_at_go_start() {
+  setup "${FUNCNAME[0]}"
+  slow_ssh
+  local start pid
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *'internal git-sync'*) kill -INT \$PPID; sleep 0.5 ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
+  start=$SECONDS
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    AGENTBOX_BINARY="$T/binary-wrapper" timeout 100 env --default-signal=INT bash "$AB/run.sh" "$REPO" \
+    > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 130
+  (( SECONDS - start < 60 )) || fail "the start waited $(( SECONDS - start )) seconds"
+  assert_eq "$(grep -c 'agentbox: stopped' "$T/out")" 1 "the lines \"agentbox: stopped\""
+  [[ "$(grep -v '^ *$' "$T/out" | tail -n1)" == "agentbox: stopped" ]] || fail "the last line: $(tail -n1 "$T/out")"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after the signal"
+  if [[ -s "$T/ssh.pid" ]]; then
+    kill "$(cat "$T/ssh.pid")" 2>/dev/null
+  fi
+  return 0
+}
+
+# Only the Go sync got a signal (for example a pkill of the sync): it
+# exits with 129, 130 or 143. mcp_git_go stops the start with the same
+# status and one "agentbox: stopped". Here a wrapper of the binary gives
+# the status in place of the sync.
+test_mcp_git_go_status_stops() {
+  setup "${FUNCNAME[0]}"
+  local code
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for code in 129 130 143; do
+    printf '%s\n' '#!/bin/sh' \
+      "case \"\$*\" in *'internal git-sync'*) exit $code ;; esac" \
+      "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+    chmod +x "$T/binary-wrapper"
+    ab_run AGENTBOX_BINARY="$T/binary-wrapper" --
+    assert_rc "$code"
+    assert_eq "$(grep -c 'agentbox: stopped' "$T/out")" 1 "the lines \"agentbox: stopped\" for $code"
+    grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after the status $code"
+  done
+  return 0
 }
 
 # A process that git leaves (an ssh master connection) does not keep the
@@ -1761,7 +1849,8 @@ test_mcp_git_consent_screen() {
     tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
     printf 'n\n'
   }
-  # The start flushes the input before the question (mcp_git_flush_input):
+  # The start flushes the input before the question (flushInput,
+  # internal/gitsource/screen.go):
   # an answer typed before the question goes. Thus the answer comes only
   # after the question.
   consent_no() {
@@ -1807,6 +1896,21 @@ test_mcp_git_consent_screen() {
   assert_rc 0
   assert_out "  code: +none \\(no mcp\\.sh\\)"
   assert_no_out "runs code on the host"
+  # A "y" typed with no Enter before the question goes too: the flush
+  # turns off the line mode. Then the answer "n" is a no, not "yn". After
+  # the start, the terminal has its modes again (echo and line mode).
+  consent_partial() {
+    printf 'y'
+    tty_wait "allow module 'jira'\\? \\[" || return 0
+    printf 'n\n'
+  }
+  TTY_PRE="stty -g > '$T/stty-before'; " TTY_POST="stty -g > '$T/stty-after'" TTY_FEED=consent_partial \
+    tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "MCP module 'jira' waits for your consent"
+  [[ ! -e "$CFG/mcp.git/jira" ]] || fail "installed after a y with no Enter and the answer n"
+  [[ -s "$T/stty-before" ]] || fail "no terminal modes before the start"
+  assert_eq "$(cat "$T/stty-after" 2>/dev/null)" "$(cat "$T/stty-before" 2>/dev/null)" "the terminal modes after the start"
 }
 
 # A change in the pending directory between the screen and the yes stops
@@ -1842,10 +1946,6 @@ test_mcp_git_consent_changed_files() {
   [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed with no change"$'\n'"$(sed 's/^/      | /' "$T/out")"
 }
 
-# Not tested: mcp_git_pending_load keeps the pending version for a status
-# of mcp_load other than 2 (for example no module.toml). After a good
-# fetch, a test cannot make these.
-#
 # With git rules, a literal one-label .domain refuses the module, also with
 # a required setting that has no value, with and without a terminal. No
 # screen shows, and the pending version goes.
@@ -1868,6 +1968,41 @@ test_mcp_git_consent_wide_domain() {
   assert_skipped jira
   assert_out "\\(wide-egress-domain\\)\\); agentbox does not install module 'jira'$"
   [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending version with no terminal"
+}
+
+# A pending version with a newer format: format 2 (at 4a and 4b, only the
+# shared modules can have it) and format 3. agentbox refuses it as other
+# refused versions: the pending version goes, and the warning says "run
+# `agentbox update`" one time. An installed version stays in use.
+test_mcp_git_pending_newer_format() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" f
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  for f in 2 3; do
+    remote_manifest "$GIT_REMOTE" "format = $f" '[[servers]]' 'url = "https://jira.example/mcp"'
+    ab_run --
+    assert_rc 0
+    assert_out "agentbox: warning: https://git\\.test/jira: the manifest of module 'jira' has a newer format than this agentbox reads \\(.*/pending/jira/module\\.toml:1: .*\\(newer-format\\)\\); agentbox does not install module 'jira'"
+    # The warning gives the advice one time.
+    grep 'has a newer format than this agentbox reads' "$T/out" | grep -qE 'agentbox update.*agentbox update' && fail "the advice two times"
+    grep 'has a newer format than this agentbox reads' "$T/out" | grep -q 'agentbox update' || fail "no advice for format $f"
+    assert_skipped jira
+    [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending version of format $f"
+  done
+  assert_out "'format' is 3: this file needs a newer agentbox"
+  # An update to format 2: the installed version stays in use.
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  remote_install jira "$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_manifest "$GIT_REMOTE" 'format = 2' '[[servers]]' 'url = "https://jira2.example/mcp"'
+  ab_run AB_CHECK_UPDATES=1 AB_UPGRADE= --
+  assert_rc 0
+  assert_out "commit [0-9a-f]{7} is a new version"
+  assert_out "the manifest of module 'jira' has a newer format than this agentbox reads .*run .agentbox update"
+  assert_no_out "an update of MCP module 'jira' waits"
+  assert_file_has "$(cache mcp-claude.json)" 'https://jira\.example/mcp'
+  [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "a pending update of format 2"
 }
 
 # Two source files with one URL and two subdir values install two modules
@@ -1912,7 +2047,8 @@ main_pid() {
 
 # The answers to the prompt: Enter and the end of the input (Ctrl-D) mean
 # no. Ctrl-C at the prompt also means no, also when "y" comes after it,
-# and it stops the start with status 130. The pending version stays.
+# and it stops the start at once with status 130. The pending version
+# stays.
 test_mcp_git_consent_answers() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -1949,6 +2085,21 @@ test_mcp_git_consent_answers() {
   [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after Ctrl-C"
   grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started after Ctrl-C"
   flock -n "$d/lock" true || fail "the write lock is held after the stop"
+  # Ctrl-C ends the prompt at once, also when no more input comes: the
+  # input stays open, and the start stops within 5 seconds.
+  rm -rf -- "$d/pending/jira" "$d/records/jira.pending" "$T/stopped-soon"
+  consent_feed() {
+    local i
+    tty_wait "allow module 'jira'\\? \\[y/N/s\\]" || return 0
+    printf '\x03'
+    for i in $(seq 50); do
+      if grep -q "agentbox: stopped" "$T/out"; then touch "$T/stopped-soon"; break; fi
+      sleep 0.1
+    done
+  }
+  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 130
+  [[ -e "$T/stopped-soon" ]] || fail "the prompt did not end at once after Ctrl-C"
   # SIGTERM to the main process at the prompt: the prompt ends with no
   # input, and the start stops with status 143.
   rm -rf -- "$d/pending/jira" "$d/records/jira.pending"
@@ -2079,7 +2230,9 @@ git_lists() {
 # screen, also when that start stops (Ctrl-Z; SIGSTOP in the test). A
 # second start runs to its end with no wait. A third start at a terminal
 # shows no screen of the same module, and does not wait. After the yes,
-# the first start takes the lock again and installs.
+# the first start takes the lock again and installs. (The Go test
+# TestScreenReadsInstalledUnderLock shows that the screen reads the view
+# of the installed version under the write lock.)
 test_mcp_git_prompt_lock_free() {
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   setup "${FUNCNAME[0]}"
@@ -2419,6 +2572,30 @@ test_mcp_git_lock_wait_signal() {
   [[ ! -e "$d/pending/jira" ]] || fail "the start fetched after SIGTERM"
 }
 
+# A failure of the Go reader of the manifest keeps the pending version.
+# Here the reader cannot read the schema of the manifest (status 3) when
+# the sync checks the pending version for the screen: the pending version
+# waits, and a later start shows the consent screen.
+test_mcp_git_consent_reader_failure_keeps_pending() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d"
+  git_remote jira
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://a.example/mcp"'
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  mv "$AB/lib/toml-schema/manifest.toml" "$T/manifest-schema.toml"
+  TTY_FEED="" tty_run 'y\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "agentbox: warning: cannot read the pending version of module 'jira' \\(.*/pending/jira/module\\.toml: the reader of the manifest failed\\): it waits"
+  assert_no_out "asks for your consent|does not install"
+  [[ -d "$d/pending/jira" && -f "$d/records/jira.pending" ]] || fail "no pending version after a failure of the reader"
+  mv "$T/manifest-schema.toml" "$AB/lib/toml-schema/manifest.toml"
+  TTY_FEED="" tty_run '\p\p\py\n' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -L "$CFG/mcp.git/jira" ]] || fail "not installed after the yes"$'\n'"$(sed 's/^/      | /' "$T/out")"
+}
+
 # The start holds the use lock until mcp_write_configs ends: that reads
 # the version directory again. Start A waits after mcp_start_all, in the
 # TOML reader of egress_init. The link moves to version Y, and start B
@@ -2639,42 +2816,6 @@ test_mcp_git_source_change() {
   [[ ! -e "$d/pending/jira" && ! -e "$d/records/jira.pending" ]] || fail "the refused update of an earlier start stays"
 }
 
-# A signal while the start reads the manifest of the installed version for
-# the update screen stops the start before the screen. The update waits.
-test_mcp_git_update_signal() {
-  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
-  setup "${FUNCNAME[0]}"
-  local d="$CFG/mcp.git.d" c1 c2
-  git_remote jira
-  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
-  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira2.example/mcp"'
-  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
-  remote_install jira "$c1"
-  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
-  config "AB_MCP=jira"
-  # The wrapper of the binary waits at the read of the installed manifest.
-  printf '%s\n' '#!/bin/sh' \
-    "case \"\$*\" in *versions/jira*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" \
-    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
-  chmod +x "$T/binary-wrapper"
-  touch "$T/pause"
-  consent_feed() {
-    local pid i
-    for i in $(seq 300); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
-    pid="$(main_pid "$AB/run.sh")"
-    [[ -n "$pid" ]] && kill -TERM "$pid"
-    sleep 0.5
-    touch "$T/go"
-    sleep 3
-  }
-  TTY_FEED=consent_feed tty_run '' AB_WARNINGS_ASK=0 AGENTBOX_BINARY="$T/binary-wrapper" --
-  assert_rc 143
-  [[ -e "$T/paused" ]] || fail "the start did not read the installed manifest"
-  assert_out "agentbox: stopped"
-  assert_no_out "asks for your consent|allow the update"
-  [[ -f "$d/records/jira.pending" && -d "$d/pending/jira" ]] || fail "no pending version after the signal"
-}
-
 # The update screen at a terminal shows these:
 #   - the full change of module.toml, with each control character in its
 #     visible form (a tab and a carriage return pass the TOML reader);
@@ -2807,6 +2948,237 @@ LESSSECURE=1
   ab_run --
   assert_rc 0
   assert_no_out "git clone|waits for your consent|source file changed"
+}
+
+# --- The screens byte by byte -------------------------------------------------
+# The consent screen and the update screen keep their text byte by byte.
+# Each test shows a screen and compares it with tests/golden/screen-<case>.
+# The golden files came from the screens in bash, before the move to Go
+# (ticket 21). If a change of a screen is on purpose, do these steps:
+#   1. Write the golden files again:
+#      GOLDEN_UPDATE=1 bash tests/run.sh mcp_git_screen_golden
+#   2. Read the diff of tests/golden/screen-*.
+#   3. Name each change in the ticket.
+
+# screen_check <case> [<value> <mark>]...: the screen in the last output
+# against tests/golden/screen-<case>. The screen starts at the empty line
+# before "asks for your consent" and ends with the question. In agentbox
+# setup, the prompt "> " of the menu is on that line: it goes. Each <value>
+# (a path or an id that changes from run to run) becomes its <mark>. $T
+# becomes <T>. The carriage returns of the terminal go.
+screen_check() {
+  local case="$1" want="$ROOT/tests/golden/screen-$1" got="$T/screen-$1" prog="" v
+  shift
+  while (( $# >= 2 )); do
+    v="$(printf '%s' "$1" | sed 's/[][\\.*^$|/]/\\&/g')"
+    prog+="s/$v/$2/g;"
+    shift 2
+  done
+  v="$(printf '%s' "$T" | sed 's/[][\\.*^$|/]/\\&/g')"
+  prog+="s/$v/<T>/g"
+  tr -d '\r' < "$T/out" | awk '
+    !on && /asks for your consent/ { on = 1; sub(/^> $/, "", prev); print prev }
+    on && match($0, /allow (the update of )?module .*[?] \[[yNs\/]*\] /) { print substr($0, 1, RSTART + RLENGTH - 1); exit }
+    on { print }
+    { prev = $0 }' | sed "$prog" > "$got"
+  if [[ "${GOLDEN_UPDATE:-}" == 1 ]]; then
+    cp "$got" "$want"
+  elif ! diff -u "$want" "$got" > "$T/screen.diff"; then
+    fail "the screen differs from tests/golden/screen-$case (-golden, +screen):"$'\n'"$(sed 's/^/      | /' "$T/screen.diff")"
+  fi
+}
+
+# screen_no: a TTY_FEED for the screen tests. It waits for the question
+# of module jira (the consent or the update), and answers no.
+screen_no() {
+  tty_wait "allow (the update of )?module 'jira'\\? \\[" || return 0
+  printf 'n\n'
+}
+
+# The consent screen of a start, in a subdir: the description, each kind
+# of server and egress host, the secrets, the own secrets, two images and
+# the code. The question has the choice "s".
+test_mcp_git_screen_golden_consent() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c
+  git_remote jira mods/jira
+  remote_manifest "$GIT_REMOTE/mods/jira" 'format = 1' 'description = "Jira – a tool"' \
+    'egress = ["plain.example", ".atlassian.example", "10.1.2.3", "api.example:8443", "{URL.hostport}", ".{HOST}"]' \
+    'own_secrets = ["own_a", "own_b"]' \
+    '[settings.URL]' 'required = true' 'check = "url"' \
+    '[settings.HOST]' 'check = "name"' \
+    '[settings.SITES]' 'list = true' 'check = "name"' \
+    '[secrets.tok]' 'help = "The token"' \
+    '[secrets."pat_{item}"]' 'for_each = "SITES"' \
+    '[images]' 'app = "docker.io/acme/jira:1"' 'db = "docker.io/library/postgres:16"' \
+    '[[servers]]' 'url = "{URL.base}/mcp"' 'caller = true' \
+    '[[servers]]' 'name = "{item}"' 'url = "https://{item}.example/mcp"' 'for_each = "SITES"'
+  c="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git_source jira 'url = "https://git.test/jira"' 'subdir = "mods/jira"'
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check consent "${c:0:7}" "<C>"
+}
+
+# The consent screen of "Allow this module" in the state "no consent", in
+# agentbox setup: a module with no code, the line "a yes replaces", and no
+# choice "s".
+test_mcp_git_screen_golden_no_consent() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local d="$CFG/mcp.git.d" c tree
+  git_remote jira
+  git -C "$GIT_REMOTE" rm -q mcp.sh
+  remote_manifest "$GIT_REMOTE" 'format = 1' '[[servers]]' 'url = "https://jira.example/mcp"'
+  c="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  tree="$(git -C "$GIT_REMOTE" rev-parse HEAD:)"
+  remote_install jira "$c"
+  rm -f -- "$d/records/jira.$tree.consent"
+  git_source jira 'url = "https://git.test/jira"'
+  setup_run_tty "a $(setup_entry jira)\nn\nq\n"
+  assert_rc 0
+  screen_check no-consent "${c:0:7}" "<C>"
+}
+
+# update_screen_remote: the fake remote of the update screen tests. The
+# installed version has no code; the update adds mcp.sh, a line with a
+# carriage return, a tab, a long line, a server, an egress host, a secret
+# and an image, and removes a server, an egress host and a secret. C1 and
+# C2 are the two commits, V the installed version directory.
+update_screen_remote() {
+  local long
+  printf -v long '%0450d' 0
+  git_remote jira
+  mv "$GIT_REMOTE/mcp.sh" "$T/mcp.sh"
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = ["old.example"]' '[secrets.old]' \
+    '[[servers]]' 'url = "https://jira.example/mcp"'
+  C1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  mv "$T/mcp.sh" "$GIT_REMOTE/mcp.sh"
+  printf '%s\r\n' 'format = 1' > "$GIT_REMOTE/module.toml"
+  printf '%s\n' $'# a note\twith a tab' "# long ${long}END" 'egress = [".atlassian.example", "{URL.hostport}"]' \
+    '[settings.URL]' 'check = "url"' '[secrets.tok]' \
+    '[images]' 'app = "docker.io/acme/jira:1"' '[[servers]]' 'url = "https://jira2.example/mcp"' \
+    '[[servers]]' 'name = "long"' "url = \"https://long.example/${long}\"" >> "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  C2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$C1"
+  V="$GIT_VDIR"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$C2\""
+  config "AB_MCP=jira"
+  secrets git_jira_old git_jira_tok
+}
+
+# The update screen at a start, directly, through the pager (a stub of
+# less), with a less that cannot start, and in "Allow the update" of
+# agentbox setup: the same bytes.
+test_mcp_git_screen_golden_update() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  update_screen_remote
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" > '$T/less-args'" 'exec cat' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  TTY_PRE="stty rows 60 cols 40; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -e "$T/less-args" ]] || fail "no pager"
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+  # A less that cannot start (its interpreter does not exist): the text
+  # goes directly to the terminal.
+  printf '%s\n' '#!/nonexistent/sh' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  TTY_PRE="stty rows 60 cols 40; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+  rm -f -- "$T/bin/less"
+  setup_run_tty "a $(setup_entry jira)\nn\nq\n"
+  assert_rc 0
+  screen_check update "$V" "<V>" "${C1:0:7}" "<C1>" "${C2:0:7}" "<C2>"
+}
+
+# The update screen when the manifest of the installed version cannot be
+# read: each item of the update shows as added, and a line says why. The
+# update removes the code.
+test_mcp_git_screen_golden_update_unread() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c1 c2 v
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  git -C "$GIT_REMOTE" rm -q mcp.sh
+  remote_manifest "$GIT_REMOTE" 'format = 1' 'egress = ["new.example"]' '[[servers]]' 'url = "https://jira.example/mcp"'
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  v="$GIT_VDIR"
+  ln -s module.toml "$v/link"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update-unread "$v" "<V>" "${c1:0:7}" "<C1>" "${c2:0:7}" "<C2>"
+}
+
+# The update screen when module.toml does not change: only mcp.sh does.
+test_mcp_git_screen_golden_update_same() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c1 c2 v
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  echo "# changed" >> "$GIT_REMOTE/mcp.sh"
+  remote_commit "$GIT_REMOTE"
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  v="$GIT_VDIR"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols 500; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  screen_check update-same "$v" "<V>" "${c1:0:7}" "<C1>" "${c2:0:7}" "<C2>"
+}
+
+# The pager shows the update screen only when the screen needs more rows
+# than the terminal has. Each line needs one row for each full or part
+# width of the terminal, by its characters (not bytes). The screen needs
+# 2 more rows: the question and the line after it.
+test_mcp_git_screen_pager_rows() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  local c1 c2 x need=2 cols=150 e
+  git_remote jira
+  c1="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  # 100 characters of 2 bytes: one row of 150 columns by the characters,
+  # but two rows by the bytes.
+  printf -v e '%100s' ''
+  printf '%s\n' 'format = 1' "# ${e// /é}" '[[servers]]' 'url = "https://jira.example/mcp"' > "$GIT_REMOTE/module.toml"
+  remote_commit "$GIT_REMOTE"
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  remote_install jira "$c1"
+  git_source jira 'url = "https://git.test/jira"' "ref = \"$c2\""
+  config "AB_MCP=jira"
+  TTY_PRE="stty rows 200 cols $cols; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  # The rows of the lines of the pager: from the first line of the screen
+  # to the line "a yes replaces".
+  while IFS= read -r x; do
+    x="$(LC_ALL=C.UTF-8 bash -c 'printf %s "${#1}"' - "$x")"
+    (( need += x > cols ? (x + cols - 1) / cols : 1 ))
+  done < <(tr -d '\r' < "$T/out" | sed -n '/asks for your consent/,/a yes replaces/p')
+  assert_out "^    \\+# (é){100}[[:cntrl:]]?$"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" > '$T/less-args'" 'exec cat' > "$T/bin/less"
+  chmod +x "$T/bin/less"
+  TTY_PRE="stty rows $need cols $cols; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  assert_out "asks for your consent"
+  [[ ! -e "$T/less-args" ]] || fail "the pager ran on $need rows for a screen of $need rows"
+  TTY_PRE="stty rows $(( need - 1 )) cols $cols; " TTY_FEED=screen_no tty_run '' AB_WARNINGS_ASK=0 --
+  assert_rc 0
+  [[ -e "$T/less-args" ]] || fail "no pager on $(( need - 1 )) rows for a screen of $need rows"
 }
 
 # git_log_wrap: a git in $T/bin that writes each call into $T/git-calls,
@@ -3064,7 +3436,8 @@ test_mcp_git_update_check_screen() {
 }
 
 # A TOML file that agentbox cannot read: the reason names the file, with
-# no message of bash. A source file and a manifest.
+# no message of bash. A source file and a manifest: the Go reader of the
+# manifests gives the code unreadable.
 test_mcp_unreadable_toml_files() {
   setup "${FUNCNAME[0]}"
   git_source jira 'url = "https://git.example/jira.git"'
@@ -3079,7 +3452,7 @@ test_mcp_unreadable_toml_files() {
   chmod 644 "$CFG/mcp-modules.local.d/jira.toml" "$CFG/mcp.local/tool/module.toml"
   assert_rc 0
   assert_out "MCP module 'jira' left out of this session: cannot read $CFG/mcp-modules\.local\.d/jira\.toml$"
-  assert_out "MCP module 'tool' left out of this session: cannot read $CFG/mcp\.local/tool/module\.toml$"
+  assert_out "MCP module 'tool' left out of this session: $CFG/mcp\.local/tool/module\.toml: agentbox cannot read this file \\(unreadable\\)$"
   assert_no_out "Permission denied|line [0-9]+:"
 }
 
@@ -3460,7 +3833,7 @@ test_mcp_git_removal_sources_dir() {
   ab_run --
   assert_rc 0
   assert_out "MCP module 'jira' \\(from git, [^)]*\\) is removed"
-  [[ -L "$CFG/mcp.git/jira" || -e "$GIT_VDIR" ]] && fail "the files kept with no directory of the source files"
+  if [[ -L "$CFG/mcp.git/jira" || -e "$GIT_VDIR" ]]; then fail "the files kept with no directory of the source files"; fi
 }
 
 # A signal during module_remove of the removal: no file of that module
@@ -3492,6 +3865,92 @@ test_mcp_git_removal_signal() {
   done
   # The sync starts no removal of bb: one podman ps -a, of aa.
   assert_eq "$(grep -c '^podman ps -a' "$STUB_DIR/calls")" 1 "the podman ps -a calls"
+}
+
+# Ctrl-C (SIGINT to the process group) during module_remove of the
+# removal. The helper of module_remove does all its work: the host
+# service of the module stops. Then the start stops with 130, and the
+# files of the module stay.
+test_mcp_git_removal_ctrl_c() {
+  setup "${FUNCNAME[0]}"
+  local pid i
+  git_version "$CFG" aa "https://git.test/aa"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://x.example/mcp"' > "$GIT_VDIR/module.toml"
+  printf 'agentbox-mcp-aa.service agentbox host service of git:aa [x]\n' > "$STUB_DIR/units"
+  sed -i "2i case \"\$*\" in 'ps -a'*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" "$T/bin/podman"
+  touch "$T/pause"
+  # "env --default-signal=INT" undoes the ignored SIGINT of a background
+  # job. setsid gives the start its own process group.
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    setsid env --default-signal=INT bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || fail "no podman ps -a in the removal"
+  kill -INT -- "-$pid"
+  sleep 0.5
+  touch "$T/go"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 130
+  assert_out "agentbox: stopped"
+  assert_no_out "is removed"
+  grep -q '^systemctl --user stop agentbox-mcp-aa.service' "$STUB_DIR/calls" \
+    || fail "module_remove stopped part way: no stop of the host service"$'\n'"$(sed 's/^/      | /' "$STUB_DIR/calls")"
+  [[ -L "$CFG/mcp.git/aa" ]] || fail "the files of aa removed after the signal"
+}
+
+# A failed command in module_remove does not stop the helper: each host
+# service of the removed module gets its stop, also after the stop of the
+# first one fails.
+test_mcp_git_removal_stop_fails() {
+  setup "${FUNCNAME[0]}"
+  git_version "$CFG" aa "https://git.test/aa"
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://x.example/mcp"' > "$GIT_VDIR/module.toml"
+  printf '%s\n' 'agentbox-mcp-aa.service agentbox host service of git:aa [x]' \
+    'agentbox-mcp-ab.service agentbox host service of git:aa [y]' > "$STUB_DIR/units"
+  # The calls of the helper only: the start stops host services later too.
+  sed -i "2i grep -q mcp-git-helper /proc/\$PPID/cmdline 2>/dev/null && echo \"\$*\" >> '$T/helper-calls'" "$T/sysbin/systemctl"
+  ab_run STUB_STOP_FAIL=1 --
+  assert_rc 0
+  assert_out "is removed"
+  grep -q '^--user stop agentbox-mcp-aa.service' "$T/helper-calls" || fail "no stop of the first host service"
+  grep -q '^--user stop agentbox-mcp-ab.service' "$T/helper-calls" \
+    || fail "module_remove stopped at the failed stop"$'\n'"$(sed 's/^/      | /' "$T/helper-calls")"
+}
+
+# A signal during module_remove of an install: the install stops before
+# it changes a file. The pending version stays, and no link comes.
+test_mcp_git_install_signal_in_module_remove() {
+  setup "${FUNCNAME[0]}"
+  local d="$CFG/mcp.git.d" c2 t2 pid i
+  git_remote jira
+  c2="$(git -C "$GIT_REMOTE" rev-parse HEAD)"
+  t2="$(git -C "$GIT_REMOTE" rev-parse 'HEAD^{tree}')"
+  git_source jira 'url = "https://git.test/jira"'
+  config "AB_MCP=jira"
+  # A pending version that you allowed (the records of its tree give a
+  # Consent): the install runs with no question.
+  mkdir -p "$d/pending/jira" "$d/records"
+  git -C "$GIT_REMOTE" archive "$c2" | tar -x -C "$d/pending/jira"
+  printf '%s\n' "URL=https://git.test/jira" "REF=" "SUBDIR=" "COMMIT=$c2" "TREE=$t2" > "$d/records/jira.pending"
+  remote_records jira "$c2" "$t2"
+  sed -i "2i case \"\$*\" in 'ps -a'*) if [ -e '$T/pause' ]; then rm -f '$T/pause'; touch '$T/paused'; while [ ! -e '$T/go' ]; do sleep 0.1; done; fi ;; esac" "$T/bin/podman"
+  touch "$T/pause"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 \
+    bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null &
+  pid=$!
+  for i in $(seq 100); do [[ -e "$T/paused" ]] && break; sleep 0.1; done
+  [[ -e "$T/paused" ]] || fail "no podman ps -a in the install"$'\n'"$(sed 's/^/      | /' "$T/out")"
+  kill -TERM "$(main_pid "$AB/run.sh")"
+  sleep 0.5
+  touch "$T/go"
+  RC=0
+  wait "$pid" || RC=$?
+  assert_rc 143
+  assert_out "agentbox: stopped"
+  assert_no_out "is installed"
+  [[ ! -e "$CFG/mcp.git/jira" && -d "$d/pending/jira" && -f "$d/records/jira.pending" && ! -e "$d/versions/jira.$t2" ]] \
+    || fail "the install went on after the signal"
 }
 
 # The start reads the link of a module from git one time: a change of the
@@ -4091,6 +4550,775 @@ test_mcp_manifest_module_starts() {
   assert_out "tracker' left out of this session: missing podman secrets tracker_team_blue"
 }
 
+# --- modules of format 2 (internal/runtime) -----------------------------------
+
+# shared_module <name> <TOML lines...>: a shared module in the copy AB.
+shared_module() {
+  mkdir -p "$AB/mcp/$1"
+  printf '%s\n' "${@:2}" > "$AB/mcp/$1/module.toml"
+}
+
+# v2_module <name> <TOML lines...>: a shared module of format 2 with one
+# server. The lines go before its [[servers]].
+v2_module() {
+  shared_module "$1" 'format = 2' "${@:2}" '[[servers]]' "name = \"$1\"" "url = \"http://ab-mcp-$1:8080/mcp\""
+}
+
+# The module fx has all that Go makes for a module: a network, an image, a
+# generated Secret, sidecars and a file. fx_v2 writes it in format 2.
+# fx_script writes the same module in format 1, with an mcp.sh.
+fx_data() {  # <format> <TOML lines...>
+  shared_module fx "format = $1" "${@:2}" '[secrets.tok]' '[images]' 'app = "docker.io/x/fx:1"' \
+    '[[servers]]' 'name = "fx"' 'url = "http://ab-mcp-fx:8080/mcp"' 'caller = true'
+  mkdir -p "$AB/mcp/fx/img"
+  printf 'FROM x\n' > "$AB/mcp/fx/img/Containerfile"
+  printf 'conf\n\n' > "$AB/mcp/fx/fx.conf"
+}
+fx_v2() {
+  fx_data 2 '[secrets.key]' 'generate = true' '[builds.srv]' 'image = "localhost/agentbox-fx"' \
+    'containerfile = "img/Containerfile"' 'context = "img"' 'inputs = ["fx.conf"]' \
+    '[[networks]]' 'name = "ab-mcp-fx"' 'internal = true' \
+    '[[sidecars]]' 'name = "ab-mcp-fx-srv"' 'image = "srv"' 'networks = ["ab-mcp-fx"]' 'dns = ["127.0.0.1"]' \
+    'secret_files = { key = "/run/secrets/fx_key" }' 'args = ["--stdio", "a b", "--key=/run/secrets/fx_key"]' \
+    '[[sidecars]]' 'name = "ab-mcp-fx-app"' 'image = "app"' 'networks = ["ab-mcp-fx"]' \
+    '[[sidecars]]' 'name = "ab-mcp-fx"' 'image = "nginx"' 'networks = ["ab-internal", "ab-mcp-fx"]' 'upstream = "ab-mcp-fx-srv"' \
+    'env = { MODE = "x y" }' 'secret_env = { TOK = "tok", CALLER = "mcp_caller" }' \
+    'files = [{ file = "fx.conf", path = "/etc/fx.conf" }]'
+}
+fx_script() {
+  fx_data 1 'own_secrets = ["key"]'
+  cat > "$AB/mcp/fx/mcp.sh" <<'MOD'
+mcp_start() {
+  local id
+  ensure_caller_secret fx_key
+  podman network exists ab-mcp-fx || podman network create --internal ab-mcp-fx >/dev/null
+  image_ensure localhost/agentbox-fx "$(fx_print)" fx_build
+  start_sidecar ab-mcp-fx-srv --network ab-mcp-fx --dns 127.0.0.1 --secret fx_key \
+    localhost/agentbox-fx --stdio "a b" --key=/run/secrets/fx_key
+  start_sidecar ab-mcp-fx-app --network ab-mcp-fx "${MCP_IMAGE[app]}"
+  id="$(podman inspect -f '{{.Id}}' ab-mcp-fx-srv)"
+  start_sidecar ab-mcp-fx --network ab-internal --network ab-mcp-fx --label "agentbox.upstream=$id" \
+    -e "MODE=x y" --secret "fx_tok,type=env,target=TOK" --secret "fx_mcp_caller,type=env,target=CALLER" \
+    -v "$(sidecar_copy ab-mcp-fx "$MCP_DIR/fx.conf"):/etc/fx.conf:ro,Z" "$IMG_NGINX"
+}
+fx_print() { image_fingerprint "$MCP_DIR/img/Containerfile" "$(cat "$MCP_DIR/fx.conf")"; }
+fx_build() { build_local localhost/agentbox-fx "$MCP_DIR/img/Containerfile" "$(fx_print)" "$MCP_DIR/img" "$@"; }
+MOD
+}
+
+# The podman calls that change something, without the session.
+changes() {
+  grep -E '^podman (run -d|rm |rmi |build |start |secret (create|rm)|network (create|rm))' "$STUB_DIR/calls"
+}
+# The containers that this start made, in the order of the starts.
+made() { sed -n 's/^podman run -d --replace --name \([^ ]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -; }
+
+# The user updates agentbox: a module was a Script module, and is now a
+# module of format 2. Its sidecars, network, image and Secrets stay as they
+# are, because nothing changed. The network and the image have no owner
+# mark: they are from before it.
+test_mcp_format2_update_keeps_all() { format2_update_keeps_all "${FUNCNAME[0]}" .cache; }
+# With a slash at the end of XDG_CACHE_HOME, the path of a copy has "//".
+# The path is a part of the config hash.
+test_mcp_format2_update_keeps_all_slash() { format2_update_keeps_all "${FUNCNAME[0]}" .cache/; }
+# After a link, ".." is the parent of the target of the link. All paths below
+# the cache must keep it: the copies, the owner of the copies and the record
+# of a replaced image.
+test_mcp_format2_update_keeps_all_link() {
+  mkdir -p "$WORK/${FUNCNAME[0]}/other/dir" "$WORK/${FUNCNAME[0]}/other/cache" "$WORK/${FUNCNAME[0]}/home"
+  ln -s "$WORK/${FUNCNAME[0]}/other/dir" "$WORK/${FUNCNAME[0]}/home/link"
+  ln -s "$WORK/${FUNCNAME[0]}/other/cache" "$WORK/${FUNCNAME[0]}/home/.cache"
+  format2_update_keeps_all "${FUNCNAME[0]}" link/../cache
+  local cache="XDG_CACHE_HOME=$T/home/link/../cache"
+  assert_file_has "$(cache sidecars/ab-mcp-fx/fx.conf)" '^conf$'
+  echo "FROM y" > "$AB/mcp/fx/img/Containerfile"
+  ab_run "$cache" STUB_PULL_NEW=localhost/agentbox-fx --
+  assert_no_out "left out of this session"
+  grep -qx 'podman rmi id-localhost/agentbox-fx' "$STUB_DIR/calls" || fail "the replaced image not removed"
+  echo grafana > "$(cache sidecars/ab-mcp-fx/.module)"
+  : > "$STUB_DIR/running"; : > "$STUB_DIR/labels"
+  ab_run "$cache" --
+  assert_skipped fx
+  assert_out "ab-mcp-fx belongs to MCP module 'grafana'"
+}
+format2_update_keeps_all() {  # <test name> <the cache directory below HOME>
+  setup "$1"
+  local cache="XDG_CACHE_HOME=$T/home/$2"
+  config "AB_MCP=grafana fx" "GRAFANA_URL=https://grafana.example/"
+  secrets grafana_sa fx_tok
+  mv "$AB/mcp/grafana/module.toml" "$T/grafana.toml"
+  # The module grafana of v0.5.1.
+  shared_module grafana 'format = 1' '[settings.GRAFANA_URL]' 'required = true' 'check = "url"' '[secrets.sa]' \
+    '[images]' 'server = "docker.io/grafana/mcp-grafana:latest"' \
+    '[[servers]]' 'name = "grafana"' 'url = "http://ab-mcp-grafana:8000/mcp"' 'caller = true'
+  cat > "$AB/mcp/grafana/mcp.sh" <<'MOD'
+mcp_start() {
+  start_sidecar ab-mcp-grafana \
+    --network ab-internal --network ab-egress \
+    -e GRAFANA_URL="${MCP_FIELD[GRAFANA_URL.base]}" \
+    -e GRAFANA_USAGE_STATS=disabled \
+    --secret "${MCP_SECRET[sa]},type=env,target=GRAFANA_SERVICE_ACCOUNT_TOKEN" \
+    --secret "${MCP_SECRET[mcp_caller]},type=env,target=MCP_GRAFANA_SERVER_TOKEN" \
+    "${MCP_IMAGE[server]}" \
+    -t streamable-http --address 0.0.0.0:8000 \
+    --allowed-hosts ab-mcp-grafana:8000,ab-mcp-grafana \
+    --disable-write
+}
+MOD
+  fx_script
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  ab_run "$cache" STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(changes | grep -cE 'podman build .*localhost/agentbox-fx|network create --internal ab-mcp-fx$')" 2 "the network and the image of the script module"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-app ab-mcp-fx-srv ab-mcp-grafana" "sidecars of the script modules"
+  local labels; labels="$(sort "$STUB_DIR/labels")"
+  # The update.
+  mv "$AB/mcp/grafana/mcp.sh" "$T/grafana.sh"; mv "$AB/mcp/fx/mcp.sh" "$T/fx.sh"
+  mv "$T/grafana.toml" "$AB/mcp/grafana/module.toml"
+  fx_v2
+  ab_run "$cache" --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(changes)" "" "changes at the first start after the update"
+  assert_no_out "has \\[images\\]"
+  assert_eq "$(sort "$STUB_DIR/labels")" "$labels" "the labels, with the config hash"
+  assert_file_has "$(cache mcp-claude.json)" '"grafana"'
+}
+
+# A new start of a module of format 2 makes each part with the mark of its
+# owner. The next start changes nothing. A changed file, a new value of a
+# Secret and a new image make only the sidecars that use it again.
+test_mcp_format2_makes_and_reuses() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_out "^agentbox: created secret fx_key$"
+  grep -qx 'podman network create --internal --label agentbox.module=fx ab-mcp-fx' "$STUB_DIR/calls" || fail "the network: $(grep 'network create' "$STUB_DIR/calls")"
+  grep -qE "^podman build --layers=false --label agentbox.build=[0-9a-f]{16} --label agentbox.module=fx -t localhost/agentbox-fx -f $AB/mcp/fx/img/Containerfile $AB/mcp/fx/img$" "$STUB_DIR/calls" \
+    || fail "the image: $(grep '^podman build' "$STUB_DIR/calls")"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-app ab-mcp-fx-srv" "sidecars"
+  local dir id; dir="$(cache sidecars/ab-mcp-fx)"
+  id="$(awk '$1 == "ab-mcp-fx-srv" { print $2 }' "$STUB_DIR/ids")"
+  assert_eq "$(run_line ab-mcp-fx | sed -E 's/(agentbox.config=)[0-9a-f]{16} /\1H /')" \
+    "podman run -d --replace --name ab-mcp-fx --label agentbox.config=H --label agentbox.module=fx --network ab-internal --network ab-mcp-fx --label agentbox.upstream=$id -e MODE=x y --secret fx_tok,type=env,target=TOK --secret fx_mcp_caller,type=env,target=CALLER -v $dir/fx.conf:/etc/fx.conf:ro,Z docker.io/library/nginx:alpine" "nginx"
+  assert_eq "$(cat "$dir/.module") $(stat -c %a "$dir/fx.conf") $(ls -A "$dir" | paste -sd' ' -)" "fx 644 .module fx.conf" "the copies"
+  # No value of a Secret is an argument or a message.
+  local value; value="$(cat "$STUB_DIR/secret-fx_key")"
+  [[ "$value" =~ ^[A-Za-z0-9]{30,}$ ]] || fail "the value of fx_key: '$value'"
+  if grep -qF -- "$value" "$STUB_DIR/calls" "$T/out"; then fail "the value of fx_key in an argument or a message"; fi
+  ab_run --
+  assert_eq "$(changes)" "" "changes at the second start"
+  # The file is an input of the image too.
+  echo more >> "$AB/mcp/fx/fx.conf"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(made)" "ab-mcp-fx" "sidecars after a changed file"
+  grep -q '^podman build .*agentbox.module=fx .*-t localhost/agentbox-fx ' "$STUB_DIR/calls" || fail "the image not built again"
+  echo new > "$STUB_DIR/secret-fx_tok"
+  ab_run --
+  assert_eq "$(made)" "ab-mcp-fx" "sidecars after a new value of a Secret"
+  echo "docker.io/x/fx:1 pulled" >> "$STUB_DIR/image_ids"
+  ab_run --
+  assert_eq "$(made)" "ab-mcp-fx-app" "sidecars after a new image"
+  # The proxy comes again with its upstream.
+  sed -i '/^ab-mcp-fx-srv /d' "$STUB_DIR/running"
+  ab_run --
+  assert_eq "$(made)" "ab-mcp-fx-srv ab-mcp-fx" "a new upstream"
+  ab_run AB_RESTART=1 --
+  assert_eq "$(made)" "ab-mcp-fx-srv ab-mcp-fx-app ab-mcp-fx ab-egress" "AB_RESTART=1"
+}
+
+# A Setting pins the image of a module (image_pins).
+test_mcp_image_pin_by_setting() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"
+  secrets grafana_sa
+  ab_run --
+  run_line ab-mcp-grafana | grep -F ' docker.io/grafana/mcp-grafana:latest -t ' > /dev/null || fail "the image of the manifest: $(run_line ab-mcp-grafana)"
+  local pin; pin="docker.io/grafana/mcp-grafana@sha256:$(printf '0%.0s' {1..64})"
+  config "GRAFANA_IMAGE=$pin"
+  ab_run --
+  assert_rc 0
+  assert_no_out "unknown key|left out"
+  run_line ab-mcp-grafana | grep -F " $pin -t streamable-http " > /dev/null || fail "the pin: $(run_line ab-mcp-grafana)"
+  # An upgrade pulls the pin, not the image of the manifest.
+  ab_run AB_UPGRADE=1 --
+  grep -qx "podman pull -q $pin" "$STUB_DIR/calls" || fail "the pin not pulled: $(grep '^podman pull' "$STUB_DIR/calls")"
+  if grep -q '^podman pull .*mcp-grafana:latest' "$STUB_DIR/calls"; then fail "the image of the manifest pulled"; fi
+  # The podman commands work with this pin, and no warning is about images.
+  assert_no_out "has \\[images\\]"
+  # A value that is not the name of an image: left out, with the place.
+  sed -i 's/^GRAFANA_IMAGE = .*/GRAFANA_IMAGE = "--privileged"/' "$CFG/config.toml"
+  ab_run --
+  assert_skipped grafana
+  assert_out "'grafana' left out of this session: $CFG/config.toml:3: GRAFANA_IMAGE: not the name of an image"
+}
+
+# The names of module foo-bar are valid names of a module foo too. While
+# foo-bar is in AB_MCP, foo cannot have its container, its network or its
+# image, and all of them stay. After foo-bar leaves AB_MCP, foo gets them
+# with its own mark.
+format2_name_of_another() {  # <test name> <name> <TOML lines of foo...>
+  setup "$1"
+  local name="$2"
+  mkdir -p "$AB/mcp/foo/img" "$AB/mcp/foo-bar/img"
+  echo 'FROM foo' > "$AB/mcp/foo/img/Containerfile"; echo 'FROM foo-bar' > "$AB/mcp/foo-bar/img/Containerfile"
+  v2_module foo "${@:3}"
+  v2_module foo-bar '[builds.app]' 'image = "localhost/agentbox-foo-bar"' 'containerfile = "img/Containerfile"' 'context = "img"' \
+    '[[networks]]' 'name = "ab-mcp-foo-bar"' 'internal = true' \
+    '[[sidecars]]' 'name = "ab-mcp-foo-bar"' 'image = "app"' 'networks = ["ab-mcp-foo-bar"]'
+  echo ab-mcp-foo-bar > "$STUB_DIR/networks_absent"
+  config "AB_MCP=foo-bar foo"
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-foo-bar --
+  ab_run --
+  assert_skipped foo
+  assert_out "'foo' left out of this session: $name belongs to MCP module 'foo-bar': use another name; open sessions keep what it already runs$"
+  assert_eq "$(changes)" "" "changes by foo"
+  assert_eq "$(cat "$STUB_DIR/network_labels") $(cat "$STUB_DIR/image_owner")" \
+    "ab-mcp-foo-bar agentbox.module=foo-bar localhost/agentbox-foo-bar foo-bar" "the owner marks"
+  assert_file_has "$(cache mcp-claude.json)" '"foo-bar"'
+  : > "$CFG/config.toml"; config "AB_MCP=foo"
+}
+
+test_mcp_format2_container_of_another_module() {
+  format2_name_of_another "${FUNCNAME[0]}" ab-mcp-foo-bar '[images]' 'app = "docker.io/x/a:1"' \
+    '[[sidecars]]' 'name = "ab-mcp-foo-bar"' 'image = "app"' 'networks = ["ab-internal"]'
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  run_line ab-mcp-foo-bar | grep -F -- '--label agentbox.module=foo ' > /dev/null || fail "the container not of foo"
+}
+
+test_mcp_format2_network_of_another_module() {
+  format2_name_of_another "${FUNCNAME[0]}" ab-mcp-foo-bar '[images]' 'app = "docker.io/x/a:1"' \
+    '[[networks]]' 'name = "ab-mcp-foo-bar"' 'internal = true' \
+    '[[sidecars]]' 'name = "ab-mcp-foo"' 'image = "app"' 'networks = ["ab-mcp-foo-bar"]'
+  # The container of foo-bar uses the network at this start: podman does
+  # not remove it. The end of the start removes the container.
+  echo "ab-mcp-foo-bar ab-mcp-foo-bar" > "$STUB_DIR/netconns"
+  ab_run --
+  assert_skipped foo
+  assert_out "ab-mcp-foo-bar belongs to MCP module 'foo-bar', which is not in AB_MCP, and agentbox cannot remove it yet: network ab-mcp-foo-bar is in use"
+  [[ " $(started) " != *" ab-mcp-foo-bar "* ]] || fail "the container of foo-bar stays"
+  : > "$STUB_DIR/netconns"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(cat "$STUB_DIR/network_labels")" "ab-mcp-foo-bar agentbox.module=foo" "the network of foo"
+}
+
+test_mcp_format2_image_of_another_module() {
+  format2_name_of_another "${FUNCNAME[0]}" localhost/agentbox-foo-bar \
+    '[builds.app]' 'image = "localhost/agentbox-foo-bar"' 'containerfile = "img/Containerfile"' 'context = "img"' \
+    '[[sidecars]]' 'name = "ab-mcp-foo"' 'image = "app"' 'networks = ["ab-internal"]'
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(cat "$STUB_DIR/image_owner")" "localhost/agentbox-foo-bar foo" "the image of foo"
+}
+
+# A failure of podman leaves one module of format 2 out, with the reason of
+# podman, and what it runs stays. A network that is not --internal and a
+# missing Secret take it away. The agent config and the egress rules then
+# do not have the module.
+test_mcp_format2_left_out() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  sed -i 's/^format = 2$/&\negress = ["fx.example"]/' "$AB/mcp/fx/module.toml"
+  config "AB_MCP=fx grafana" "GRAFANA_URL=https://grafana.example"
+  secrets fx_tok grafana_sa
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_file_has "$(cache squid-allow.conf)" 'fx\.example'
+  assert_file_has "$(cache mcp-pi.json)" '"fx"'
+  left_out() {  # <reason, a pattern>
+    assert_skipped fx
+    assert_out "'fx' left out of this session: $1$"
+    assert_file_lacks "$(cache squid-allow.conf)" 'fx\.example'
+    assert_file_lacks "$(cache mcp-pi.json)" '"fx"'
+    if session_args | grep FX > /dev/null; then fail "the session has a token of fx"; fi
+    assert_file_has "$(cache mcp-claude.json)" '"grafana"'
+  }
+  ab_run AB_RESTART=1 STUB_RUN_FAIL=ab-mcp-fx-app --
+  left_out "could not start ab-mcp-fx-app: stub: cannot start ab-mcp-fx-app; open sessions keep what it already runs"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-srv ab-mcp-grafana" "sidecars after a failure"
+  ab_run --
+  assert_no_out "left out"
+  assert_file_has "$(cache squid-allow.conf)" 'fx\.example'
+  ab_run STUB_NET_INTERNAL=false --
+  left_out "podman network ab-mcp-fx is not --internal: .*: podman network rm ab-mcp-fx; what it ran is removed"
+  assert_eq "$(started)" "ab-egress ab-mcp-grafana" "sidecars after the take-away"
+  [[ ! -e "$(cache sidecars/ab-mcp-fx)" ]] || fail "the copies stay"
+  # The generated Secret cannot be made.
+  sed -i '/^fx_key$/d' "$STUB_DIR/secrets"
+  ab_run STUB_SECRET_CREATE_FAIL=1 --
+  left_out "could not create the Podman secret fx_key: database is locked; open sessions keep what it already runs"
+  sed -i '/^fx_tok$/d' "$STUB_DIR/secrets"
+  ab_run --
+  left_out "missing podman secrets fx_tok .*"
+}
+
+# Two starts at the same time: the other start makes the network and the
+# generated Secret first. This start uses them.
+test_mcp_format2_two_starts() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  ab_run STUB_RACE="ab-mcp-fx fx_key" --
+  assert_rc 0
+  assert_no_out "left out|rror"
+  grep -q '^podman network create ' "$STUB_DIR/calls" || fail "the network not tried"
+  assert_eq "$(cat "$STUB_DIR/secret-fx_key")" other "the Secret of the other start"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-app ab-mcp-fx-srv" "sidecars"
+}
+
+# A stop signal while Go runs podman: podman ends, and the start leaves the
+# module out. For a signal during the write of a copy, see
+# TestSignalRemovesTheTemporaryCopy (internal/runtime).
+test_mcp_format2_signal() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  mv "$T/bin/podman" "$T/bin/podman.stub"
+  cat > "$T/bin/podman" <<MOD
+#!/usr/bin/env bash
+if [[ "\$*" == "run -d "*"--name ab-mcp-fx-app "* ]]; then
+  trap 'echo stopped > "$T/podman-ended"; exit 1' TERM INT
+  echo \$PPID > "$T/go.pid"
+  while :; do sleep 0.1; done
+fi
+exec "$T/bin/podman.stub" "\$@"
+MOD
+  chmod +x "$T/bin/podman"
+  ( ab_run --; echo "$RC" > "$T/rc" ) &
+  local i pid=""
+  for (( i = 0; i < 600; i++ )); do
+    if [[ -s "$T/go.pid" ]]; then pid="$(cat "$T/go.pid")"; break; fi
+    sleep 0.1
+  done
+  [[ -n "$pid" ]] || { fail "podman run did not start"; return 0; }
+  kill -TERM "$pid"
+  wait
+  assert_eq "$(cat "$T/podman-ended" 2>/dev/null)" stopped "podman after the signal"
+  assert_out "'fx' left out of this session: its start failed"
+}
+
+# A container that is there, but does not run (it crashed), starts again.
+test_mcp_format2_stopped_container() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run --
+  echo ab-mcp-fx-app > "$STUB_DIR/stopped"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(made)" "ab-mcp-fx-app" "sidecars after a crash of one"
+}
+
+# The copies of another module in AB_MCP hold the name of its container,
+# also when the container is gone, and when the sidecar of this module has no
+# file. Go checks the owner before it writes a copy. The mark of a module
+# from git counts too, and its reason tells how to free the name.
+test_mcp_format2_owner_of_copies() {
+  setup "${FUNCNAME[0]}"
+  local dir files side=('[images]' 'app = "docker.io/x/a:1"' '[[sidecars]]' 'name = "ab-mcp-foo-bar"' 'image = "app"' 'networks = ["ab-internal"]')
+  dir="$(cache sidecars/ab-mcp-foo-bar)"
+  v2_module foo-bar
+  mkdir -p "$dir"; echo foo-bar > "$dir/.module"; echo theirs > "$dir/fx.conf"
+  config "AB_MCP=foo-bar foo"
+  for files in '' 'files = [{ file = "fx.conf", path = "/etc/fx.conf" }]'; do
+    v2_module foo "${side[@]}" "$files"
+    echo mine > "$AB/mcp/foo/fx.conf"
+    ab_run --
+    assert_skipped foo
+    assert_out "'foo' left out of this session: ab-mcp-foo-bar belongs to MCP module 'foo-bar': use another name; "
+    assert_eq "$(made)" "$([[ -n "$files" ]] || echo ab-egress)" "sidecars (files: '$files')"
+    assert_eq "$(cat "$dir/.module") $(cat "$dir/fx.conf")" "foo-bar theirs" "the copies of foo-bar (files: '$files')"
+  done
+  # The container of foo-bar runs, and it has no copies.
+  mv "$dir" "$T/old-copies"
+  v2_module foo-bar "${side[@]}"
+  ab_run --
+  assert_skipped foo
+  assert_eq "$(ls -A "$dir" 2>/dev/null)" "" "copies of foo for a container of foo-bar"
+  # The mark of a module from git.
+  setup "${FUNCNAME[0]}-git"
+  git_module foo-bar 'format = 1' '[[servers]]' 'url = "https://foo.example/mcp"'
+  v2_module foo "${side[@]}"
+  config "AB_MCP=foo-bar foo"
+  echo "ab-mcp-foo-bar x" > "$STUB_DIR/running"
+  echo "ab-mcp-foo-bar agentbox.module=git:foo-bar" > "$STUB_DIR/labels"
+  ab_run --
+  assert_skipped foo
+  assert_out "'foo' left out of this session: ab-mcp-foo-bar belongs to MCP module 'foo-bar' \\(from git\\): remove 'foo-bar' from AB_MCP or rename its source file; "
+}
+
+# Each podman call that fails leaves the module out with its reason. What
+# the module runs stays, and nothing is made.
+test_mcp_format2_podman_fails() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  assert_no_out "left out"
+  local running; running="$(started)"
+  fails() {  # <the call, a pattern of bash> <reason, a pattern> [env...]
+    ab_run "STUB_FAIL=$1" "${@:3}" --
+    assert_skipped fx
+    assert_out "'fx' left out of this session: $2; open sessions keep what it already runs$"
+    assert_eq "$(made)" "" "sidecars after a failure of: $1"
+    assert_eq "$(started)" "$running" "what runs after a failure of: $1"
+  }
+  fails "network exists ab-mcp-fx" "cannot look for the network ab-mcp-fx: stub: failed"
+  fails "network inspect ab-mcp-fx *" "cannot inspect the network ab-mcp-fx: stub: failed"
+  fails "image exists localhost/agentbox-fx" "cannot look for the image localhost/agentbox-fx: stub: failed"
+  fails "images -q *reference=localhost/agentbox-fx *" "cannot inspect the image localhost/agentbox-fx: stub: failed"
+  # bash lists the Secrets two times before Go does.
+  fails "secret ls *" "cannot list the Podman secrets \\(podman secret ls failed\\)" STUB_FAIL_SKIP=2
+  echo "FROM y" > "$AB/mcp/fx/img/Containerfile"
+  fails "build *localhost/agentbox-fx*" "could not build localhost/agentbox-fx: stub: failed"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  fails "network create *ab-mcp-fx" "could not create the network ab-mcp-fx: stub: failed"
+  # Podman can give more than one line: the first error is the reason.
+  ab_run AB_RESTART=1 STUB_RUN_FAIL=ab-mcp-fx-srv STUB_RUN_ERR=$'Trying to pull...\nError: first\nError: second' --
+  assert_skipped fx
+  assert_out "left out of this session: could not start ab-mcp-fx-srv: first; "
+}
+
+# A new build records the old image, which goes at the end of the start, and
+# keeps the date of the base image: the label agentbox.pulled, or the
+# creation time of an image with no label. An image with the right
+# fingerprint and the mark of a module that is not in AB_MCP is built again.
+test_mcp_format2_rebuild() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  built() { grep '^podman build .*-t localhost/agentbox-fx ' "$STUB_DIR/calls"; }
+  assert_eq "$(built | grep -c 'agentbox.pulled')" 0 "a date for the first build"
+  echo "localhost/agentbox-fx 1700000000" > "$STUB_DIR/image_pulled"
+  echo "FROM y" > "$AB/mcp/fx/img/Containerfile"
+  ab_run STUB_PULL_NEW=localhost/agentbox-fx --
+  assert_rc 0
+  assert_eq "$(built | grep -c -- ' --label agentbox.pulled=1700000000 ')" 1 "the build with the date of the label"
+  grep -qx 'podman rmi id-localhost/agentbox-fx' "$STUB_DIR/calls" || fail "the replaced image not removed"
+  : > "$STUB_DIR/image_pulled"
+  echo "FROM z" > "$AB/mcp/fx/img/Containerfile"
+  ab_run STUB_IMAGE_CREATED=1690000000 --
+  assert_eq "$(built | grep -c -- ' --label agentbox.pulled=1690000000 ')" 1 "the build with the creation time"
+  ab_run --
+  assert_eq "$(built)" "" "a build without a change"
+  echo "localhost/agentbox-fx gone" > "$STUB_DIR/image_owner"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(built | grep -c 'agentbox.module=fx')" 1 "the build of an image of a module that is not in AB_MCP"
+  assert_eq "$(cat "$STUB_DIR/image_owner")" "localhost/agentbox-fx fx" "the owner of the image"
+}
+
+# A warning of the manifest reaches the user, also when the start of the
+# module fails.
+test_mcp_format2_warnings() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  printf '%s\n' '[[warnings]]' 'text = "fx sees all"' >> "$AB/mcp/fx/module.toml"
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_out "^agentbox: warning: fx sees all$"
+  ab_run AB_RESTART=1 STUB_RUN_FAIL=ab-mcp-fx-app --
+  assert_skipped fx
+  assert_out "^agentbox: warning: fx sees all$"
+}
+
+# Two starts replace the network of a module that is not in AB_MCP. The
+# other start made it already (rm or create fails), or only removed it.
+test_mcp_format2_two_starts_new_owner() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  local at
+  for at in rm create gone; do
+    echo "ab-mcp-fx agentbox.module=other" > "$STUB_DIR/network_labels"
+    : > "$STUB_DIR/networks_absent"
+    ab_run "STUB_NET_RACE=$at ab-mcp-fx agentbox.module=fx" --
+    assert_rc 0
+    assert_no_out "left out"
+    assert_eq "$(cat "$STUB_DIR/network_labels")" "ab-mcp-fx agentbox.module=fx" "the network ($at)"
+    grep -q '^podman network rm ab-mcp-fx$' "$STUB_DIR/calls" || fail "$at: no network rm"
+  done
+  # The other start made it for another module: not accepted.
+  echo "ab-mcp-fx agentbox.module=other" > "$STUB_DIR/network_labels"
+  ab_run "STUB_NET_RACE=create ab-mcp-fx agentbox.module=third" --
+  assert_skipped fx
+  assert_out "could not create the network ab-mcp-fx: "
+}
+
+# An image that podman cannot pull does not stop AB_UPGRADE=1: a warning for
+# each one, also for nginx, and the start goes on. No record says that the
+# image of today is an old one.
+test_upgrade_pull_fails() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example" "GRAFANA_IMAGE=localhost/my-grafana:dev"
+  secrets grafana_sa
+  ab_run AB_UPGRADE=1 STUB_PULL_FAIL=1 --
+  assert_rc 0
+  assert_out "^agentbox: warning: pull of localhost/my-grafana:dev failed: this start does not upgrade it$"
+  assert_out "^agentbox: warning: pull of docker.io/library/nginx:alpine failed: this start does not upgrade it$"
+  assert_no_out "left out"
+  run_line ab-mcp-grafana | grep -F ' localhost/my-grafana:dev -t ' > /dev/null || fail "grafana not started with its image"
+  assert_eq "$(grep -c '^podman build .*--pull' "$STUB_DIR/calls")" 2 "the builds of the upgrade"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "no session"
+  if grep '^podman rmi .*\(my-grafana\|nginx\)' "$STUB_DIR/calls"; then fail "an image in use removed"; fi
+  # The start stops before the cleanup: the records stay. The cleanup of the
+  # next start keeps the images in use.
+  ab_run AB_UPGRADE=1 STUB_PULL_FAIL=1 "STUB_FAIL=build *" --
+  [[ "$RC" != 0 ]] || fail "the start went on after a failed build"
+  assert_file_has "$(cache retired-images)" '^localhost/my-grafana:dev '
+  ab_run --
+  assert_rc 0
+  if grep '^podman rmi .*\(my-grafana\|nginx\)' "$STUB_DIR/calls"; then fail "an image in use removed later"; fi
+  assert_eq "$(cat "$(cache retired-images)")" "" "the records after the cleanup"
+}
+
+# Ctrl-C during a pull stops the upgrade: podman catches SIGINT and exits
+# with status 1, as after a failed pull. The replaced image has a record, and
+# the next start removes it.
+test_upgrade_ctrl_c() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"
+  secrets grafana_sa
+  mv "$T/bin/podman" "$T/bin/podman.stub"
+  cat > "$T/bin/podman" <<MOD
+#!/usr/bin/env bash
+if [[ "\$1" == pull && ! -e "$T/interrupted" ]]; then
+  "$T/bin/podman.stub" "\$@"
+  touch "$T/interrupted"
+  kill -INT "\$PPID"
+  exit 1
+fi
+exec "$T/bin/podman.stub" "\$@"
+MOD
+  chmod +x "$T/bin/podman"
+  mkdir "$T/tmp"
+  : > "$STUB_DIR/calls"
+  # "env --default-signal=INT" undoes the ignored SIGINT of a background job.
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" TMPDIR="$T/tmp" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 AB_UPGRADE=1 \
+    STUB_PULL_NEW="docker.io/grafana/mcp-grafana:latest docker.io/library/nginx:alpine" \
+    env --default-signal=INT bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 130
+  assert_eq "$(grep -cE '^podman (pull|build|run) ' "$STUB_DIR/calls")" 1 "pulls, builds and containers"
+  assert_no_out "warning: pull of"
+  assert_eq "$(ls -A "$T/tmp")" "" "temporary files after the EXIT trap"
+  ab_run --
+  assert_rc 0
+  grep -qx 'podman rmi id-docker.io/grafana/mcp-grafana:latest' "$STUB_DIR/calls" || fail "the replaced image not removed"
+}
+
+# A pin that podman cannot pull leaves the grafana of the open sessions. With
+# an image that it can pull, the container is made again. Without a container
+# that runs, podman run pulls the image.
+test_mcp_image_pin_wrong() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"
+  secrets grafana_sa
+  ab_run --
+  assert_eq "$(grep -cE '^podman (pull|image exists docker.io/grafana)' "$STUB_DIR/calls")" 0 "calls for the image at the first start"
+  local running pin=docker.io/grafana/mcp-grafana:0.7.0
+  running="$(cat "$STUB_DIR/running")"
+  config "GRAFANA_IMAGE=$pin"
+  ab_run STUB_IMAGES_ABSENT=$pin "STUB_FAIL=pull *" --
+  assert_skipped grafana
+  assert_out "'grafana' left out of this session: could not get the image $pin for ab-mcp-grafana: stub: failed; open sessions keep what it already runs$"
+  assert_eq "$(changes)" "" "changes with a wrong pin"
+  assert_eq "$(cat "$STUB_DIR/running")" "$running" "what runs with a wrong pin"
+  ab_run STUB_IMAGES_ABSENT=$pin --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_eq "$(grep -E "^podman (pull|rm .*ab-mcp-grafana|run -d .*ab-mcp-grafana)" "$STUB_DIR/calls" | awk '{ print $2 }' | paste -sd ' ' -)" \
+    "pull rm run" "the order of the calls for a good pin"
+}
+
+# setup does not ask for a setting that is only an image pin. Thus the
+# answers of a script from before the pin still fit: the token goes to the
+# Secret, and nothing of it to config.toml. A pin in config.toml stays.
+test_setup_image_pin() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local grafana trivy
+  : > "$CFG/config.toml"
+  grafana="$(setup_entry grafana)"; trivy="$(setup_entry Trivy)"
+  setup_run "$grafana\nhttps://grafana.example\nglsa_token\n$trivy\ns\n"
+  assert_rc 0
+  assert_eq "$(cat "$STUB_DIR/secret-grafana_sa")" "glsa_token" "the Secret"
+  assert_file_has "$CFG/config.toml" '^AB_TRIVY = true$'
+  assert_file_lacks "$CFG/config.toml" 'glsa_token|GRAFANA_IMAGE'
+  assert_no_out "glsa_token"
+  # The menu shows the pin. An edit of the module says where to change it,
+  # and the save keeps it.
+  config "GRAFANA_IMAGE=docker.io/grafana/mcp-grafana:0.7.0"
+  setup_run "e $grafana\nhttps://two.example\n\ns\n"
+  assert_rc 0
+  assert_out "GRAFANA_IMAGE=docker.io/grafana/mcp-grafana:0.7.0 · secret"
+  assert_out "GRAFANA_IMAGE \\(setting of grafana, image pin: .*\\): to change it, edit $CFG/config.toml$"
+  assert_no_out "GRAFANA_IMAGE .*Enter keeps it"
+  assert_file_has "$CFG/config.toml" '^GRAFANA_URL = "https://two.example"$'
+  assert_file_has "$CFG/config.toml" '^GRAFANA_IMAGE = "docker.io/grafana/mcp-grafana:0.7.0"$'
+  # The rule is for each module. The menu asks for a pin that the manifest
+  # uses for something else too.
+  v2_module pins '[settings.ONLY]' '[settings.BOTH]' '[images]' 'a = "docker.io/x/a:1"' 'b = "docker.io/x/b:1"' \
+    '[image_pins]' 'a = "ONLY"' 'b = "BOTH"' '[[sidecars]]' 'name = "ab-mcp-pins"' 'image = "a"' 'networks = ["ab-internal"]' \
+    '[[sidecars]]' 'name = "ab-mcp-pins-b"' 'image = "b"' 'networks = ["ab-internal"]' \
+    '[[warnings]]' 'text = "an image of yours"' 'when = { setting = "BOTH", set = true }'
+  setup_run "e $(setup_entry pins)\nb2\nq\ny\n"
+  assert_out "BOTH \\(setting of pins, optional\\) .*Enter keeps it"
+  assert_out "ONLY \\(setting of pins, image pin\\): to change it"
+  assert_no_out "ONLY .*Enter keeps it"
+}
+
+# uninstall removes a network with the mark of a module and a name ab-*,
+# also when no container uses it.
+test_uninstall_network_mark() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' ab-mcp-fx ab-lab yours > "$STUB_DIR/networks"
+  printf '%s\n' "ab-mcp-fx agentbox.module=fx" "yours agentbox.module=fx" > "$STUB_DIR/network_labels"
+  uninstall_run --yes
+  assert_rc 0
+  assert_out "^removed network ab-mcp-fx$"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-lab yours" "networks left"
+}
+
+# uninstall keeps an image that only an image pin names, from each registry
+# and with a short name, and names it. The images of the manifest go.
+test_uninstall_image_pin() {
+  setup "${FUNCNAME[0]}"
+  local pin
+  for pin in docker.io/grafana/mcp-grafana:0.7.0 localhost/my-grafana:dev my-grafana:dev; do
+    : > "$CFG/config.toml"; config "GRAFANA_IMAGE=$pin"
+    uninstall_run --yes
+    assert_rc 0
+    assert_out "^kept image $pin: a setting of yours names it\\. If you do not need it, remove it: podman rmi $pin$"
+    if grep -qxF "podman rmi $pin" "$STUB_DIR/calls"; then fail "the image $pin removed"; fi
+    assert_out "^removed image docker.io/grafana/mcp-grafana:latest$"
+  done
+  # A pin that is not on this host: no line. A pin that agentbox names too
+  # goes as before.
+  : > "$CFG/config.toml"; config "GRAFANA_IMAGE=my-grafana:dev"
+  STUB_IMAGES_ABSENT=my-grafana:dev uninstall_run --yes
+  assert_no_out "^kept image"
+  : > "$CFG/config.toml"; config "GRAFANA_IMAGE=docker.io/library/nginx:alpine"
+  uninstall_run --yes
+  assert_out "^removed image docker.io/library/nginx:alpine$"
+  assert_no_out "^kept image"
+}
+
+# A fixture Script module (a manifest and an mcp.sh) starts with the bash
+# helpers that an mcp.sh calls: secret_exists, secret_store, sidecar_dir,
+# sidecar_copy, start_sidecar, ab_warn. Its code gets the data of the
+# manifest from the Go reader. A start that fails gives the reasons of
+# ab_reason and ab_error. The helpers stay until Script modules stop
+# loading (ticket 40).
+test_mcp_script_module_fixture_starts() {
+  setup "${FUNCNAME[0]}"
+  manifest_module fix 'format = 1' 'own_secrets = ["key"]' '[settings.FIX_FAIL]' \
+    '[images]' 'app = "docker.io/x/fix:1"' '[[servers]]' 'name = "fix"' 'url = "http://ab-mcp-fix:8080/mcp"' 'caller = true'
+  printf 'fix conf\n' > "$CFG/mcp.local/fix/fix.conf"
+  printf '%s\n' 'mcp_start() {' \
+    '  if [[ -n "$FIX_FAIL" ]]; then ab_reason "fix reason"; ab_error "fix error"; return 1; fi' \
+    '  ab_warn "fix warns"' \
+    '  secret_exists "${MCP_SECRET[key]}" || printf v | secret_store "${MCP_SECRET[key]}"' \
+    '  local dir copy' \
+    '  dir="$(sidecar_dir ab-mcp-fix)"' \
+    '  copy="$(sidecar_copy ab-mcp-fix "$MCP_DIR/fix.conf" app.conf)"' \
+    "  echo \"dir=\${dir#\"\$HOME/\"} copy=\${copy#\"\$HOME/\"}\" > '$T/fix-out'" \
+    '  start_sidecar ab-mcp-fix -v "$copy:/etc/app.conf:ro,Z" "${MCP_IMAGE[app]}"' \
+    '}' > "$CFG/mcp.local/fix/mcp.sh"
+  config "AB_MCP=fix"
+  ab_run --
+  assert_rc 0
+  assert_no_out "'fix' left out"
+  assert_out "^agentbox: warning: fix warns$"
+  grep -qx 'fix_key' "$STUB_DIR/secrets" || fail "secret_store did not make fix_key"
+  assert_eq "$(cat "$T/fix-out" 2>/dev/null)" "dir=.cache/agentbox/sidecars/ab-mcp-fix copy=.cache/agentbox/sidecars/ab-mcp-fix/app.conf" \
+    "the paths of sidecar_dir and sidecar_copy"
+  assert_eq "$(cat "$(cache sidecars/ab-mcp-fix/app.conf)" 2>/dev/null)" "fix conf" "the copy, with the name that sidecar_copy got"
+  assert_eq "$(cat "$(cache sidecars/ab-mcp-fix/.module)" 2>/dev/null)" "fix" "the owner mark of the copies"
+  run_line ab-mcp-fix | grep -q 'docker.io/x/fix:1' || fail "the sidecar of the fixture did not start"
+  assert_file_has "$(cache mcp-claude.json)" '"fix": .*"Bearer \$\{AB_MCP_TOKEN_FIX\}"'
+  # A start that fails: the reasons of ab_reason and ab_error.
+  ab_run FIX_FAIL=1 --
+  assert_skipped fix
+  assert_out "'fix' left out of this session: fix reason;fix error; open sessions keep what it already runs$"
+}
+
+# One rule for each module (ticket 17): a link in the directory of a
+# shared module or of a module in mcp.local/ makes the module broken. The
+# start leaves it out, and its sidecars stay. A copy of the file in place
+# of the link works.
+test_mcp_link_in_module_left_out() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "https://tool.example/mcp"'
+  printf 'x\n' > "$T/notes"
+  ln -s "$T/notes" "$CFG/mcp.local/tool/notes"
+  ln -s README.md "$AB/mcp/context7/link"
+  printf 'ab-mcp-tool x\n' >> "$STUB_DIR/running"
+  config "AB_MCP=tool"
+  ab_run --
+  assert_skipped tool
+  assert_skipped context7
+  local why="not a file or a directory: a Module can have only files and directories; replace a link or a special file with a regular file \\(not-a-file\\)$"
+  assert_out "MCP module 'tool' left out of this session: $CFG/mcp\\.local/tool/notes: $why"
+  assert_out "MCP module 'context7' left out of this session: $AB/mcp/context7/link: $why"
+  grep -qx 'podman rm -f -v ab-mcp-tool' "$STUB_DIR/calls" && fail "a sidecar of a broken module removed"
+  rm "$CFG/mcp.local/tool/notes" "$AB/mcp/context7/link"
+  cp "$T/notes" "$CFG/mcp.local/tool/notes"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_file_has "$(cache mcp-claude.json)" '"tool"'
+}
+
+# A failure of the Go reader of a manifest at a start: the start leaves
+# the module out, keeps its sidecars and goes on. The message of the
+# reader shows one time, also when the start reads the module again.
+test_mcp_reader_failure_shows_once() {
+  setup "${FUNCNAME[0]}"
+  manifest_module tool 'format = 1' '[[servers]]' 'name = "tool"' 'url = "https://tool.example/mcp"'
+  printf '%s\n' '#!/bin/sh' \
+    "case \"\$*\" in *manifest-load*mcp.local/tool) echo 'reader fault' >&2; exit 1 ;; esac" \
+    "exec '$BIN' \"\$@\"" > "$T/binary-wrapper"
+  chmod +x "$T/binary-wrapper"
+  printf 'ab-mcp-tool x\n' >> "$STUB_DIR/running"
+  config "AB_MCP=tool"
+  ab_run AGENTBOX_BINARY="$T/binary-wrapper" --
+  assert_skipped tool
+  assert_out "MCP module 'tool' left out of this session: $CFG/mcp\\.local/tool/module\\.toml: the reader of the manifest failed$"
+  assert_eq "$(grep -c '^reader fault$' "$T/out")" 1 "the messages of the reader"
+  grep -qx 'podman rm -f -v ab-mcp-tool' "$STUB_DIR/calls" && fail "a sidecar of the module removed"
+  return 0
+}
+
 # The messages for the author of a module. A copy of a module.toml with
 # [images] and no mcp.sh starts no sidecar: a warning, one time for each
 # start. The module stays in the start. own_secrets has two forms of
@@ -4320,7 +5548,7 @@ test_mcp_manifest_module_left_out() {
   manifest_module a 'format = 2' "${srv[@]}"
   ab_run --
   assert_skipped a
-  assert_out "'a' left out of this session: .*/a/module.toml:1: .*needs a newer agentbox \(newer-format\)"
+  assert_out "'a' left out of this session: .*/a/module.toml:1: format 2 for your Modules and Modules from git comes in a later agentbox release; run .agentbox update. \(newer-format\)$"
   manifest_module a 'format = 0' "${srv[@]}"
   ab_run --
   assert_skipped a
@@ -4481,38 +5709,6 @@ EOF
   assert_eq "$out" "end" "the names that the rule does not refuse"
 }
 
-# The fixed list of the short names that a module with git rules cannot
-# have (story 42). It does not grow after v0.4.0: a change of
-# MCP_RESERVED_SHORT fails here. Each item is also in RESERVED_NAMES. Each
-# glob refuses a probe name, and a name outside the list passes.
-test_mcp_reserved_short_names_frozen() {
-  setup "${FUNCNAME[0]}"
-  local frozen=(
-    'AB_*' 'MCP_*' 'GITMOD_*' 'BASH*' 'GIT_*' 'LD_*' 'XDG_*' 'LC_*'
-    HOME PATH IFS PWD OLDPWD SHELL USER LOGNAME TERM TZ LANG TMPDIR
-    CDPATH CHILD_MAX COLUMNS COMPREPLY 'COMP_*' COPROC DIRSTACK EMACS ENV EPOCHREALTIME EPOCHSECONDS EUID
-    EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBIGNORE GLOBSORT GROUPS HISTCMD HISTCONTROL HISTFILE
-    HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT HOSTFILE HOSTNAME HOSTTYPE IGNOREEOF INPUTRC
-    INSIDE_EMACS LINENO LINES MACHTYPE MAIL MAILCHECK MAILPATH MAPFILE OPTARG OPTERR OPTIND OSTYPE
-    PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1 PS2 PS3 PS4 RANDOM 'READLINE_*'
-    REPLY SECONDS SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT UID
-    TEXTDOMAIN TEXTDOMAINDIR 'COPROC_*'
-  )
-  local out
-  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/mcp.sh"
-    printf '%s\n' "${MCP_RESERVED_SHORT[@]}"
-    for g in "${MCP_RESERVED_SHORT[@]}"; do
-      [[ " ${RESERVED_NAMES[*]} " == *" $g "* ]] || echo "not in RESERVED_NAMES: $g"
-    done
-    f=module.toml; declare -A v=([settings]=X) l=()
-    for n in AB_X MCP_X GITMOD_X BASHX GIT_X LD_X XDG_X LC_X COMP_X READLINE_X COPROC_X URL LANGUAGE; do
-      if mcp_manifest_short_ok "$n"; then echo "free $n"; else echo "${MCP_PROBLEM##*(}"; fi
-    done | paste -sd' ' - )"
-  assert_eq "$out" "$(printf '%s\n' "${frozen[@]}")"$'\n'"$(printf 'reserved-short-name) %.0s' {1..11})free URL free LANGUAGE" \
-    "the fixed list of short names"
-}
-
 test_mcp_config_keys_of_disabled_module_quiet() {
   setup "${FUNCNAME[0]}"
   # Settings of a module that is there but not enabled: kept, no warning.
@@ -4590,7 +5786,7 @@ test_mcp_upgrade_pulls_module_images() {
   ab_run AB_UPGRADE=1 --
   assert_rc 0
   grep -q '^podman pull -q docker.io/grafana/mcp-grafana:latest' "$STUB_DIR/calls" || fail "grafana image not pulled"
-  grep -q '^podman pull -q ghcr.io/github/github-mcp-server' "$STUB_DIR/calls" && fail "github image pulled while disabled"
+  if grep -q '^podman pull -q ghcr.io/github/github-mcp-server' "$STUB_DIR/calls"; then fail "github image pulled while disabled"; fi
 }
 
 # --- run.sh: egress groups ---
@@ -4628,7 +5824,7 @@ test_egress_conf_write_fails() {
   ab_run --
   assert_rc 1
   assert_out "squid-allow.conf"
-  grep -q '^podman run -d' "$STUB_DIR/calls" && fail "sidecars started after the failed write of squid-allow.conf"
+  if grep -q '^podman run -d' "$STUB_DIR/calls"; then fail "sidecars started after the failed write of squid-allow.conf"; fi
 }
 
 # Each shared group in egress.d/ loads, and each of its hosts reaches the
@@ -5323,10 +6519,21 @@ test_old_files_failed_rm_keeps_the_line() {
 # the text. fifo_wait <ERE>: waits at most 10 seconds for the ERE in the
 # output. fifo_setup_end: ends the input, waits for the menu, RC.
 fifo_setup_start() {
+  local cmd
   mkfifo "$T/in"
   if [[ -n "${FIFO_TTY:-}" ]]; then
-    timeout -k 5 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
-      bash "$AB/agentbox" setup) < $(printf '%q' "$T/in")" /dev/null < /dev/null > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+    # FIFO_WRAP: a shell text around the command, with @CMD@ in its place.
+    # FIFO_PTY: the input goes through the terminal too (script reads the
+    # FIFO), so the menu reads a terminal on its standard input.
+    cmd="$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$AB/agentbox" setup)"
+    [[ -n "${FIFO_PTY:-}" ]] || cmd+=" < $(printf '%q' "$T/in")"
+    [[ -z "${FIFO_WRAP:-}" ]] || cmd="${FIFO_WRAP//@CMD@/$cmd}"
+    if [[ -n "${FIFO_PTY:-}" ]]; then
+      timeout -k 5 60 script -qec "$cmd" /dev/null < "$T/in" > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+    else
+      timeout -k 5 60 script -qec "$cmd" /dev/null < /dev/null > >(stdbuf -o0 tr -d '\r' > "$T/out") 2>&1 &
+    fi
   else
     timeout -k 5 30 env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
       bash "$AB/agentbox" setup < "$T/in" > "$T/out" 2>&1 &
@@ -5402,10 +6609,12 @@ test_old_files_race_line_removed() {
   assert_eq "$(cat "$CFG/converted.list")" "" "converted.list"
 }
 
-# A direct call with a path that converted.list names, but that is not a
-# place of old files: it stays, also with an older TOML file next to it.
+# A path that converted.list names, but that is not a place of old files:
+# it stays, also with an older TOML file next to it. The item o names it
+# with its reason, and removes the others.
 test_old_files_remove_foreign_path() {
   setup "${FUNCNAME[0]}"
+  copy_command
   old_pypi_group
   ab_run --
   assert_rc 0
@@ -5414,16 +6623,11 @@ test_old_files_remove_foreign_path() {
   echo x.example > "$T/data/x.conf"
   touch -d '-1 minute' "$T/data/x.conf"
   echo "$T/data/x.conf" >> "$CFG/converted.list"
-  local out rc
-  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"; source "$AB/lib/convert.sh"
-    convert_old_files
-    old_files_remove "$T/data/x.conf" "$CFG/egress.local.d/pypi.conf" 2>&1
-    echo "status $?"
-  )"
-  assert_eq "$out" "kept $T/data/x.conf: not a place of old files: remove it yourself
-removed $CFG/egress.local.d/pypi.conf
-status 1" "old_files_remove"
+  setup_run "o\ny\nq\n"
+  assert_rc 0
+  assert_out "^  $T/data/x.conf: not a place of old files: remove it yourself$"
+  assert_out "^remove these files\? \[y/N\] removed $CFG/egress.local.d/pypi.conf$"
+  assert_no_out "removed $T/data/x.conf"
   [[ -f "$T/data/x.conf" ]] || fail "the foreign file is gone"
   assert_eq "$(cat "$CFG/converted.list")" "$T/data/x.conf" "converted.list"
 }
@@ -5825,7 +7029,7 @@ test_services_network_name_exact() {
   assert_rc 0
   grep -qx 'podman network connect ab-services redis' "$STUB_DIR/calls" || fail "not attached: ab-services-old taken for ab-services"
   ab_run --
-  grep -q '^podman network connect' "$STUB_DIR/calls" && fail "attached again although already on ab-services"
+  if grep -q '^podman network connect' "$STUB_DIR/calls"; then fail "attached again although already on ab-services"; fi
 }
 
 # Woodpecker: the token only in nginx, the server read-only and without a
@@ -6763,7 +7967,7 @@ test_sync_refuses_symlinks() {
   assert_rc 1
   assert_out "skill 'tdd' in .* contains symlinks"
   grep -rqs HOST-SECRET "$CFG/skills" && fail "a host file reached the skills"
-  [[ -e "$CFG/skills/acme-tdd" ]] && fail "skill installed anyway"
+  if [[ -e "$CFG/skills/acme-tdd" ]]; then fail "skill installed anyway"; fi
 }
 
 test_updates_image_references() {
@@ -6855,7 +8059,7 @@ test_guard_stops_commondir() {
   # The same through -C, from outside the repository.
   gg "$T" -C proj status --short
   assert_rc 1
-  [[ -e "$MARK" ]] && fail "the agent's command ran (-C)"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran (-C)"; fi
 }
 
 test_guard_worktrees() {
@@ -6876,7 +8080,7 @@ test_guard_worktrees() {
   gg "$R/.claude/worktrees/a" status --short
   assert_rc 1
   assert_out "instead of $R/.git"
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_guard_rebase_exec_lines() {
@@ -6886,7 +8090,7 @@ test_guard_rebase_exec_lines() {
   gg "$R" rebase --continue
   assert_rc 1
   assert_out "exec lines"
-  [[ -e "$MARK" ]] && fail "the exec line ran"
+  if [[ -e "$MARK" ]]; then fail "the exec line ran"; fi
 }
 
 test_guard_submodule_passes() {
@@ -6913,7 +8117,7 @@ test_guard_repo_appearing_in_plain_dir() {
   gg "$T/plain" status --short
   assert_rc 1
   assert_out "had none when it was mounted"
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_guard_subdirectory_of_repo() {
@@ -6927,7 +8131,7 @@ test_guard_subdirectory_of_repo() {
   printf '[core]\n\tfsmonitor = "touch %s; false"\n' "$MARK" >> "$R/sub/.git/config"
   gg "$R/sub" status --short
   assert_rc 1
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_guard_worktree_config() {
@@ -6943,7 +8147,7 @@ test_guard_worktree_config() {
   gg "$R" status --short
   assert_rc 1
   assert_out "sets core.fsmonitor; only sparse-checkout settings"
-  [[ -e "$MARK" ]] && fail "the agent's command ran"
+  if [[ -e "$MARK" ]]; then fail "the agent's command ran"; fi
 }
 
 test_session_records_git_dir_by_kind() {
@@ -7004,7 +8208,7 @@ test_session_records_unreadable_list() {
   assert_out "cannot record $REPO in $list"
   assert_eq "$(cat "$list")" "$T/other	none" "the list"
   assert_eq "$(find "$CFG" -maxdepth 1 -name 'mounted-repos.*' ! -name '*.lock')" "" "temporary files"
-  grep -q '^podman run --rm -i' "$STUB_DIR/calls" && fail "the session started"
+  if grep -q '^podman run --rm -i' "$STUB_DIR/calls"; then fail "the session started"; fi
 }
 
 # A start that refuses the repository does not record it.
@@ -7183,7 +8387,7 @@ test_update_every_must_be_a_number() {
     assert_out "AB_UPDATE_EVERY must be a number of seconds"
   done
   [[ -e "$T/pwned" ]] && fail "the expression ran"
-  grep -q '^podman' "$STUB_DIR/calls" && fail "podman called despite the error"
+  if grep -q '^podman' "$STUB_DIR/calls"; then fail "podman called despite the error"; fi
 }
 
 test_updates_every_must_be_a_number() {
@@ -7193,7 +8397,7 @@ test_updates_every_must_be_a_number() {
       bash "$AB/check-updates.sh" --if-due > "$T/out" 2>&1 < /dev/null
   RC=$?
   assert_rc 2
-  [[ -e "$T/pwned" ]] && fail "the expression ran"
+  if [[ -e "$T/pwned" ]]; then fail "the expression ran"; fi
 }
 
 test_sync_refuses_odd_skill_names() {
@@ -7342,7 +8546,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, pi-extensions-sources, settings-read, skills-sources, toml-convert, toml-read, toml-set$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-apply, module-index, pi-extensions-sources, settings-read, skills-sources, toml-read$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -8817,7 +10021,7 @@ test_release_update_rejects_tampered_archive() {
   assert_rc 1
   assert_out "does not verify"
   assert_eq "$(current_version)" v1.0.0 "current after a rejected update"
-  [[ -e "$T/home/.local/share/agentbox/versions/v1.1.0" ]] && fail "rejected release unpacked into versions/"
+  if [[ -e "$T/home/.local/share/agentbox/versions/v1.1.0" ]]; then fail "rejected release unpacked into versions/"; fi
 }
 
 test_release_update_rejects_unknown_key() {
@@ -8850,17 +10054,14 @@ test_uninstall() {
   echo 'AB_SERVICES = ["redis"]' >> "$CFG/config.toml"
   echo 'GH_OWNERS = ["MyOrg"]' >> "$CFG/config.toml"
   printf '%s\n' "ab-mcp-grafana x" "ab-claude-7 localhost/agentbox" "redis docker.io/library/redis:7" > "$STUB_DIR/running"
+  printf '%s\n' "ab-mcp-grafana agentbox.config=1" "ab-mcp-grafana agentbox.module=grafana" "ab-claude-7 agentbox.repo=/r" > "$STUB_DIR/labels"
   printf '%s\n' ab-claude-home ab-cache mydata > "$STUB_DIR/volumes"
   printf '%s\n' ab-internal ab-services podman > "$STUB_DIR/networks"
   printf '%s\n' "ab-services redis" "ab-services ab-claude-7" > "$STUB_DIR/netconns"
   printf '%s\n' claude_oauth grafana_sa grafana_mcp_caller tabularis_bridge_key github_pat_myorg github_pat_ci mine > "$STUB_DIR/secrets"
   printf '%s\n' "agentbox-mcp-tabularis.service agentbox host service [abc]" "agentbox-mine.service my own" > "$STUB_DIR/units"
-  # A module of yours: indented, in single quotes, ${VAR}.
-  mkdir -p "$CFG/mcp.local/mine"
-  printf '%s\n' "  MINE_IMAGE='ghcr.io/me/mine:1'" "  MCP_IMAGES=(\"\${MINE_IMAGE}\" 'ghcr.io/me/other:2')" > "$CFG/mcp.local/mine/mcp.sh"
   # A module of yours that replaces a shared one: the images of both go.
-  mkdir -p "$CFG/mcp.local/grafana"
-  echo "MCP_IMAGES=(ghcr.io/me/grafana:1)" > "$CFG/mcp.local/grafana/mcp.sh"
+  manifest_module grafana 'format = 1' '[images]' 'app = "ghcr.io/me/grafana:1"' '[[servers]]' 'name = "grafana"' 'url = "https://g.example/mcp"'
   mkdir -p "$T/home/.cache/agentbox"
   echo "localhost/agentbox old-image-id" > "$T/home/.cache/agentbox/retired-images"
   : > "$STUB_DIR/calls"
@@ -8875,7 +10076,7 @@ test_uninstall() {
   grep -qx 'podman rmi old-image-id' "$STUB_DIR/calls" || fail "replaced image left behind"
   local img
   for img in docker.io/grafana/mcp-grafana:latest docker.io/bytebase/dbhub:1.5.0 ghcr.io/rtuszik/woodpecker-mcp:0.5.3 \
-             ghcr.io/me/mine:1 ghcr.io/me/other:2 ghcr.io/me/grafana:1; do
+             ghcr.io/me/grafana:1; do
     grep -qx "podman rmi $img" "$STUB_DIR/calls" || fail "module image $img left behind"
   done
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "claude_oauth grafana_sa grafana_mcp_caller tabularis_bridge_key github_pat_myorg github_pat_ci mine" "secrets kept"
@@ -8893,7 +10094,8 @@ test_uninstall() {
   # The secret of an owner in GH_OWNERS goes; one of the same prefix that
   # agentbox does not use stays.
   assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_ci mine" "secrets after --all"
-  [[ -e "$CFG" ]] && fail "your files left after --all"
+  assert_eq "$(sed -n '/^kept these Podman secrets, /,/^[^ k]/p' "$T/out" | grep '^  ' | paste -sd' ' -)" "  github_pat_ci   mine" "the list of the secrets that stay"
+  if [[ -e "$CFG" ]]; then fail "your files left after --all"; fi
 }
 
 # Without Python: install, update, rollback, setup and uninstall work, and
@@ -9026,7 +10228,8 @@ test_uninstall_asks() {
 # <input> waits a second before the rest, as a person would (agent_login
 # reads on what comes right after a token). TTY_PRE is shell code that
 # runs on the terminal before run.sh, for example "stty tostop; ".
-# TTY_FEED is the name of a function that types the input in place of
+# TTY_POST is shell code that runs on the terminal after run.sh. RC stays
+# the status of run.sh. TTY_FEED is the name of a function that types the input in place of
 # <input>: it can wait for a question with tty_wait, and change files
 # before it answers.
 tty_run() {
@@ -9043,7 +10246,7 @@ tty_run() {
       part="${input%%\\p*}"; printf '%b' "$part"; sleep 1; input="${input#*\\p}"
     done
     printf '%b' "$input"; } | timeout 60 script -qec "${TTY_PRE:-}$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
-      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 ${envs[@]+"${envs[@]}"} bash "$AB/run.sh" "$REPO" "$@")" /dev/null \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" AB_CHECK_UPDATES=0 ${envs[@]+"${envs[@]}"} bash "$AB/run.sh" "$REPO" "$@")${TTY_POST:+; rc=\$?; $TTY_POST; exit \$rc}" /dev/null \
       > "$T/out" 2>&1
   RC=$?
 }
@@ -9396,7 +10599,7 @@ test_setup_edits_config() {
   assert_out "\\[ \\] typo +\\(yours\\) \\(typo.toml:1: unknown key 'hostz'"
   # The url check (v0.2.1) refuses the fragment, and names the line.
   assert_out "GRAYLOG_URL=https://g.example/#x · secret graylog_basic: MISSING · NOT USABLE: .*config.toml:3: GRAYLOG_URL: .* \\(url\\) · e [0-9]"
-  assert_out "GRAFANA_URL NEEDED · secret grafana_sa: MISSING · e [0-9]"
+  assert_out "GRAFANA_URL NEEDED · GRAFANA_IMAGE \\(default\\) · secret grafana_sa: MISSING · e [0-9]"
   assert_out "TABULARIS_CMD \\(default\\) · TABULARIS_PORT \\(default\\) · e [0-9]"
   secrets graylog_basic
   local grafana graylog trivy services
@@ -9471,51 +10674,225 @@ TABULARIS_CMD = "my \"tab\" c:\\x"' "the new lines"
   return 0
 }
 
-# config_set on its own: the word "unset" as a value, and a setting of a
-# module that keeps the form of its line (an array, a number).
-test_config_set_forms() {
+# The save of the menu: the word "unset" as a value, and a setting of a
+# module that keeps the form of its line (an array, a number). A comment
+# in words that starts like a key stays.
+test_setup_save_forms() {
   setup "${FUNCNAME[0]}"
-  # A comment in words that starts like a key stays.
+  copy_command
   printf '%s\n' '#GH_TOOLSETS = ["repos"]' '#TABULARIS_PORT = 47821' 'GRAFANA_URL = "x"' \
-    '# AB_SERVICES = names of containers' > "$CFG/c.toml"
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" GH_TOOLSETS "repos, issues"
-    config_set "$CFG/c.toml" TABULARIS_PORT 5000
-    config_set "$CFG/c.toml" GRAFANA_URL unset
-    config_set "$CFG/c.toml" AB_SERVICES redis ) || fail "config_set failed"
-  assert_eq "$(cat "$CFG/c.toml")" 'GH_TOOLSETS = ["repos", "issues"]
+    '# AB_SERVICES = names of containers' > "$CFG/config.toml"
+  local gh tab graf svc trivy inode
+  gh="$(setup_entry github)"; tab="$(setup_entry tabularis)"; graf="$(setup_entry grafana)"
+  svc="$(setup_entry AB_SERVICES)"; trivy="$(setup_entry AB_TRIVY)"
+  setup_run "e $gh\nrepos, issues\n\n\ne $tab\n\n5000\ne $graf\nunset\n\n$svc\nredis\ns\n"
+  assert_rc 0
+  assert_eq "$(cat "$CFG/config.toml")" 'GH_TOOLSETS = ["repos", "issues"]
 TABULARIS_PORT = 5000
 GRAFANA_URL = "unset"
 # AB_SERVICES = names of containers
-AB_SERVICES = ["redis"]'
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" GRAFANA_URL ) || fail "config_set without a value failed"
-  assert_eq "$(sed -n 3p "$CFG/c.toml")" '#GRAFANA_URL = "unset"' "the key without a value"
-  # A change keeps the mode of the file, and a new file takes its place
-  # (mv): the inode changes.
-  chmod 640 "$CFG/c.toml"
-  local inode rc; inode="$(stat -c %i "$CFG/c.toml")"
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" TABULARIS_PORT 5001 ) || fail "config_set of a mode 640 file failed"
-  assert_eq "$(stat -c %a "$CFG/c.toml")" 640 "the mode after a change"
-  [[ "$(stat -c %i "$CFG/c.toml")" != "$inode" ]] || fail "config_set wrote the file in place, not through a new file"
-  # Unset a key that is not set (AB_TRIVY 0 unsets the bool): nothing
-  # changes, and no temp file is made. Also in a directory that agentbox
-  # cannot write.
-  cp -p "$CFG/c.toml" "$T/c.before"
+AB_SERVICES = ["redis"]' "config.toml"
+  # A key without a value: its line becomes a comment. A change keeps the
+  # mode of the file, and a new file takes its place: the inode changes.
+  chmod 640 "$CFG/config.toml"
+  inode="$(stat -c %i "$CFG/config.toml")"
+  setup_run "e $gh\n-\n\n\ns\n"
+  assert_rc 0
+  assert_eq "$(sed -n 1p "$CFG/config.toml")" '#GH_TOOLSETS = ["repos", "issues"]' "the key without a value"
+  assert_eq "$(stat -c %a "$CFG/config.toml")" 640 "the mode after a change"
+  [[ "$(stat -c %i "$CFG/config.toml")" != "$inode" ]] || fail "the save wrote the file in place, not through a new file"
+  # A change and its undo: nothing to save, and no work copy, also in a
+  # directory that agentbox cannot write.
+  cp -p "$CFG/config.toml" "$T/c.before"
   chmod 555 "$CFG"
-  rc=0
-  ( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    config_set "$CFG/c.toml" NOT_SET_KEY && config_set "$CFG/c.toml" AB_TRIVY 0 ) > "$T/set.out" 2>&1 || rc=$?
+  setup_run "$trivy\n$trivy\ns\n"
   chmod 755 "$CFG"
-  assert_eq "$rc" 0 "status of an unset of a key that is not set"$'\n'"$(cat "$T/set.out")"
-  cmp -s "$T/c.before" "$CFG/c.toml" || fail "an unset of a key that is not set changed the file"
-  compgen -G "$CFG/c.toml.??????" >/dev/null && fail "a temp file is left: $(compgen -G "$CFG/c.toml.??????")"
-  return 0
+  assert_rc 0
+  assert_out "agentbox: nothing to save"
+  cmp -s "$T/c.before" "$CFG/config.toml" || fail "a change and its undo changed the file"
+  if compgen -G "$CFG/config.toml.*" | grep -v '\.bak$' >/dev/null; then fail "a work copy is left: $(compgen -G "$CFG/config.toml.*")"; fi
+}
+
+# A save that cannot write config.toml says so, keeps the changes, and
+# the menu goes on: q asks about the changes.
+test_setup_save_write_fails() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc
+  svc="$(setup_entry AB_SERVICES)"
+  chmod 555 "$CFG"
+  setup_run "$svc\nredis\ns\nq\ny\n"
+  chmod 755 "$CFG"
+  assert_rc 0
+  assert_out "^> error: could not write $CFG/config.toml; nothing saved$"
+  assert_out "quit without saving the changes\? \[y/N\] $"
+  if grep -q redis "$CFG/config.toml"; then fail "config.toml changed"; fi
+}
+
+# A Podman secret that cannot be stored stays a change: the save says so,
+# and q asks about it. The settings are saved.
+test_setup_save_secret_fails() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf
+  graf="$(setup_entry grafana)"
+  STUB_SECRET_CREATE_FAIL=1 setup_run "e $graf\nhttps://g.example\nsa-tok\ns\nq\ny\n"
+  assert_rc 0
+  assert_out "^error: could not store the Podman secret grafana_sa$"
+  assert_no_out "stored the Podman secret grafana_sa"
+  assert_no_out "the next agentbox start applies it"
+  assert_out "secret grafana_sa: new"
+  assert_out "quit without saving the changes\? \[y/N\] $"
+  grep -q 'GRAFANA_URL = "https://g.example"' "$CFG/config.toml" || fail "the setting is not saved"
+}
+
+# A new value of a Secret that exists replaces it: podman secret create
+# --replace, and on podman before 4.7 podman secret rm, then create.
+test_setup_save_secret_replace() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf old
+  graf="$(setup_entry grafana)"
+  config 'GRAFANA_URL=https://g.example'
+  for old in "" 1; do
+    secrets grafana_sa
+    printf 'old' > "$STUB_DIR/secret-grafana_sa"
+    : > "$STUB_DIR/calls"
+    STUB_OLD_PODMAN="$old" setup_run "e $graf\n\nnew-$old\ns\n"
+    assert_rc 0
+    assert_out "agentbox: stored the Podman secret grafana_sa$"
+    assert_eq "$(cat "$STUB_DIR/secret-grafana_sa")" "new-$old" "the new value (STUB_OLD_PODMAN='$old')"
+    if [[ -z "$old" ]]; then
+      grep -qx 'podman secret create --replace grafana_sa -' "$STUB_DIR/calls" || fail "no create --replace:"$'\n'"$(cat "$STUB_DIR/calls")"
+    else
+      assert_eq "$(grep -E '^podman secret (rm|create) grafana_sa' "$STUB_DIR/calls")" 'podman secret rm grafana_sa
+podman secret create grafana_sa -' "rm, then create (podman before 4.7)"
+    fi
+  done
+}
+
+# A change that the file has already when the save comes (another process
+# wrote it): no new file, no .bak and no "saved".
+test_setup_save_no_byte_change() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc
+  config 'AB_SERVICES=postgres'
+  svc="$(setup_entry AB_SERVICES)"
+  fifo_setup_start
+  fifo_send "$svc\nredis\n"
+  fifo_wait "AB_SERVICES=redis " || { fifo_setup_end; return 0; }
+  printf '%s\n' 'AB_SERVICES = ["redis"]' > "$CFG/config.toml"
+  fifo_send "s\n"
+  fifo_setup_end
+  assert_rc 0
+  assert_out "the next agentbox start applies it"
+  assert_no_out "agentbox: saved"
+  if [[ -e "$CFG/config.toml.bak" ]]; then fail "a .bak came"; fi
+}
+
+# The .bak file keeps the time of the old file, as cp -p did.
+test_setup_save_bak_time() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc
+  config 'AB_SERVICES=postgres'
+  touch -d '2020-01-02 03:04:05' "$CFG/config.toml"
+  svc="$(setup_entry AB_SERVICES)"
+  setup_run "$svc\nredis\ns\n"
+  assert_rc 0
+  assert_eq "$(stat -c %Y "$CFG/config.toml.bak")" "$(date -d '2020-01-02 03:04:05' +%s)" "the time of the .bak"
+}
+
+# A SIGTERM during the save removes the work copy, and the status is 130.
+# The example of config.toml is a FIFO: the save waits in its read, with
+# the work copy made.
+test_setup_save_signal() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local svc i pid
+  svc="$(setup_entry AB_SERVICES)"
+  rm -f "$CFG/config.toml" "$AB/config.toml.example"
+  mkfifo "$AB/config.toml.example"
+  fifo_setup_start
+  fifo_send "$svc\nredis\ns\n"
+  for i in $(seq 100); do compgen -G "$CFG/config.toml.*" >/dev/null && break; sleep 0.1; done
+  compgen -G "$CFG/config.toml.*" >/dev/null || fail "no work copy"
+  pid="$(setup_main_pid)"
+  kill -TERM "$pid"
+  fifo_setup_end
+  assert_eq "$RC" 130 "the exit status"
+  if compgen -G "$CFG/config.toml*" >/dev/null; then fail "files are left: $(compgen -G "$CFG/config.toml*")"; fi
+}
+
+# The hidden prompt of a Secret: the terminal shows no echo of the value,
+# also when it comes at once after the prompt. A SIGTERM at the prompt
+# puts the echo back before the menu stops.
+test_setup_secret_prompt_echo() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf
+  graf="$(setup_entry grafana)"
+  FIFO_TTY=1 FIFO_PTY=1 FIFO_WRAP='@CMD@; echo "status $?"; stty -a' fifo_setup_start
+  fifo_send "e $graf\nhttps://g.example\n"
+  fifo_wait "secret grafana_sa for grafana .*hidden; Enter: later\): $" || { fifo_setup_end; return 0; }
+  fifo_send "topsecret-xyz\n"
+  fifo_wait "secret grafana_sa: new" || { fifo_setup_end; return 0; }
+  fifo_send "e $graf\n\n"
+  fifo_wait "secret grafana_sa is entered, not saved yet; .*Enter keeps it\): $" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  fifo_wait "^status 143$" || { fifo_setup_end; return 0; }
+  fifo_wait " echo " || { fifo_setup_end; return 0; }
+  fifo_setup_end
+  assert_no_out "topsecret-xyz"
+  assert_no_out " -echo "
+}
+
+# A SIGTERM that the caller ignored stays ignored: at the hidden prompt,
+# at the prompt of the menu after it, and after a save that fails.
+test_setup_ignored_signal_stays_ignored() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local graf
+  graf="$(setup_entry grafana)"
+  FIFO_TTY=1 FIFO_PTY=1 FIFO_WRAP="trap '' TERM; @CMD@; echo \"status \$?\"" fifo_setup_start
+  fifo_send "e $graf\nhttps://g.example\n"
+  fifo_wait "secret grafana_sa for grafana .*hidden; Enter: later\): $" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  sleep 0.5
+  fifo_send "\n"
+  fifo_wait_n 2 "; s: save; q: quit$" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  sleep 0.5
+  chmod 555 "$CFG"
+  fifo_send "s\n"
+  fifo_wait "nothing saved$" || { chmod 755 "$CFG"; fifo_setup_end; return 0; }
+  chmod 755 "$CFG"
+  fifo_wait_n 3 "; s: save; q: quit$" || { fifo_setup_end; return 0; }
+  kill -TERM "$(setup_main_pid)"
+  sleep 0.5
+  fifo_send "q\ny\n"
+  # The pty can show the reply y and the status on the line of the prompt.
+  fifo_wait "status 0$" || { fifo_setup_end; return 0; }
+  fifo_setup_end
+  assert_out "quit without saving the changes\? \[y/N\]"
+}
+
+# The value of mcp_secret_value loses the new lines at its end, as $(...)
+# of bash did.
+test_setup_script_secret_value_newline() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local sv
+  manifest_module sv 'format = 1' '[secrets.tok]' '[[servers]]' 'name = "sv"' 'url = "https://sv.example/mcp"'
+  printf '%s\n' 'mcp_secret_value() { echo "v-$2"; echo; }' > "$CFG/mcp.local/sv/mcp.sh"
+  sv="$(setup_entry sv)"
+  setup_run "e $sv\nx\ns\n"
+  assert_rc 0
+  assert_out "agentbox: stored the Podman secret sv_tok$"
+  printf 'v-x' | cmp -s - "$STUB_DIR/secret-sv_tok" || fail "the stored value: $(od -c "$STUB_DIR/secret-sv_tok")"
 }
 
 test_setup_quit_and_new_config() {
@@ -9800,6 +11177,193 @@ test_setup_value_control_character() {
   assert_out "C_URL=https://c\\\\x1b]0;x\\\\x07<U\\+202E> \\(environment\\)"
   LC_ALL=C grep -q $'\e\\|\a\\|\xe2\x80\xae' "$T/out" && fail "a raw control character in the status line"
   return 0
+}
+
+# --- The line menu byte by byte ----------------------------------------------
+# The sections of agentbox setup that are not about Modules (skill sources,
+# pi extensions, egress groups, other settings) keep their text byte by
+# byte. The golden files came from the menu in bash, before the move of
+# these sections to Go (ticket 22). One change is on purpose: a number
+# that is no entry, such as 0, gives no message of sed. If a change of the
+# menu is on purpose, do these steps:
+#   1. Write the golden files again:
+#      GOLDEN_UPDATE=1 bash tests/run.sh setup_golden
+#   2. Read the diff of tests/golden/setup-*.
+#   3. Name each change in the ticket.
+
+# setup_golden_check <case>: the output of the last setup_run, and then
+# config.toml, against tests/golden/setup-<case>. $T becomes <T>.
+setup_golden_check() {
+  local want="$ROOT/tests/golden/setup-$1" got="$T/setup-$1" v
+  v="$(printf '%s' "$T" | sed 's/[][\\.*^$|/]/\\&/g')"
+  { cat "$T/out"; echo "--- config.toml (exit status $RC)"; cat "$CFG/config.toml"; } | sed "s/$v/<T>/g" > "$got"
+  if [[ "${GOLDEN_UPDATE:-}" == 1 ]]; then
+    cp "$got" "$want"
+  elif ! diff -u "$want" "$got" > "$T/setup.diff"; then
+    fail "the menu differs from tests/golden/setup-$1 (-golden, +menu):"$'\n'"$(sed 's/^/      | /' "$T/setup.diff")"
+  fi
+}
+
+# setup_golden_files: fixed shared files and files of yours, so that the
+# golden files do not change when agentbox adds a shared Module, group or
+# source. One Module of yours comes before the sections of the test.
+setup_golden_files() {
+  local d
+  find "$AB/mcp" -mindepth 1 -maxdepth 1 ! -name context7 -exec rm -rf {} +
+  for d in egress.d skills.d pi-extensions.d; do rm -f "$AB/$d"/*.toml; done
+  manifest_module mod 'format = 1' 'description = "My module"' '[[servers]]' 'name = "mod"' 'url = "https://mod.example/mcp"'
+  printf '%s\n' 'hosts = ["api.anthropic.com"]' > "$AB/egress.d/anthropic.toml"
+  printf '%s\n' 'hosts = ["proxy.golang.org", "sum.golang.org"]' > "$AB/egress.d/go.toml"
+  printf '%s\n' 'hosts = ["pypi.org"]' > "$AB/egress.d/pypi.toml"
+  printf 'hosts = [%s]\n' "$(printf '"h%s.example.com", ' {1..9})\"last.example.com\"" > "$AB/egress.d/many.toml"
+  printf '%s\n' 'hosts = ["shared.example"]' > "$AB/egress.d/corp.toml"
+  mkdir -p "$CFG/egress.local.d" "$CFG/skills.local.d" "$CFG/pi-extensions.local.d"
+  printf '%s\n' 'hosts = ["corp.example"]' > "$CFG/egress.local.d/corp.toml"
+  printf '%s\n' 'hostz = ["x.example"]' > "$CFG/egress.local.d/typo.toml"
+  printf '%s\n' 'hosts = ["x.example"]' > "$CFG/egress.local.d/my group.toml"
+  printf '%s\n' 'hosts = ["caf'$'\xc3\xa9''.example"]' > "$CFG/egress.local.d/Upper.toml"
+  # An old file that the conversion refuses: it stays, and hides the
+  # shared file of its name.
+  printf '%s\n' 'not a host line =' > "$CFG/egress.local.d/pypi.conf"
+  printf '%s\n' 'not a host line =' > "$CFG/egress.local.d/legacy.conf"
+  printf '%s\n' "url = 'https://example.com/one/skills'" > "$AB/skills.d/one.toml"
+  printf '%s\n' "url = 'https://example.com/me/skills'" > "$CFG/skills.local.d/mine.toml"
+  printf '%s\n' "url = 'https://example.com/ext'" > "$AB/pi-extensions.d/ext.toml"
+  printf '%s\n' "uri = 'https://example.com/bad'" > "$CFG/pi-extensions.local.d/bad.toml"
+}
+
+# The menu with no change, then a visit that uses each kind of entry and
+# each check of a value, and a save.
+test_setup_golden_visit() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  config "AB_SKILLS=mine" "AB_UPDATE_EVERY=100" 'AB_TRIVY = false'
+  setup_run "q\n"
+  setup_golden_check menu
+  local skill ext anthropic many group llm every forward trivy checks services python gover
+  skill="$(setup_entry one)"; ext="$(setup_entry ext)"; anthropic="$(setup_entry anthropic)"
+  many="$(setup_entry many)"; group="$(setup_entry 'my')"; llm="$(setup_entry AB_LLM_LOCAL_PORT)"
+  every="$(setup_entry AB_UPDATE_EVERY)"; forward="$(setup_entry AB_FORWARD)"; trivy="$(setup_entry AB_TRIVY)"
+  checks="$(setup_entry AB_CHECK_UPDATES)"; services="$(setup_entry AB_SERVICES)"; python="$(setup_entry AB_PYTHON_VERSIONS)"
+  gover="$(setup_entry AB_GO_VERSION)"
+  # The port: the bounds 1024 and 65535. The seconds: no 0 first. A NUL
+  # byte in a reply goes, as read of bash drops it.
+  setup_run "e $skill\na$ext\ne 1\n999\n0\n$group\n$anthropic\n$many\n$skill\n$ext\n$trivy\n$checks\n$trivy\n$services\n redis, postgres \n$llm\n80\n1023\n65536\n99999\n0800\n65535\n$llm\n1024\n$every\n007\n1x\n-\n$forward\na\x01b\nx\xe9\n\n$gover\n1.2\x003\n$python\n-\nhelp\n\ns\n"
+  setup_golden_check visit
+  setup_run "q\n"
+  setup_golden_check saved
+}
+
+# In a UTF-8 locale, the trim of a reply also removes the other spaces of
+# the C library (U+3000, U+2003), as [:space:] of bash does, but not U+00A0.
+test_setup_golden_spaces() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  local extras
+  extras="$(setup_entry AB_GRAPHIFY_EXTRAS)"
+  LC_ALL=C.UTF-8 setup_run "$extras\n\xe3\x80\x80\xe2\x80\x83[x]\xc2\xa0\xe3\x80\x80\ns\n"
+  setup_golden_check spaces
+}
+
+# Changes and q: the question, a no, and a yes. A toggle back to the value
+# of the file is no change.
+test_setup_golden_quit() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  local go skill checks
+  go="$(setup_entry go)"; skill="$(setup_entry mine)"; checks="$(setup_entry AB_CHECK_UPDATES)"
+  setup_run "$go\n$go\n$checks\n$checks\n$skill\nq\nn\nq\ny\n"
+  setup_golden_check quit
+}
+
+# The section of the Modules and the items a, g and o, byte by byte: the
+# golden files came from the menu in bash, before the move of the whole
+# menu to Go (ticket 23). The Modules: a shared Module, Modules of yours
+# (a Script module with mcp_check and mcp_secret_value, a broken Module,
+# an old-format Module, a reserved name), and Modules from git in their
+# states. The visit uses each kind of question of a Module, and a save
+# with Secrets.
+test_setup_golden_modules() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  setup_golden_files
+  local d="$CFG/mcp.git.d"
+  mkdir -p "$AB/mcp/shr"
+  printf '%s\n' 'format = 1' 'description = "Shared one"' '[settings.SHR_URL]' 'required = true' 'check = "url"' \
+    'help = "The URL of shr"' '[settings.SHR_MODE]' 'default = "fast"' '[secrets.tok]' 'help = "The shr token"' \
+    '[[servers]]' 'name = "shr"' 'url = "{SHR_URL}"' > "$AB/mcp/shr/module.toml"
+  manifest_module tr 'format = 1' 'description = "Tracker"' \
+    '[settings.TR_URL]' 'check = "url"' 'help = "The URL of the tracker"' \
+    '[settings.TR_TEAMS]' 'list = true' 'check = "name"' 'help = "Your teams"' \
+    '[secrets.tok]' 'help = "A tracker token"' \
+    '[secrets."team_{item}"]' 'for_each = "TR_TEAMS"' 'help = "The token of team {item}"' \
+    '[[servers]]' 'name = "tr"' 'url = "{TR_URL.base}/mcp"'
+  printf '%s\n' 'mcp_check() { [[ "${TR_URL:-}" != *bad* ]] || echo "TR_URL must not have bad"; }' \
+    'mcp_secret_value() { printf "made:%s:%s" "$2" "$TR_TEAMS"; }' > "$CFG/mcp.local/tr/mcp.sh"
+  manifest_module broken 'format = 1' 'colour = "red"' '[[servers]]' 'name = "broken"' 'url = "https://b.example/mcp"'
+  mkdir -p "$CFG/mcp.local/old"
+  printf '%s\n' 'MCP_URL="https://o.example/mcp"' > "$CFG/mcp.local/old/mcp.sh"
+  manifest_module res 'format = 1' '[settings.PATH]' '[secrets.tok]' '[[servers]]' 'name = "res"' 'url = "https://r.example/mcp"'
+  git_source newmod 'url = "https://git.test/newmod"'
+  git_source waits 'url = "https://git.test/waits"'
+  git_pending waits
+  printf '%s\n' 'format = 1' 'description = "Pending one"' '[settings.KEY]' 'required = true' 'check = "name"' \
+    '[secrets.tok]' 'help = "The waits token"' '[[servers]]' 'url = "https://p.example/{KEY}"' > "$d/pending/waits/module.toml"
+  git_module inst 'format = 1' 'description = "Installed"' '[secrets.tok]' '[[servers]]' 'url = "https://i.example/mcp"'
+  printf '%s\n' 'mcp_check() { echo "inst is bad"; }' > "$GIT_VDIR/mcp.sh"
+  git_version "$CFG" gone https://git.test/gone
+  printf '%s\n' 'format = 1' '[[servers]]' 'url = "https://g.example/mcp"' > "$GIT_VDIR/module.toml"
+  git_source clash 'url = "file:///tmp/x"'
+  config "AB_MCP=inst,tr" "TR_URL=https://tr.example/bad" "AB_SKILLS=mine"
+  secrets git_inst_tok
+  SHR_MODE=slow setup_run "q\n"
+  setup_golden_check modules-menu
+  local shr tr broken old res newmod waits inst mod
+  shr="$(setup_entry shr)"; tr="$(setup_entry tr)"; broken="$(setup_entry broken)"; old="$(setup_entry old)"
+  res="$(setup_entry res)"; newmod="$(setup_entry newmod)"; waits="$(setup_entry waits)"; inst="$(setup_entry inst)"
+  mod="$(setup_entry mod)"
+  setup_run "a $inst\na $mod\na $newmod\na 0\n$broken\ne $old\ne $res\n$res\n$res\n$newmod\n$waits\nred\nwt\ne $waits\n\n\n$shr\n\n-\nhttps://shr.example/mcp\n\nshr-tok\ne $tr\nhttps://tr.example/ok\nred blue\nt-main\nt-red\n\n$tr\n$tr\n\n\nt2\n\n\nx\ne x\n0\ne 99\ns\n"
+  setup_golden_check modules-visit
+  setup_run "q\n"
+  setup_golden_check modules-saved
+}
+
+# A SIGTERM to agentbox setup at a question: the menu ends, and no
+# process reads the next line of the input.
+test_setup_go_ends_with_the_menu() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local fd pid services line="" i
+  services="$(setup_entry AB_SERVICES)"
+  mkfifo "$T/in"
+  exec {fd}<> "$T/in"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" setup < "$T/in" > "$T/out" 2>&1 &
+  pid=$!
+  printf '%s\n' "$services" >&"$fd"
+  for i in $(seq 300); do
+    grep -q 'AB_SERVICES (' "$T/out" && break
+    sleep 0.1
+  done
+  if ! grep -q 'AB_SERVICES (' "$T/out"; then
+    fail "no question of AB_SERVICES"$'\n'"$(sed 's/^/      | /' "$T/out")"
+    kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    exec {fd}>&-
+    return 0
+  fi
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null
+  printf 'hello\n' >&"$fd"
+  read -r -t 2 -u "$fd" line || true
+  exec {fd}>&-
+  if setup_main_pid >/dev/null; then
+    fail "the process of the menu stays after the SIGTERM: $(setup_main_pid)"
+    kill -KILL "$(setup_main_pid)" 2>/dev/null
+  fi
+  if [[ "$line" != hello ]]; then fail "a process read the input after the end of the menu: '$line'"; fi
 }
 
 # The text of an entry in the menu (the hosts of an egress group) is cut at
@@ -10171,6 +11735,28 @@ setup_git_remote_install() {
   setup_run_tty "a $(setup_entry "$1")\ny\nq\n"
 }
 
+# The install message of the item "a" names AB_MCP of the environment,
+# which wins over the menu: with AB_MCP=jira in the environment, it says
+# no "add it to AB_MCP".
+test_setup_git_install_env_ab_mcp() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local n
+  git_remote jira
+  git_source jira 'url = "https://git.test/jira"'
+  n="$(setup_entry jira)"
+  AB_MCP=jira FIFO_TTY=1 fifo_setup_start
+  fifo_send "a $n\n"
+  fifo_wait "allow module 'jira'\\? \\[y/N/s\\]" || { fifo_setup_end; return 0; }
+  fifo_send "y\n"
+  fifo_wait "MCP module 'jira' \\(from git, .*\\) is installed" || { fifo_setup_end; return 0; }
+  fifo_send "q\n"
+  fifo_setup_end
+  assert_out "MCP module 'jira' \\(from git, https://git\\.test/jira, commit [0-9a-f]{7}\\) is installed$"
+  assert_no_out "add it to AB_MCP"
+}
+
 # "Install and allow" (FIFO): the item clones the module and shows the
 # consent screen. A no keeps the pending version: the module is "not
 # allowed yet", and the message does not send you to agentbox setup.
@@ -10312,24 +11898,25 @@ test_setup_git_allow_signal() {
   FIFO_TTY=1 fifo_setup_start
   fifo_send "a $n\n"
   for i in $(seq 100); do [[ -s "$T/ssh.pid" ]] && break; sleep 0.1; done
-  # The bash of agentbox setup: script(1) does not pass SIGTERM on.
+  # The process of agentbox setup: script(1) does not pass SIGTERM on.
   kill -TERM "$(setup_main_pid)"
   fifo_setup_end
   assert_fetch_stopped 143 $(( SECONDS - start ))
 }
 
-# setup_main_pid: the pid of the main bash of agentbox setup, not of one of
-# its subshells. No ps or pgrep is needed: it reads /proc. The launcher and
-# the Go binary start bash with exec, thus the process has the command
-# line of lib/command.sh.
+# setup_main_pid: the pid of agentbox setup: the Go binary with the
+# argument setup. The launcher starts it with exec and gives it
+# AGENTBOX_LAUNCHER_ROOT=$AB, so the pid is the one of this test. No ps or
+# pgrep is needed: it reads /proc.
 setup_main_pid() {
-  local f p pp want="bash $AB/lib/command.sh setup "
+  local f p
   for f in /proc/[0-9]*/cmdline; do
-    [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" == "$want" ]] || continue
+    [[ "$(tr '\0' ' ' 2>/dev/null < "$f")" =~ ^[^\ ]*/agentbox-linux-amd64[^\ /]*\ setup\ $ ]] || continue
     p="${f#/proc/}"
     p="${p%/cmdline}"
-    pp="$(awk '{ print $4 }' "/proc/$p/stat" 2>/dev/null)"
-    [[ "$(tr '\0' ' ' 2>/dev/null < "/proc/$pp/cmdline")" == "$want" ]] && continue
+    # No pipe into grep -q: grep stops at the match, tr can then get SIGPIPE,
+    # and pipefail makes a failure of it.
+    grep -qzxF "AGENTBOX_LAUNCHER_ROOT=$AB" "/proc/$p/environ" 2>/dev/null || continue
     echo "$p"
     return 0
   done
@@ -10642,42 +12229,28 @@ test_setup_git_skip_update() {
   [[ ! -e "$d/records/jira.skip" && ! -e "$d/records/jira.pending" ]] || fail "the skip record or the pending record stays"
 }
 
-# The rules of the skip record and of the write of mcp_git_add, as units.
-# A skip record applies only with the TREE, the URL and the SUBDIR of the
-# pending record. The write of the source file never replaces a file that
-# comes during the write (ln).
-test_mcp_git_skip_add_units() {
+# The rules of the skip record: a skip record applies only with the TREE,
+# the URL and the SUBDIR of the pending record. The menu shows "skipped"
+# only then.
+test_setup_git_skip_rules() {
   setup "${FUNCNAME[0]}"
-  local out
-  out="$( SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
-    set -uo pipefail
-    source "$AB/lib/paths.sh"; source "$AB/lib/config.sh"; source "$AB/lib/toml.sh"
-    source "$AB/lib/git-source.sh"; source "$AB/lib/mcp.sh"; source "$AB/lib/mcp-git.sh"
-    d="$USER_MCP_GIT_DATA"
-    mkdir -p "$d/pending/jira" "$d/records"
-    printf '%s\n' URL=https://git.test/jira REF= SUBDIR=mcp "COMMIT=$GIT_COMMIT" "TREE=$GIT_TREE" > "$d/records/jira.pending"
-    skip() {  # <url> <subdir> <tree>
-      printf '%s\n' MODULE=jira "URL=$1" "SUBDIR=$2" "TREE=$3" "COMMIT=$GIT_COMMIT" > "$d/records/jira.skip"
-      if mcp_git_skipped jira; then echo yes; else echo no; fi
-    }
-    skip https://git.test/jira mcp "$GIT_TREE"
-    skip https://git.test/other mcp "$GIT_TREE"
-    skip https://git.test/jira other "$GIT_TREE"
-    skip https://git.test/jira mcp fedcba9876543210fedcba9876543210fedcba98
-    # A file of the name comes after the checks, before the ln.
-    toml_load() { echo 'url = "x"' > "$USER_MCP_SOURCES_DIR/race.toml"; }
-    rc=0; mcp_git_add race https://git.test/race "" || rc=$?
-    echo "race $rc $MCP_GIT_REASON"
-    cat "$USER_MCP_SOURCES_DIR/race.toml"
-    ls -A "$USER_MCP_SOURCES_DIR"
-  )"
-  assert_eq "$out" "yes
-no
-no
-no
-race 2 the source file $CFG/mcp-modules.local.d/race.toml exists already
-url = \"x\"
-race.toml" "the skip rules and the race"
+  copy_command
+  local d="$CFG/mcp.git.d" case want
+  git_source jira 'url = "https://git.test/jira"'
+  git_pending jira
+  sed -i 's/^SUBDIR=$/SUBDIR=mcp/' "$d/records/jira.pending"
+  for case in "https://git.test/jira mcp $GIT_TREE yes" "https://git.test/other mcp $GIT_TREE no" \
+      "https://git.test/jira other $GIT_TREE no" "https://git.test/jira mcp fedcba9876543210fedcba9876543210fedcba98 no"; do
+    read -r -a want <<<"$case"
+    printf '%s\n' MODULE=jira "URL=${want[0]}" "SUBDIR=${want[1]}" "TREE=${want[2]}" "COMMIT=$GIT_COMMIT" > "$d/records/jira.skip"
+    setup_run "q\n"
+    assert_rc 0
+    if [[ "${want[3]}" == yes ]]; then
+      assert_out "^ +from git, .* · skipped: no start asks for this version · a [0-9]+: Allow this module$"
+    else
+      assert_no_out "skipped: no start asks"
+    fi
+  done
 }
 
 # The screen keeps the tree, the commit, the URL and the SUBDIR of the
@@ -10741,6 +12314,14 @@ test_mcp_git_skip_update_check() {
   ab_run MCP_GIT_NOW=1 --
   assert_rc 0
   assert_no_out "you skipped|an update of MCP module 'upd' waits"
+  # A skip record with another URL is not a skip of this version: the
+  # update waits, and the skip record goes.
+  sed -i 's|^URL=.*|URL=https://git.test/other|' "$d/records/upd.skip"
+  ab_run --
+  assert_rc 0
+  assert_out "an update of MCP module 'upd' waits"
+  [[ ! -e "$d/records/upd.skip" ]] || fail "the skip record of another URL stays"
+  printf '%s\n' MODULE=upd URL=https://git.test/upd SUBDIR= "TREE=$other" "COMMIT=$GIT_COMMIT" > "$d/records/upd.skip"
   command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
   printf '%s\n' 'format = 1' 'egress = [".com"]' '[[servers]]' 'url = "https://u.example/mcp"' \
     > "$d/pending/upd/module.toml"
@@ -10884,7 +12465,7 @@ test_sidecar_recreated_when_its_setup_changes() {
   echo "# changed" >> "$AB/mcp/graylog/nginx.conf.template"
   ab_run --
   run_line ab-mcp-graylog >/dev/null || fail "not recreated after its template changed"
-  run_line ab-egress && fail "squid recreated although nothing of it changed"
+  if run_line ab-egress; then fail "squid recreated although nothing of it changed"; fi
 }
 
 # A rebuilt or pulled image keeps its tag: the sidecar follows the image.
@@ -11200,7 +12781,7 @@ test_updates_new_image_reported() {
   assert_out "update available: image docker.io/grafana/mcp-grafana:latest"
   assert_no_out "redis"
   assert_out "run .*check-updates.sh in a terminal"
-  [[ -f "$T/home/.cache/agentbox.updates.checked" ]] && fail "stamp set although an update is pending"
+  if [[ -f "$T/home/.cache/agentbox.updates.checked" ]]; then fail "stamp set although an update is pending"; fi
 }
 
 test_updates_stale_container_reported() {
@@ -11223,7 +12804,25 @@ test_updates_registry_down_warns() {
   env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" AB_WARNINGS_TO="$T/warnings" \
       bash "$AB/check-updates.sh" --if-due > "$T/out" 2>&1 < /dev/null
   assert_out "could not check docker.io/grafana/mcp-grafana:latest"
-  [[ -s "$T/warnings" ]] && fail "a failed check asks before the session: $(cat "$T/warnings")"
+  if [[ -s "$T/warnings" ]]; then fail "a failed check asks before the session: $(cat "$T/warnings")"; fi
+}
+
+# After the answer y, the replaced image has a record, and the cleanup of the
+# next start removes it.
+test_updates_replaced_image_removed() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  cu_setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://g.example"
+  secrets grafana_sa
+  echo bbb > "$T/remote_digest"
+  printf 'y\n' | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" STUB_PULL_NEW=docker.io/grafana/mcp-grafana:latest \
+      bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
+  assert_eq "$(cat "$(cache retired-images)")" \
+    "docker.io/grafana/mcp-grafana:latest id-docker.io/grafana/mcp-grafana:latest" "the record"
+  ab_run --
+  assert_rc 0
+  grep -qx 'podman rmi id-docker.io/grafana/mcp-grafana:latest' "$STUB_DIR/calls" || fail "the replaced image not removed"
 }
 
 # A failed update is in the start's list (warnings_review): answered at a
@@ -11503,7 +13102,7 @@ GIT
   ss_run SKILLS_SUBDIR=linkout
   assert_rc 1
   assert_out "^error: SKILLS_SUBDIR 'linkout' in $SRC leads out of the repository$"
-  [[ -e "$CFG/skills/acme-secret" || -e "$CFG/skills/secret" ]] && fail "a skill from outside the clone was installed"
+  if [[ -e "$CFG/skills/acme-secret" || -e "$CFG/skills/secret" ]]; then fail "a skill from outside the clone was installed"; fi
 }
 
 # Ctrl-C in a sync stops a bash loop that calls it, as in check-updates.sh.
@@ -12116,7 +13715,7 @@ test_skills_source_disabled_removed_manual_kept() {
   assert_rc 0
   assert_out "removing skills of disabled source 'acme'"
   assert_eq "$(installed)" "other-x"
-  [[ -f "$CFG/skills/.sources/acme__skills" ]] && fail "record of the disabled source kept"
+  if [[ -f "$CFG/skills/.sources/acme__skills" ]]; then fail "record of the disabled source kept"; fi
 }
 
 test_skills_source_pinned() {
@@ -12369,8 +13968,9 @@ test_toml_control_character_messages() {
     kind="${f%%/*}"
     got="$("$BIN" internal toml-read "$AB/lib/toml-schema/$kind.toml" "$kind" "$ROOT/tests/toml/$f.toml" | tr '\0' '\n')"
     grep -qxF -- "$want" <<< "$got" || fail "$f: no message '$want' in"$'\n'"$got"
-    LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]\\|\xc2[\x80-\x9f]\\|\xe2\x80[\x8e\x8f\xaa-\xae]\\|\xe2\x81[\xa6-\xa9]\\|\xd8\x9c' <<< "$got" \
-      && fail "$f: a raw control character in the records"
+    if LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]\\|\xc2[\x80-\x9f]\\|\xe2\x80[\x8e\x8f\xaa-\xae]\\|\xe2\x81[\xa6-\xa9]\\|\xd8\x9c' <<< "$got"; then
+      fail "$f: a raw control character in the records"
+    fi
   done <<'EOF'
 manifest/control-character-c1|'description': the control character \x9b in a value is not allowed
 manifest/control-character-bidi|'description': the control character <U+202E> in a value is not allowed
@@ -12475,7 +14075,7 @@ manifest_line() {  # <key> <value> [all]
 manifest_error() {  # <status>
   echo "status=$1"
   (( $1 != 1 )) || printf '%s\n' ${MCP_FAILED[@]+"${MCP_FAILED[@]}"}
-  (( $1 == 1 )) || sed -E 's/^(module\.toml(:[0-9]+)?): .*\(([a-z-]+)\)$/\1: \3/' <<<"${MCP_PROBLEM#"$MCP_DIR/"}"
+  (( $1 == 1 )) || sed -E 's/^([^:]+(:[0-9]+)?): .*\(([a-z-]+)\)$/\1: \3/' <<<"${MCP_PROBLEM#"$MCP_DIR/"}"
 }
 
 # The dump of the declared view of module <name> (tests/manifest/README,
@@ -12506,11 +14106,14 @@ manifest_view() {  # <name>
 
 # The result of the case <dir> of tests/manifest, as tests/manifest/README
 # gives it: the dump of the resolution, or the status and the error. With
-# view=declared in the context, the dump of the declared view.
-manifest_case() {  # <dir>
+# view=declared in the context, the dump of the declared view. With
+# "message", the message of mcp_load (MCP_PROBLEM) instead: empty at
+# status 0. The message of a missing setting names the settings file
+# $T/manifest/config.toml.
+manifest_case() {  # <dir> [message]
   (
     local name origin d k i server url auth desc rc
-    SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache"
+    SCRIPT_DIR="$AB" HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" AB_CONFIG="$T/manifest/config.toml"
     set -euo pipefail
     for k in paths config toml mcp mcp-git egress; do
       # shellcheck source=/dev/null
@@ -12526,16 +14129,22 @@ manifest_case() {  # <dir>
     MCP_DIRS=("$USER_MCP_DIR" "$USER_MCP_GIT_DIR" "$d/shared")
     # origin=git: the version directory of the tree GIT_TREE, the link and
     # the records, with no git.
-    if [[ "$origin" == git ]]; then
-      git_version "$d" "$name" "https://git.test/$name"
-    else
-      GIT_VDIR="$d/$origin/$name"
-    fi
+    [[ "$origin" != git ]] || git_version "$d" "$name" "https://git.test/$name"
+    GIT_VDIR="$(manifest_case_dir "$1")"
     mkdir -p "$GIT_VDIR"
     cp "$1/module.toml" "$GIT_VDIR/"
     [[ ! -f "$1/mcp.sh" ]] || cp "$1/mcp.sh" "$GIT_VDIR/"
+    # The file links: "<name> <target>" on each line.
+    if [[ -f "$1/links" ]]; then
+      while read -r k i; do ln -s -- "$i" "$GIT_VDIR/$k"; done < "$1/links"
+    fi
     if grep -qx 'view=declared' "$1/context"; then
-      manifest_view "$name"
+      if [[ -n "${2:-}" ]]; then
+        mcp_load "$name" --declared || true
+        printf '%s\n' "$MCP_PROBLEM"
+      else
+        manifest_view "$name"
+      fi
       exit 0
     fi
     mcp_load "$name" --declared || true
@@ -12543,6 +14152,7 @@ manifest_case() {  # <dir>
     # A relative path in settings.toml names a file of the case (check file).
     cd -- "$1"
     rc=0; mcp_load "$name" || rc=$?
+    if [[ -n "${2:-}" ]]; then printf '%s\n' "$MCP_PROBLEM"; exit 0; fi
     if (( rc )); then manifest_error "$rc"; exit 0; fi
     {
       manifest_line description "$MCP_DESCRIPTION"
@@ -12571,18 +14181,43 @@ manifest_case() {  # <dir>
   )
 }
 
-# The conformance set of the resolution (seam 3): each tests/manifest/<case>/
+# The directory of module.toml that manifest_case makes for the case <dir>.
+manifest_case_dir() {  # <dir>
+  local name origin
+  name="$(sed -n 's/^name=//p' "$1/context")"
+  origin="$(sed -n 's/^origin=//p' "$1/context")"
+  if [[ "$origin" == git ]]; then
+    echo "$T/manifest/${1##*/}/mcp.git.d/versions/$name.$GIT_TREE"
+  else
+    echo "$T/manifest/${1##*/}/$origin/$name"
+  fi
+}
+
+# The conformance set of the resolution (seam 2): each tests/manifest/<case>/
 # gives its result in "expected" or "expected.err" (tests/manifest/README).
-# A later Go core must give the same results.
+# Each case runs through mcp_load, which reads the records of the Go
+# package manifest (agentbox internal manifest-load). Each case without an
+# mcp.sh also runs directly through the Go package (agentbox internal
+# manifest-case). The Go result must be the expected result, and the Go
+# message must be the message of mcp_load.
 test_manifest_conformance() {
   setup "${FUNCNAME[0]}"
-  local c want got
+  local c want got msg dir go=0
   for c in "$ROOT"/tests/manifest/*/; do
     c="${c%/}"
     want="$(cat "$c/expected" "$c/expected.err" 2>/dev/null)"
     got="$(manifest_case "$c" 2>&1)"
     [[ "$got" == "$want" ]] || fail "${c#"$ROOT/"}: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+    [[ ! -f "$c/mcp.sh" ]] || continue
+    go=$((go + 1))
+    msg="$(manifest_case "$c" message 2>&1)"
+    dir="$(manifest_case_dir "$c")"
+    got="$("$BIN" internal manifest-case dump "$AB/lib/toml-schema" "$c" "$dir" "$T/manifest/config.toml" 2>&1)"
+    [[ "$got" == "$want" ]] || fail "${c#"$ROOT/"}: Go: got"$'\n'"$got"$'\n'"expected"$'\n'"$want"
+    got="$("$BIN" internal manifest-case message "$AB/lib/toml-schema" "$c" "$dir" "$T/manifest/config.toml" 2>&1)"
+    [[ "$got" == "$msg" ]] || fail "${c#"$ROOT/"}: Go message: got"$'\n'"$got"$'\n'"expected"$'\n'"$msg"
   done
+  (( go >= 100 )) || fail "$go cases ran through Go, expected 100 or more"
 }
 
 # The cache index of a module, its fields split by a |.
@@ -12658,10 +14293,16 @@ test_mcp_index_cache() {
   assert_eq "$(index_of ix)" "$head|secrets.for_each|ix_team_d|" "the index after the failed writes"
   [[ -z "$(find "$(cache modules)" -name 'ix.*')" ]] || fail "a temporary index file left behind"
   # A changed module.toml writes the index: uninstall reads the new pairs.
+  # The write makes a new file and renames it: a new inode. The start can
+  # write the index twice, and ext4 can give the second file the freed inode
+  # of the first. Thus a hard link keeps the old inode in use.
+  ln "$(cache modules/ix)" "$T/ix-index.old"
   sed -i 's|docker.io/x/app:1|docker.io/x/app:2|' "$CFG/mcp.local/ix/module.toml"
   sha="$(sha256sum < "$CFG/mcp.local/ix/module.toml" | cut -d' ' -f1)"
   ab_run --
   assert_rc 0
+  if [[ "$(cache modules/ix)" -ef "$T/ix-index.old" ]]; then fail "the index got a write in place, not a new file"; fi
+  rm -f "$T/ix-index.old"
   assert_eq "$(index_of ix)" "index.format|1|manifest.sha|$sha|images|docker.io/x/app:2|secrets|ix_tok|own_secrets|ix_db|caller_secret|ix_mcp_caller|secrets.for_each|ix_team_d ix_team_e|" \
     "the index after a change of module.toml"
   # A comment changes only manifest.sha: the start writes the new hash.
@@ -12696,13 +14337,7 @@ test_mcp_index_damaged() {
       mcp_index_save ix "${@:3}" || echo "$1: status $?"
       echo "$1 $(stat -c %Y "$f") $(tr '\0\n' '|~' < "$f")"
     }
-    # names <what> <file content>: the secrets that uninstall finds in the
-    # cache index, with no other index and no manifest.
-    names() {
-      printf "$2" > "$f"
-      echo "$1 $(SCRIPT_DIR="$T/no-tree"; USER_MCP_DIR="$T/no-tree/local"; mcp_uninstall_names secrets | paste -sd' ' -)"
-    }
-    mkdir -p "$T/no-tree/mcp" "$T/glob"
+    mkdir -p "$T/glob"
     touch "$T/glob/ix_team_x" "$T/glob/ix_team_y"
     full="index.format\0001\000manifest.sha\000$sha\000images\000\000secrets\000\000own_secrets\000\000caller_secret\000\000secrets.for_each\000ix_team_a"
     save current "$full\000"
@@ -12718,12 +14353,9 @@ test_mcp_index_damaged() {
     save lf "$lf\000"
     save add-lf "index.format\0001\000secrets.for_each\000ix_team_a\nix_team_b\000" --add ix_team_c
     save add-lf-current "index.format\0001\000secrets.for_each\000ix_team_a\nix_team_b\000" --add ix_team_b
-    names names-no-nul "index.format\0001\000secrets.for_each\000ix_team_a ix_team_b"
-    names names-lf "index.format\0001\000secrets.for_each\000ix_team_a\nix_team_b\000"
     # A "*" in a name does not expand as a glob, also in a directory with
-    # files that match. The name filter of uninstall then refuses it.
+    # files that match.
     cd "$T/glob"
-    names names-glob "index.format\0001\000secrets.for_each\000ix_team_a ix_team_*\000"
     save add-glob "index.format\0001\000secrets.for_each\000ix_team_a ix_team_*\000" --add ix_team_c
   ) > "$T/out" 2>&1
   out="$(cat "$T/out")"
@@ -12741,12 +14373,9 @@ test_mcp_index_damaged() {
     "--add, a list value with a new line"
   assert_eq "$(sed -n 11p <<<"$out")" "add-lf-current 1000000000 index.format|1|secrets.for_each|ix_team_a~ix_team_b|" \
     "--add, a name after a new line"
-  assert_eq "$(sed -n 12p <<<"$out")" "names-no-nul ix_team_a ix_team_b" "uninstall, a file with no NUL at the end"
-  assert_eq "$(sed -n 13p <<<"$out")" "names-lf ix_team_a ix_team_b" "uninstall, a list value with a new line"
-  assert_eq "$(sed -n 14p <<<"$out")" "names-glob ix_team_a" "uninstall, a name with a glob"
-  assert_eq "$(sed -n 15p <<<"$out" | sed 's/ [0-9]* / NEW /')" "add-glob NEW index.format|1|secrets.for_each|ix_team_* ix_team_a ix_team_c|" \
+  assert_eq "$(sed -n 12p <<<"$out" | sed 's/ [0-9]* / NEW /')" "add-glob NEW index.format|1|secrets.for_each|ix_team_* ix_team_a ix_team_c|" \
     "--add, a name with a glob"
-  assert_eq "$(sed -n '16,$p' <<<"$out")" "" "more output"
+  assert_eq "$(sed -n '13,$p' <<<"$out")" "" "more output"
   [[ "$(sed -n '2,3p;5,10p' <<<"$out")" != *" 1000000000 "* ]] || fail "a damaged file without a write"$'\n'"$out"
 }
 # index_stamps: the name, the time and the inode of each cache index file.
@@ -12940,9 +14569,82 @@ uninstall_all() {
   RC=$?
 }
 
+# --- The output of uninstall byte by byte -------------------------------------
+# The golden files came from the uninstall in bash (lib/uninstall.sh), before
+# its move to Go (ticket 24). Then they got the changes on purpose: the marks,
+# the exact names, and the Secrets that stay. If a change of uninstall is on
+# purpose, do these steps:
+#   1. Write the golden files again:
+#      GOLDEN_UPDATE=1 bash tests/run.sh uninstall_golden
+#   2. Read the diff of tests/golden/uninstall-*.
+#   3. Name each change in the ticket.
+
+# uninstall_golden_check <case>: the output of uninstall, the calls that
+# change something, and the paths that stay in the home directory.
+uninstall_golden_check() {
+  local want="$ROOT/tests/golden/uninstall-$1" got="$T/uninstall-$1" v
+  v="$(printf '%s' "$T" | sed 's/[][\\.*^$|/]/\\&/g')"
+  { cat "$T/out"; echo "--- calls (exit status $RC)"
+    grep -E '^(podman (rm|rmi|volume rm|network (rm|disconnect)|secret rm)|systemctl --user stop) ' "$STUB_DIR/calls"
+    echo "--- files"
+    (cd "$T/home" && find . \( -type f -o -type l \) ! -path '*/mcp.git*' ! -path './.local/share/agentbox/*' | LC_ALL=C sort)
+  } | sed "s/$v/<T>/g" > "$got"
+  if [[ "${GOLDEN_UPDATE:-}" == 1 ]]; then
+    cp "$got" "$want"
+  elif ! diff -u "$want" "$got" > "$T/uninstall.diff"; then
+    fail "uninstall differs from tests/golden/uninstall-$1 (-golden, +uninstall):"$'\n'"$(sed 's/^/      | /' "$T/uninstall.diff")"
+  fi
+}
+
+test_uninstall_golden() {
+  rel_setup "${FUNCNAME[0]}"
+  make_release v1.0.0
+  find "$T/rel/agentbox-v1.0.0/mcp" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  ix_manifest "$T/rel/agentbox-v1.0.0"
+  ab_cmd bash "$T/rel/agentbox-v1.0.0/install.sh" --git-guard
+  assert_rc 0
+  # The Modules: of yours with a list Setting, one that agentbox cannot
+  # read (with and with no index), an old-format Module, a Module from git,
+  # and an index of a Module that is gone.
+  manifest_module yours 'format = 1' '[settings.YOURS_TEAMS]' 'list = true' 'check = "name"' '[secrets.tok]' \
+    '[secrets."team_{item}"]' 'for_each = "YOURS_TEAMS"' '[images]' 'app = "docker.io/x/yours:1"' \
+    '[[servers]]' 'name = "yours"' 'url = "https://yours.example/mcp"'
+  manifest_module bad 'format = 1' '[settings.BAD_TEAMS]' 'for_each = "BAD_TEAMS"' '[['
+  sed -i '2s/$/\nlist = true/' "$CFG/mcp.local/bad/module.toml"
+  manifest_module noindex 'format = 1' '[['
+  mkdir -p "$CFG/mcp.local/old" "$(cache modules/git)"
+  printf '%s\n' 'MCP_SECRETS=(old_s)' 'MCP_IMAGES=(docker.io/x/old:1)' > "$CFG/mcp.local/old/mcp.sh"
+  git_module jira 'format = 1' '[secrets.tok]' '[images]' 'app = "docker.io/x/jira:1"' '[[servers]]' 'url = "https://jira.example/mcp"'
+  printf '%s\0' index.format 1 images docker.io/x/bad:1 secrets bad_tok secrets.for_each bad_team_a > "$(cache modules/bad)"
+  printf '%s\0' index.format 1 images docker.io/x/gone:1 secrets gone_tok > "$(cache modules/gone)"
+  config 'YOURS_TEAMS = ["a", "b"]' 'IX_TEAMS = ["c"]'
+  touch "$T/home/.cache/agentbox.updates.checked" "$T/home/.cache/agentbox.claude.updated" "$T/home/.cache/other"
+  echo "localhost/agentbox old-image-id" > "$(cache retired-images)"
+  echo "localhost/agentbox-built fp" > "$STUB_DIR/image_labels"
+  uninstall_podman_state() {
+    printf '%s\n' "agentbox-mcp-tabularis.service agentbox host service of tabularis [abc]" "agentbox-mine.service my own" > "$STUB_DIR/units"
+    printf '%s\n' "ab-mcp-ix x" "ab-claude-7 localhost/agentbox" "redis docker.io/library/redis:7" > "$STUB_DIR/running"
+    printf '%s\n' "ab-mcp-ix agentbox.config=1" "ab-mcp-ix agentbox.module=ix" "ab-claude-7 agentbox.repo=/r" > "$STUB_DIR/labels"
+    printf '%s\n' ab-claude-home ab-cache mydata > "$STUB_DIR/volumes"
+    printf '%s\n' ab-internal ab-services podman > "$STUB_DIR/networks"
+    printf '%s\n' "ab-services redis" "ab-services ab-claude-7" "ab-internal ab-mcp-ix" "podman redis" > "$STUB_DIR/netconns"
+    : > "$STUB_DIR/calls"
+  }
+  printf '%s\n' claude_oauth ix_tok ix_db ix_mcp_caller ix_team_c ix_team_x yours_tok yours_team_a yours_team_b bad_tok bad_team_a gone_tok old_s git_jira_tok mine > "$STUB_DIR/secrets"
+  cp -r -- "$T/home" "$T/home.before"
+  uninstall_podman_state
+  ab_cmd env PATH="$T/bin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes
+  uninstall_golden_check yes
+  chmod -R u+w -- "$T/home"; rm -rf -- "$T/home"; cp -r -- "$T/home.before" "$T/home"
+  uninstall_podman_state
+  ab_cmd env PATH="$T/bin:$PATH" "$T/home/.local/bin/agentbox" uninstall --yes --all
+  uninstall_golden_check all
+}
+
 # Uninstall: the manifests, the for_each secrets of the values
 # in config.toml (not of the environment), and the for_each names of the
-# index. A module of the old format: its mcp.sh, read as text.
+# index. A module of the old format: uninstall does not read its mcp.sh.
+# Its names stay, with a message.
 test_uninstall_manifest_readable() {
   setup "${FUNCNAME[0]}"
   index_tree
@@ -12966,8 +14668,10 @@ test_uninstall_manifest_readable() {
   [[ -f "$(cache modules/ix)" ]] || fail "the cache index removed by an uninstall that keeps the secrets"
   uninstall_all IX_TEAMS=env
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env github_pat_x git_gm_team_d" "secrets after --all"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_env old_s github_pat_x git_gm_team_d" "secrets after --all"
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
+  assert_out "^agentbox: MCP module 'old' \(.*/mcp.local/old\) has the old format, .* its images and keeps them.*podman images"
+  assert_out "^agentbox: MCP module 'old' \(.*/mcp.local/old\) has the old format, .* its secrets and keeps them.*podman secret ls"
   assert_no_out "no index|cannot read|command not found"
 }
 
@@ -13000,7 +14704,7 @@ test_uninstall_manifest_unreadable() {
   echo '[[' >> "$CFG/mcp.local/yours/module.toml"
   uninstall_all
   assert_rc 0
-  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_x yours_tok junk_s" "secrets after --all"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_team_x yours_tok old_s junk_s" "secrets after --all"
   grep -Eq '^podman secret (inspect|rm) (ix_\*|-x)$' "$STUB_DIR/calls" && fail "a secret name that the filter must refuse"
   grep -qx 'podman rmi docker.io/x/ix:1' "$STUB_DIR/calls" || fail "the image of ix left behind"
   assert_out "no index of MCP module 'yours' .*keeps its images"
@@ -13096,6 +14800,410 @@ test_uninstall_index_unreadable() {
   assert_no_out "Permission denied"
 }
 
+# Uninstall and damaged index files of the cache: a last field with no NUL
+# at the end counts, and a new line separates names. A "*" in a name does
+# not expand, also in a directory with files that match: the name filter
+# refuses the name.
+test_uninstall_index_damaged() {
+  setup "${FUNCNAME[0]}"
+  index_tree
+  mkdir -p "$(cache modules)" "$T/glob"
+  touch "$T/glob/ix_glob_x" "$T/glob/-a"
+  printf 'index.format\0001\000secrets.for_each\000no_nul_a no_nul_b' > "$(cache modules/aa)"
+  printf 'secrets\000lf_a\nlf_b\000lone' > "$(cache modules/bb)"
+  printf '%s\0' secrets 'ok_a ix_glob_* -a' > "$(cache modules/cc)"
+  secrets no_nul_a no_nul_b lf_a lf_b ok_a ix_glob_x lone
+  : > "$STUB_DIR/calls"
+  ( cd "$T/glob" && env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+      bash "$T/tree/agentbox" uninstall --yes --all ) > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "ix_glob_x lone" "secrets after --all"
+  if grep -Eq '^podman secret (inspect|rm) (ix_glob|-a|lone)' "$STUB_DIR/calls"; then fail "a name that the filter must refuse"; fi
+}
+
+# uninstall_run <args...>: agentbox uninstall <args> of the copy AB, with the
+# binary of this run (copy_command): no build in the test. Output in $T/out.
+uninstall_run() {
+  # One time in each test: a write to a binary that ran a moment ago can fail.
+  [[ -d "$AB/bin" ]] || copy_command
+  : > "$STUB_DIR/calls"
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" uninstall "$@" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+}
+
+# uninstall_removed: the calls of the last uninstall_run that remove or stop
+# something.
+uninstall_removed() {
+  grep -E '^(podman (rm|rmi|volume rm|network (rm|disconnect)|secret rm)|systemctl --user stop) ' "$STUB_DIR/calls"
+}
+
+# Uninstall deletes nothing by a pattern of names. A container goes by its
+# mark, when its name also starts with ab-. A network or a volume goes by
+# its exact name, or when such a container uses it. Each other ab-* stays,
+# and uninstall names it.
+test_uninstall_marks() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' "ab-mcp-y x" "own-name x" "ab-fwd-1-db x" "ab-pi-9 localhost/agentbox" "ab-mine x" "from-session x" "ab-claude-dev x" "redis x" \
+    > "$STUB_DIR/running"
+  # own-name and from-session: a container with a mark and another name
+  # stays. ab-claude-dev has a mark and a name ab-*: it goes.
+  printf '%s\n' "ab-mcp-y agentbox.config=1" "own-name agentbox.module=y" "ab-fwd-1-db agentbox.config=2" "ab-pi-9 agentbox.repo=/r" \
+    "from-session agentbox.repo=/r" "ab-claude-dev agentbox.repo=/r" "ab-mine mine=1" > "$STUB_DIR/labels"
+  printf '%s\n' ab-go ab-mcp-y-data ab-backup yours > "$STUB_DIR/volumes"
+  printf '%s\n' "ab-mcp-y ab-mcp-y-data" "ab-mcp-y yours" "ab-mine ab-backup" "own-name yours" > "$STUB_DIR/mounts"
+  printf '%s\n' ab-internal ab-fwd-1 ab-lab podman yours-net > "$STUB_DIR/networks"
+  printf '%s\n' "ab-fwd-1 ab-fwd-1-db" "yours-net ab-mcp-y" "ab-lab ab-mine" "ab-internal redis" > "$STUB_DIR/netconns"
+  uninstall_run --yes
+  assert_rc 0
+  assert_eq "$(started)" "ab-mine from-session own-name redis" "containers left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/volumes")" "ab-backup yours" "volumes left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-lab podman yours-net" "networks left"
+  assert_out "^kept container ab-mine: it has no mark of agentbox.*podman rm -f ab-mine$"
+  assert_out "^kept container own-name: it has a mark of agentbox, but no name ab-\\*\\. .*podman rm -f own-name$"
+  assert_out "^kept container from-session: it has a mark of agentbox, but no name ab-"
+  assert_out "^kept network ab-lab: .*podman network rm ab-lab$"
+  assert_out "^kept volume ab-backup: .*podman volume rm ab-backup$"
+  assert_no_out "kept (container|network|volume) (redis|yours|podman)"
+  if grep -Eq 'disconnect (ab-lab|yours-net|podman) ' "$STUB_DIR/calls"; then fail "a disconnect from a network that stays"; fi
+}
+
+# A container mytool of an image that you made from a sidecar (podman commit)
+# has each label of the sidecar. The container stays, with its anonymous
+# volumes, and with the network and the volume ab-* that only it uses.
+test_uninstall_commit_copy() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' "ab-mcp-grafana x" "mytool my/debug" > "$STUB_DIR/running"
+  local c
+  for c in ab-mcp-grafana mytool; do
+    printf '%s\n' "$c agentbox.config=1" "$c agentbox.module=grafana" "$c agentbox.repo=/r"
+  done > "$STUB_DIR/labels"
+  printf '%s\n' ab-mcp-grafana-data ab-mytool-data mytool-data > "$STUB_DIR/volumes"
+  printf '%s\n' "ab-mcp-grafana ab-mcp-grafana-data" "mytool ab-mytool-data" "mytool mytool-data" > "$STUB_DIR/mounts"
+  printf '%s\n' ab-egress ab-mytool podman > "$STUB_DIR/networks"
+  printf '%s\n' "ab-egress ab-mcp-grafana" "ab-mytool mytool" > "$STUB_DIR/netconns"
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(started)" "mytool" "containers left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/volumes")" "ab-mytool-data mytool-data" "volumes left"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-mytool podman" "networks left"
+  assert_out "^kept container mytool: it has a mark of agentbox, but no name ab-"
+  assert_out "^kept network ab-mytool: "
+  assert_out "^kept volume ab-mytool-data: "
+  if uninstall_removed | grep -q mytool; then fail "a call for mytool:"$'\n'"$(uninstall_removed)"; fi
+}
+
+# A path that ends in "." or "..", also with a slash after it: uninstall
+# refuses it before the first removal of any kind.
+test_uninstall_refuses_dot_paths() {
+  setup "${FUNCNAME[0]}"
+  local var last
+  echo "ab-mcp-y x" > "$STUB_DIR/running"
+  echo "ab-mcp-y agentbox.config=1" > "$STUB_DIR/labels"
+  echo ab-cache > "$STUB_DIR/volumes"
+  echo ab-internal > "$STUB_DIR/networks"
+  secrets claude_oauth
+  echo "agentbox-mcp-tabularis.service agentbox host service [abc]" > "$STUB_DIR/units"
+  mkdir -p "$T/data/inner" "$(cache modules)"
+  touch "$T/data/sibling" "$T/data/inner/f" "$(cache retired-images)"
+  for var in AB_HOME AB_INSTALL_DIR; do
+    for last in .. ../ ..// . ./; do
+      ( export "$var=$T/data/inner/$last"; uninstall_run --yes --all; exit "$RC" )
+      RC=$?
+      assert_rc 1
+      assert_out "^error: agentbox uninstall removes nothing: it does not remove $T/data/inner/$last, because the last part of the path is '\\.\\.?'$"
+      assert_no_out "^(removed|stopped|disconnected|agentbox: uninstalled)"
+      assert_eq "$(uninstall_removed)" "" "removals with $var=.../$last"
+      [[ -e "$T/data/sibling" && -e "$T/data/inner/f" ]] || fail "$var=.../$last: a file in the directory is gone"
+      [[ -e "$(cache retired-images)" && -e "$CFG/config.toml" ]] || fail "$var=.../$last: the cache or your files are gone"
+    done
+  done
+  # The root directory: the same refusal, with no removal before it.
+  ( export AB_INSTALL_DIR="$T/data/root"; ln -s / "$T/data/root"; uninstall_run --yes; exit "$RC" )
+  RC=$?
+  assert_rc 1
+  assert_out "removes nothing: .*the root directory"
+  assert_eq "$(uninstall_removed)" "" "removals with a link to the root directory"
+  # A bad AB_HOME stops uninstall also when your files would stay.
+  for last in .. ./; do
+    ( export AB_HOME="$T/data/inner/$last"; uninstall_run --yes; exit "$RC" )
+    RC=$?
+    assert_rc 1
+    assert_out "removes nothing: it does not remove $T/data/inner/$last, because"
+    assert_eq "$(uninstall_removed)" "" "removals with AB_HOME=.../$last and --yes alone"
+    [[ -e "$T/data/sibling" && -e "$(cache retired-images)" ]] || fail "AB_HOME=.../$last and --yes: a file is gone"
+  done
+  # The cache path: a link to the root directory.
+  mv -- "$T/home/.cache/agentbox" "$T/data/cache"
+  ln -s / "$T/home/.cache/agentbox"
+  uninstall_run --yes
+  assert_rc 1
+  assert_out "removes nothing: it does not remove $T/home/.cache/agentbox, the root directory"
+  assert_eq "$(uninstall_removed)" "" "removals with a cache that is a link to the root directory"
+  [[ -L "$T/home/.cache/agentbox" ]] || fail "uninstall removed the link of the cache"
+}
+
+# The cache, the install directory or AB_HOME is a link: uninstall changes
+# nothing in the target, and says that the files there stay.
+test_uninstall_links() {
+  setup "${FUNCNAME[0]}"
+  local slash d
+  links_make() {
+    mkdir -p "$T/disk/cache/modules" "$T/disk/inst/versions" "$T/disk/cfg/env" "$T/home/.cache"
+    touch "$T/disk/cache/modules/ix" "$T/disk/cache/yours" "$T/disk/inst/versions/f" "$T/disk/cfg/env/passwords"
+    chmod 400 "$T/disk/inst/versions/f"
+    rm -f -- "$T/home/.cache/agentbox" "$T/inst" "$T/cfg"
+    ln -s "$T/disk/cache" "$T/home/.cache/agentbox"
+    ln -s disk/inst "$T/inst"
+    ln -s "$T/disk/cfg" "$T/cfg"
+  }
+  links_state() { ( cd "$T/disk" && find . -printf '%p %m\n' | LC_ALL=C sort ); }
+  links_make
+  local before; before="$(links_state)"
+  for slash in "" /; do
+    links_make
+    # The secrets stay: the index of the modules, thus the link of the cache.
+    ( export AB_HOME="$T/cfg$slash" AB_INSTALL_DIR="$T/inst$slash"; uninstall_run --yes; exit "$RC" )
+    RC=$?
+    assert_rc 0
+    assert_eq "$(links_state)" "$before" "the targets after --yes, slash '$slash'"
+    [[ -L "$T/home/.cache/agentbox" ]] || fail "--yes removed the link of the cache"
+    [[ -L "$T/cfg" ]] || fail "--yes removed the link of AB_HOME"
+    [[ ! -L "$T/inst" ]] || fail "--yes kept the link of the install directory"
+    assert_out "^kept the link $T/home/.cache/agentbox; the files in $T/disk/cache stay: "
+    assert_out "^removed the link $T/inst$slash; the files in $T/disk/inst stay$"
+    links_make
+    ( export AB_HOME="$T/cfg$slash" AB_INSTALL_DIR="$T/inst$slash"; uninstall_run --yes --all; exit "$RC" )
+    RC=$?
+    assert_rc 0
+    assert_eq "$(links_state)" "$before" "the targets after --all, slash '$slash'"
+    for d in "$T/home/.cache/agentbox" "$T/inst" "$T/cfg"; do
+      [[ ! -L "$d" ]] || fail "--all kept the link $d"
+    done
+    assert_out "^removed the link $T/home/.cache/agentbox; the files in $T/disk/cache stay$"
+    assert_out "^removed the link $T/inst$slash; the files in $T/disk/inst stay$"
+    assert_out "^removed the link $T/cfg$slash; the files in $T/disk/cfg stay$"
+    assert_no_out "^removed $T"
+  done
+  # No modules/ in the target: --yes removes the link of the cache too.
+  links_make
+  rm -r -- "$T/disk/cache/modules"
+  uninstall_run --yes
+  assert_rc 0
+  assert_out "^removed the link $T/home/.cache/agentbox; the files in $T/disk/cache stay$"
+  [[ -e "$T/disk/cache/yours" ]] || fail "uninstall removed a file in the target of the cache"
+}
+
+# The label agentbox.build alone does not remove an image: an image that you
+# built from an image of agentbox has it too.
+test_uninstall_built_images() {
+  setup "${FUNCNAME[0]}"
+  local img
+  local -a yours=(localhost/my-agentbox-tool:1 localhost/agentboxer:1 docker.io/me/agentbox-tool:1 docker.io/localhost/agentbox-x:1)
+  printf '%s fp\n' localhost/agentbox-bb4-devtools:latest "${yours[@]}" > "$STUB_DIR/image_labels"
+  uninstall_run --yes --all
+  assert_rc 0
+  grep -qx 'podman rmi localhost/agentbox-bb4-devtools:latest' "$STUB_DIR/calls" || fail "the image that agentbox built kept"
+  for img in "${yours[@]}"; do
+    if grep -qF "podman rmi $img" "$STUB_DIR/calls"; then fail "uninstall removed your image $img"; fi
+  done
+}
+
+# With no container left, each network and volume that agentbox makes goes by
+# its name. With the secrets kept, the index of the modules and its lock
+# stay. The four stamps next to the cache go, and no other file there.
+test_uninstall_exact_names() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' ab-internal ab-egress ab-services ab-forward ab-mcp-woodpecker ab-mcp-woodpecker2 podman > "$STUB_DIR/networks"
+  mkdir -p "$(cache modules)" "$(cache sidecars)"
+  touch "$(cache modules/ix)" "$(cache modules.lock)" "$(cache sidecars/f)"
+  local f
+  for f in updates.checked claude.updated pi.updated trivy.updated mine; do touch "$T/home/.cache/agentbox.$f"; done
+  uninstall_run --yes
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-mcp-woodpecker2 podman" "networks left"
+  assert_eq "$(cd "$(cache .)" && find . -mindepth 1 | LC_ALL=C sort | paste -sd' ' -)" "./modules ./modules.lock ./modules/ix" "the cache"
+  assert_eq "$(cd "$T/home/.cache" && printf '%s ' agentbox.*)" "agentbox.mine " "the files next to the cache"
+  # The secrets go too: then the index and its lock go.
+  uninstall_run --yes --all
+  assert_rc 0
+  if [[ -e "$(cache .)" ]]; then fail "the cache left after --all"; fi
+}
+
+# AB_CONFIG names the settings file, also a .env file of v0.1.x. The file is
+# not in AB_HOME, so it stays.
+test_uninstall_ab_config() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$T/other"
+  echo 'GH_OWNERS = ["inhome"]' > "$CFG/config.toml"
+  echo 'GH_OWNERS = ["intoml"]' > "$T/other/my.toml"
+  echo 'GH_OWNERS="inenv"' > "$T/other/old.env"
+  secrets github_pat_inhome github_pat_intoml github_pat_inenv
+  AB_CONFIG="$T/other/my.toml" uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_inhome github_pat_inenv" "secrets after --all with my.toml"
+  AB_CONFIG="$T/other/old.env" uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_inhome" "secrets after --all with old.env"
+  assert_eq "$(ls "$T/other" | paste -sd' ' -)" "my.toml old.env" "the files of AB_CONFIG"
+}
+
+# A link in mcp.git/ that names no installed version: uninstall says so, and
+# does not use the manifest there.
+test_uninstall_git_link_foreign() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$T/foreign" "$CFG/mcp.git"
+  printf '%s\n' 'format = 1' '[secrets.tok]' '[images]' 'app = "docker.io/x/jira:1"' '[[servers]]' 'url = "https://jira.example/mcp"' > "$T/foreign/module.toml"
+  ln -s "$T/foreign" "$CFG/mcp.git/jira"
+  secrets git_jira_tok
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_out "^agentbox: the link $CFG/mcp.git/jira does not name an installed version of the module\\. There is no index of MCP module 'jira' .*keeps its images"
+  assert_out "^agentbox: the link $CFG/mcp.git/jira does not name .*keeps its secrets"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "git_jira_tok" "secrets after --all"
+  if grep -q 'docker.io/x/jira' "$STUB_DIR/calls"; then fail "uninstall used the manifest of a foreign link"; fi
+  [[ -e "$T/foreign/module.toml" ]] || fail "uninstall removed the target of the link"
+}
+
+# A setting with a reserved name has no value from config.toml, as in a
+# start. Thus it gives no for_each secret. The other setting does.
+test_uninstall_reserved_setting() {
+  setup "${FUNCNAME[0]}"
+  manifest_module rs 'format = 1' '[settings.SKILL]' 'list = true' 'check = "name"' '[settings.RS_TEAMS]' 'list = true' 'check = "name"' \
+    '[secrets."skill_{item}"]' 'for_each = "SKILL"' '[secrets."team_{item}"]' 'for_each = "RS_TEAMS"' \
+    '[[servers]]' 'name = "rs"' 'url = "https://rs.example/mcp"'
+  printf '%s\n' 'SKILL = ["a"]' 'RS_TEAMS = ["a"]' >> "$CFG/config.toml"
+  secrets rs_skill_a rs_team_a
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "rs_skill_a" "secrets after --all"
+  assert_out "^  rs_skill_a$"
+}
+
+# No mcp.sh runs, and uninstall does not read one: an mcp.sh that it cannot
+# read gives no error.
+test_uninstall_old_format() {
+  setup "${FUNCNAME[0]}"
+  mkdir -p "$CFG/mcp.local/old" "$CFG/mcp.local/closed"
+  printf '%s\n' "touch '$T/ran'" 'MCP_SECRETS=(old_s)' 'MCP_IMAGES=(docker.io/x/old:1)' > "$CFG/mcp.local/old/mcp.sh"
+  echo 'MCP_SECRETS=(closed_s)' > "$CFG/mcp.local/closed/mcp.sh"
+  chmod 000 "$CFG/mcp.local/closed/mcp.sh"
+  secrets old_s closed_s
+  uninstall_run --yes --all
+  assert_rc 0
+  [[ ! -e "$T/ran" ]] || fail "uninstall ran an mcp.sh"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "old_s closed_s" "secrets after --all"
+  if grep -q '^podman rmi docker.io/x/old:1' "$STUB_DIR/calls"; then fail "uninstall read an mcp.sh"; fi
+  assert_eq "$(grep -c "^agentbox: MCP module '\(old\|closed\)' .* has the old format" "$T/out")" 4 "messages about the old format"
+  assert_no_out "Permission denied|cannot read"
+  assert_out "^  old_s$"
+  assert_out "^  closed_s$"
+}
+
+# podman cannot list the secrets: uninstall says so, and goes on.
+test_uninstall_secret_ls_fails() {
+  setup "${FUNCNAME[0]}"
+  secrets mine
+  STUB_SECRET_LS_FAIL=1 uninstall_run --yes --all
+  assert_rc 0
+  assert_out "^agentbox: podman cannot list the secrets that stay; list them with: podman secret ls$"
+  assert_no_out "kept these Podman secrets"
+  if [[ -e "$CFG" ]]; then fail "your files left after --all"; fi
+}
+
+# The settings file is not valid: uninstall names the line, and the
+# for_each secrets stay.
+test_uninstall_config_unreadable() {
+  setup "${FUNCNAME[0]}"
+  echo 'GH_OWNERS = [' > "$CFG/config.toml"
+  secrets github_pat github_pat_a
+  uninstall_run --yes --all
+  assert_rc 0
+  assert_out "config.toml:[0-9]+: "
+  assert_out "^agentbox: agentbox cannot read .*config.toml, so it removes only the secrets of the list settings of MCP module 'github' that its index has"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/secrets")" "github_pat_a" "secrets after --all"
+}
+
+# An unknown option, a call with no HOME, and the bash part alone remove
+# nothing.
+test_uninstall_refuses() {
+  setup "${FUNCNAME[0]}"
+  uninstall_run --yes --al
+  assert_rc 2
+  assert_out "^error: unknown option '--al' \(agentbox uninstall \[--yes\] \[--all\]\)$"
+  assert_eq "$(cat "$STUB_DIR/calls")" "" "podman calls with an unknown option"
+  env HOME= XDG_CACHE_HOME="$T/home/.cache" AB_HOME="$CFG" PATH="$T/bin:$PATH" \
+    bash "$AB/agentbox" uninstall --yes --all > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 1
+  assert_out "HOME is not set"
+  assert_eq "$(cat "$STUB_DIR/calls")" "" "podman calls with no HOME"
+  env HOME="$T/home" PATH="$T/bin:$PATH" bash "$ROOT/lib/command.sh" uninstall --yes --all > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 2
+  assert_out "agentbox uninstall needs the Go binary"
+  if [[ ! -e "$CFG/config.toml" ]]; then fail "a refused uninstall removed your files"; fi
+}
+
+# A directory that uninstall cannot remove: it names the path, and stops
+# there with status 1.
+test_uninstall_file_stays() {
+  setup "${FUNCNAME[0]}"
+  if (( ! EUID )); then skip "root can remove each file"; return 0; fi
+  mkdir -p "$(cache fixed)"
+  touch "$(cache fixed/f)"
+  chmod 500 "$(cache fixed)"
+  uninstall_run --yes --all
+  chmod 700 "$(cache fixed)"
+  assert_rc 1
+  assert_out "^error: agentbox uninstall stops: .*fixed/f: permission denied$"
+  assert_no_out "^agentbox: uninstalled"
+  if [[ ! -e "$CFG/config.toml" ]]; then fail "uninstall went on after the error"; fi
+}
+
+# SIGTERM during a call of podman: podman gets it too, uninstall waits for
+# podman, and dies by the signal. Nothing after that call goes. A signal
+# that the caller ignores stays ignored.
+test_uninstall_signal() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local pid i
+  echo "ab-mcp-y x" > "$STUB_DIR/running"
+  echo "ab-mcp-y agentbox.config=1" > "$STUB_DIR/labels"
+  mkdir -p "$T/slow"
+  # The stand-in stops at "podman rm" until $T/go is there.
+  printf '%s\n' '#!/usr/bin/env bash' 'if [[ "$1" == rm ]]; then' \
+    "  trap 'echo end >> \"$T/order\"; exit 143' TERM" "  echo at >> \"$T/order\"" \
+    "  while [[ ! -e \"$T/go\" ]]; do sleep 0.05; done" 'fi' "exec \"$T/bin/podman\" \"\$@\"" > "$T/slow/podman"
+  chmod +x "$T/slow/podman"
+  slow_uninstall() {  # <shell code before>: starts it, and waits for podman rm
+    rm -f -- "$T/order"
+    ( eval "$1"; exec env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" PATH="$T/slow:$T/bin:$PATH" \
+        bash "$AB/agentbox" uninstall --yes --all ) > "$T/out" 2>&1 < /dev/null &
+    pid=$!
+    for (( i = 0; i < 600; i++ )); do
+      [[ ! -e "$T/order" ]] || return 0
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    fail "uninstall did not come to podman rm:"$'\n'"$(cat "$T/out")"
+  }
+  slow_uninstall :
+  kill -TERM "$pid"
+  RC=0; wait "$pid" || RC=$?
+  assert_rc 143
+  assert_eq "$(paste -sd' ' "$T/order")" "at end" "podman after SIGTERM"
+  assert_no_out "removed|uninstalled"
+  if [[ ! -e "$CFG/config.toml" ]]; then fail "uninstall went on after SIGTERM"; fi
+  slow_uninstall "trap '' TERM"
+  kill -TERM "$pid"
+  touch "$T/go"
+  RC=0; wait "$pid" || RC=$?
+  assert_rc 0
+  assert_out "^agentbox: uninstalled"
+}
+
 # After a rollback, uninstall reads the module of the installed release,
 # not of the newer release.
 test_uninstall_manifest_after_rollback() {
@@ -13166,77 +15274,15 @@ test_uninstall_github_owner_tokens() {
 
 # fixture_module_v2 <parent dir> <name>: a shared Module of format 2 in
 # <parent dir>/<name>: a Manifest with a Sidecar, a host file, a Hook with a
-# secret slot, and the program of the Hook. No loader of format 2 exists
-# yet. Only its own test uses the Module before ticket 25 of the Go core. The
-# keys follow the draft in .scratch/go-core/manifest-interface.md; change
-# them when the schema of format 2 is frozen.
+# secret slot, and the program of the Hook. It is the Module of the golden
+# case tests/manifest-2/fixture, with another name.
 fixture_module_v2() {
-  local d="$1/$2" up
+  local d="$1/$2" up f
   up="$(tr '[:lower:]-' '[:upper:]_' <<< "$2")"
   mkdir -p "$d/hook"
-  cat > "$d/module.toml" <<TOML
-# A fixture Module of format 2 for the tests (tests/run.sh,
-# fixture_module_v2).
-format = 2
-description = "A fixture Module of format 2"
-
-[settings.${up}_URL]
-required = true
-check = "url"
-help = "the base URL of the service"
-
-[settings.${up}_CA_FILE]
-check = "file"
-help = "a CA file on the host, optional"
-
-[secrets.tok]
-help = "a token of the service"
-
-[secrets.bridge_key]
-generate = true
-
-[images]
-server = "docker.io/library/nginx:1.27"
-
-[[sidecars]]
-name = "ab-mcp-$2"
-image = "server"
-networks = ["ab-services"]
-env = { UPSTREAM = "{${up}_URL}" }
-secret_env = { TOKEN = "tok" }
-files = [{ slot = "config", path = "/etc/$2/config.json" }]
-
-[[host_access]]
-kind = "file"
-setting = "${up}_CA_FILE"
-path = "/etc/$2/ca.pem"
-
-[hook]
-image = "agentbox"
-program = "hook/run"
-steps = ["check", "start"]
-
-[[hook.slots]]
-name = "config"
-secret = true
-
-[[servers]]
-name = "$2"
-url = "http://ab-mcp-$2:8000/mcp"
-caller = true
-TOML
-  cat > "$d/hook/run" <<'HOOK'
-#!/bin/sh
-# The Hook of the fixture Module: it reads the settings as JSON on its
-# input and answers in JSON. The check step accepts each value. The start
-# step fills the slot "config".
-input="$(cat)"
-case "$1" in
-  check) printf '{"problems": []}\n' ;;
-  start) printf '{"slots": {"config": %s}}\n' "$input" ;;
-  *) echo "unknown step: $1" >&2; exit 2 ;;
-esac
-HOOK
+  for f in module.toml hook/run; do
+    sed "s/fix-one/$2/g; s/FIX_ONE/$up/g" "$ROOT/tests/manifest-2/fixture/module/$f" > "$d/$f"
+  done
   chmod 755 "$d/hook/run"
 }
 

@@ -1,0 +1,2 @@
+GITMOD_JIRA_CLOUD__URL = "https://jira.example.com"
+GITMOD_JIRA_CLOUD__SERVER_IMAGE = "ghcr.io/example/jira:2"

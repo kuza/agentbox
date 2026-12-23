@@ -4,6 +4,145 @@ Each release has a section here; `agentbox update` shows it before you
 confirm, and `release.sh` refuses a version without one. Under "Action" go
 the steps a release needs from you, such as a rebuild.
 
+## Unreleased
+
+- Changed: agentbox reads the directory of each MCP module in the same
+  way: a shared module, a module of yours in `mcp.local/`, and a module
+  from git. It computes the git tree id of the directory, as it did
+  before only for a module from git. Thus these entries now make a
+  module broken, and the module stays out of the start:
+  - a symbolic link or another special file, such as a FIFO;
+  - a file or a directory that agentbox cannot read;
+  - a file name that is not UTF-8.
+- Changed: the Go binary reads the manifest (`module.toml`) of each MCP
+  module for the start, `agentbox setup`, `agentbox uninstall` and
+  `check-updates.sh`. It also writes the index of each module (the cache
+  files in `modules/`, and `module.index`). The messages and the files
+  stay the same, except for these changes:
+  - `lowercase = true` changes only the letters A to Z. Before, in a
+    UTF-8 locale, it also changed other letters, such as `Ä`.
+  - A manifest with `format = 2` in `mcp.local/` or in a module from git
+    gives "format 2 for your Modules and Modules from git comes in a
+    later agentbox release; run `agentbox update`".
+  - A `module.toml` that agentbox cannot read gives the code
+    `unreadable`.
+- Changed: the Go binary does the sync of the MCP modules from git at the
+  start, in `agentbox setup` and in `check-updates.sh`: the fetch, the
+  pending versions, the skip records, the consent screen, the update
+  screen, the install and the removal. The files, the screens, the
+  questions and the messages stay the same, except for these changes:
+  - A pending version of a module from git with a newer manifest format
+    (also `format = 2`) gives "has a newer format than this agentbox
+    reads; ... run `agentbox update`". As before, agentbox removes such a
+    version, and the next start fetches it again.
+  - The fetch reads all the files of a module with one git process.
+    Before, it ran one git process for each file.
+  - If the pager (`less`) of the update screen cannot start, agentbox
+    shows the text of the screen directly. Before, the text did not show.
+- Changed: the Go binary shows the sections of `agentbox setup` for the
+  skill sources, the pi extensions, the egress groups and the other
+  settings, and asks their questions. The menu, the questions, the
+  answers from a pipe and the saved files stay the same, except for these
+  changes:
+  - A number that is not an entry, such as `0`, gives only `no entry 0`.
+    Before, an error message of `sed` came first.
+  - The menu sorts the names of these sections in the order of their
+    bytes. Before, it used the sort order of your locale, and the order
+    of names with `-` or `.` could change with the locale.
+- Changed: the Go binary runs all of `agentbox setup`: the menu, the
+  section of the MCP modules, the modules from git, the items `a`, `g`
+  and `o`, and the save. The bash menu (`lib/setup.sh`) is gone. The code
+  of a module with an `mcp.sh` (its `mcp_check` and its
+  `mcp_secret_value`) still runs in bash. The menu, the questions, the
+  answers from a pipe and the saved files stay the same, except for these
+  changes:
+  - The menu sorts the names of the MCP modules in the order of their
+    bytes. Before, it used the sort order of your locale, and the order
+    of names with `-` or `.` could change with the locale.
+  - The save writes the changed keys into `config.toml` in the order of
+    their names. Before, the order of the new lines at the end of the
+    file could change from one run to the next.
+  - The save stores the Podman secrets in the order of their names, and
+    its messages come in that order.
+  - The item `o` lists the old files that did not convert in the order of
+    their bytes. Before, it used the sort order of your locale.
+  - A save that cannot make its work copy next to `config.toml` gives only
+    "could not write ...; nothing saved". Before, an error message of
+    `mktemp` came first.
+- Changed: `agentbox uninstall` runs in the Go binary, and removes nothing
+  by a pattern of names. The questions, `--yes`, `--all` and the order of
+  the steps stay the same, except for these changes:
+  - It removes a container only when the container has a label of
+    agentbox and a name `ab-*`. It removes the networks and the volumes
+    that agentbox makes by their exact names, and each other `ab-*`
+    network or volume that such a container uses. Before, it removed each
+    container, network and volume with a name `ab-*`, also one of yours.
+    Now it keeps the others, and writes a line with the name and the
+    command that removes it. It also names a container that has a label of
+    agentbox and another name.
+    It can also keep a session container of a version before the label
+    `agentbox.repo`.
+  - It does not read the `mcp.sh` of an old-format module any more. It
+    keeps the images and the secrets of such a module, and says so.
+  - When it removes the secrets, it lists the Podman secrets that stay,
+    because agentbox knows no module that uses them.
+  - It removes the four stamp files of agentbox next to the cache by
+    their names. Before, it removed each file `agentbox.*` there.
+  - When it cannot remove a file or directory, it stops with
+    `error: agentbox uninstall stops: ...` and the exit status 1. It
+    refuses to run with no `HOME`.
+  - It checks the paths of the cache, the installed versions and your
+    files (`AB_HOME`) before the first step. If a path is `/`, or ends in
+    `.` or `..`, it removes nothing and exits with status 1. Before, `rm`
+    refused such a path only after the containers, volumes and images were
+    gone.
+  - When the cache, the directory of the installed versions or `AB_HOME`
+    is a link, it changes nothing in the target of the link, also when
+    the path has a slash at its end. It says `removed the link ...; the
+    files in ... stay`. Before, it said "removed", and with a slash at
+    the end, `rm` could remove the files in the target. If the secrets
+    stay and the cache has the index of the modules, the link stays too.
+  - An answer at the end of the input with no new line counts as no.
+  - For a link in `mcp.git/` that names no installed version of the
+    module, it says "the link ... does not name an installed version of
+    the module".
+  - After Ctrl-C, or another stop signal, it stops the program that runs
+    (such as `podman`), waits for it, and then ends.
+  - When a list setting gives a name that no secret can have, uninstall
+    says that `for_each` secrets of the module can stay. Before, it said
+    nothing.
+  - It sorts the names in the order of their bytes. Before, it used the
+    sort order of your locale.
+- New: the setting `GRAFANA_IMAGE` gives the image of the `grafana` module,
+  for example to pin a version. `agentbox setup` shows its value, but does
+  not ask for it: set it in `config.toml`. Thus a script that gives the
+  answers through a pipe works as before. If podman cannot pull the image,
+  a sidecar that runs stays for the open sessions. `agentbox uninstall` keeps an
+  image that only this setting names, and writes a line with its name.
+- Changed: the `grafana` module has a manifest with `format = 2` and no
+  `mcp.sh`, and the Go binary starts its sidecar. The arguments of the
+  container stay the same. Thus the update does not make the container
+  again. The settings, the secrets and the MCP server do not change.
+- Changed: a network and an image that the Go binary makes for a module
+  have the label `agentbox.module`, as its sidecars do. A module cannot
+  take the network or the image of another module in `AB_MCP`.
+  `agentbox uninstall` also removes the networks `ab-*` with this label.
+- Changed: when podman cannot pull a sidecar image, `AB_UPGRADE=1` gives a
+  warning with the name of the image and continues. Before, the start
+  stopped. The image that you have stays in use.
+- Changed: `UNINSTALL_CONFIG` is not a reserved name for a setting of a
+  module any more. agentbox does not use this variable now.
+- Fixed: when the reader of a manifest fails (for example, `/tmp` is
+  full), agentbox keeps the pending version of a module from git. Before,
+  it removed the pending version, and the next start fetched it again.
+
+Action: if a module of yours in `mcp.local/` has a symbolic link, replace
+the link with a copy of the file.
+
+Action: if you have an old-format module (an `mcp.sh` with no
+`module.toml`), remove its images and secrets yourself after an
+uninstall: `podman images`, `podman secret ls`.
+
 ## v0.8.0
 
 - Changed: the Go binary reads your settings (`config.toml` and

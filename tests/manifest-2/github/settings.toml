@@ -1,0 +1,2 @@
+GH_OWNERS = ["MyOrg", "other-org"]
+GH_TOOLSETS = "repos,issues"

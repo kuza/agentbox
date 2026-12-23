@@ -1,0 +1,64 @@
+format = 2
+description = "Woodpecker CI pipelines, step logs and configs (read-only)"
+
+[settings.WOODPECKER_URL]
+required = true
+check = "url"
+
+[settings.WOODPECKER_CA]
+check = "file"
+
+[secrets.token]
+
+[secrets.bridge_key]
+generate = true
+
+[images]
+server = "ghcr.io/rtuszik/woodpecker-mcp:0.5.3"
+
+[values.url]
+url = "WOODPECKER_URL"
+trim_suffix = [{ suffix = "/api" }, { suffix = "/", repeat = true }]
+
+[values.ca]
+when = { setting = "WOODPECKER_CA", set = true }
+text = "/etc/nginx/woodpecker-ca.pem"
+else = "/etc/ssl/certs/ca-certificates.crt"
+
+[[warnings]]
+when = { setting = "WOODPECKER_URL", scheme = "http" }
+text = "WOODPECKER_URL is http://: the Woodpecker token, which can do all its user can, goes over the network unencrypted"
+
+[[networks]]
+name = "ab-mcp-woodpecker"
+internal = true
+
+[[host_access]]
+name = "ca"
+kind = "file"
+setting = "WOODPECKER_CA"
+optional = true
+
+[[sidecars]]
+name = "ab-mcp-woodpecker-srv"
+image = "server"
+networks = ["ab-mcp-woodpecker"]
+dns = ["127.0.0.1"]
+env = { WOODPECKER_SERVER = "http://ab-mcp-woodpecker:8081", WOODPECKER_MCP_READ_ONLY = "true", PORT = "8000" }
+
+[[sidecars]]
+name = "ab-mcp-woodpecker"
+image = "nginx"
+networks = ["ab-internal", "ab-egress", "ab-mcp-woodpecker"]
+upstream = "ab-mcp-woodpecker-srv"
+env = { WOODPECKER_URL = "{url}", WOODPECKER_CA_FILE = "{ca}" }
+secret_env = { WP_TOKEN = "token", WP_BRIDGE_KEY = "bridge_key", WP_CALLER_TOKEN = "mcp_caller" }
+files = [
+  { host_file = "ca", path = "/etc/nginx/woodpecker-ca.pem" },
+  { file = "nginx.conf.template", path = "/etc/nginx/templates/default.conf.template" },
+]
+
+[[servers]]
+name = "woodpecker"
+url = "http://ab-mcp-woodpecker:8080/mcp"
+caller = true

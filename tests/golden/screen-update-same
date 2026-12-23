@@ -1,0 +1,12 @@
+
+agentbox: an update of MCP module 'jira' from git asks for your consent.
+  module.toml:  no change
+  installed:    https://git.test/jira, commit <C1>
+  update:       https://git.test/jira, commit <C2>
+  what the update adds and removes: no server, egress host, secret or image
+  code:         runs code on the host (mcp.sh), with your rights
+  files:        <T>/home/.config/agentbox/mcp.git.d/pending/jira
+  read the change of the files first: diff -ru <V> <T>/home/.config/agentbox/mcp.git.d/pending/jira | cat -v
+agentbox: a yes replaces the installed version now. A session that runs now loses the servers of module 'jira' until you start that session again.
+agentbox: s skips this version: no start asks again until a new version comes.
+agentbox: allow the update of module 'jira'? [y/N/s] 

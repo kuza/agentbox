@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// The line edit runs through config_set (lib/config.sh) in tests/run.sh
-// (test_config_set_forms and the tests of agentbox setup). These tests
-// are a help for the work on this package.
+// The line edit runs through the save of agentbox setup in tests/run.sh
+// (test_setup_save_forms and the other tests of agentbox setup). These
+// tests are a help for the work on this package.
 
 func setLineFile(t *testing.T, file string, e Edit) (string, bool, error) {
 	t.Helper()

@@ -1,0 +1,3 @@
+effect=take-away
+GH_TOOLSETS: regex
+  <case>/settings.toml:1: GH_TOOLSETS: 'a;b': the value must match ^[a-z_]+$ (regex)

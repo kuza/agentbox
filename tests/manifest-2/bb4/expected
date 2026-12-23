@@ -1,0 +1,91 @@
+{
+  "module": "bb4",
+  "owner": "bb4",
+  "builds": [
+    {
+      "name": "devtools",
+      "image": "localhost/agentbox-bb4-devtools",
+      "containerfile": "<case>/module/devtools/Containerfile",
+      "context": "<case>/module/devtools",
+      "fingerprint": "01bfb4f69eb608c3"
+    }
+  ],
+  "generate": [
+    "bb4_bridge_key"
+  ],
+  "caller_secret": "bb4_mcp_caller",
+  "sidecars": [
+    {
+      "name": "ab-mcp-bb4-devtools",
+      "image": {
+        "kind": "build",
+        "name": "devtools",
+        "ref": "localhost/agentbox-bb4-devtools"
+      },
+      "networks": [
+        "ab-egress"
+      ],
+      "parts": [
+        "secret_files"
+      ],
+      "secret_files": [
+        {
+          "secret": "bb4_bridge_key",
+          "path": "/run/secrets/bb4_bridge_key"
+        }
+      ],
+      "args": [
+        "--stdio",
+        "chrome-devtools-mcp --wsEndpoint=ws://browser.example.internal:6100/u/octo-cat/devtools/browser --no-usage-statistics --no-performance-crux",
+        "--outputTransport",
+        "streamableHttp",
+        "--stateful",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--apiKeyFile",
+        "/run/secrets/bb4_bridge_key",
+        "--logLevel",
+        "none"
+      ]
+    },
+    {
+      "name": "ab-mcp-bb4",
+      "image": {
+        "kind": "core",
+        "name": "nginx"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress"
+      ],
+      "upstream": "ab-mcp-bb4-devtools",
+      "parts": [
+        "secret_env",
+        "files"
+      ],
+      "secret_env": [
+        {
+          "name": "BB4_CALLER_TOKEN",
+          "secret": "bb4_mcp_caller"
+        },
+        {
+          "name": "BB4_BRIDGE_KEY",
+          "secret": "bb4_bridge_key"
+        }
+      ],
+      "files": [
+        {
+          "kind": "file",
+          "path": "/etc/nginx/templates/default.conf.template",
+          "copy": "nginx.conf.template",
+          "content": "server { listen 8080; }\n"
+        }
+      ]
+    }
+  ],
+  "warnings": [
+    "BB4 IS ON: THE AGENT DRIVES A BROWSER THAT REACHES THE WHOLE INTERNET, PAST THE EGRESS ALLOWLIST."
+  ]
+}

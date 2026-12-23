@@ -1,0 +1,3 @@
+effect=keep
+start: hook-failure
+  the hook failed at the step start: the manifest has no slot 'other' (hook-failure)

@@ -1,0 +1,8 @@
+format = 1
+
+[settings.TRACKER_URL]
+check = "url"
+
+[[servers]]
+name = "tracker"
+url = "{TRACKER_URL.base}/mcp"

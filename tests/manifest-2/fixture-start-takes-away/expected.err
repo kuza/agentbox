@@ -1,0 +1,3 @@
+effect=take-away
+start: hook
+  the service refuses the token (hook)

@@ -37,6 +37,22 @@ func (r Record) Fields() []string {
 // A bad file gives its error records only, and no value. The error is for
 // a failure of the reader: a schema or a file that it cannot read.
 func Read(schemaPath, kind, path string) ([]Record, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return readData(schemaPath, kind, data)
+}
+
+// ReadManifest reads the bytes of a manifest (the kind manifest) with the
+// schema at schemaPath, as Read does. The Go loader of manifests
+// (internal/manifest) reads format 1 with the schema manifest.toml, and
+// format 2 with manifest-2.toml.
+func ReadManifest(schemaPath string, data []byte) ([]Record, error) {
+	return readData(schemaPath, "manifest", data)
+}
+
+func readData(schemaPath, kind string, data []byte) ([]Record, error) {
 	raw, err := os.ReadFile(schemaPath)
 	if err != nil {
 		return nil, err
@@ -44,10 +60,6 @@ func Read(schemaPath, kind, path string) ([]Record, error) {
 	schema, err := parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("the schema %s: %w", schemaPath, err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
 	}
 	r := &reader{schema: schema, kind: kind, statement: map[int]bool{}}
 	if err := r.read(data); err != nil {
@@ -649,6 +661,19 @@ func (r *reader) walk(t *table, rules *table, prefix string, line int) {
 			for i, item := range v.list {
 				p := path + "." + strconv.Itoa(i)
 				r.walk(item.table, keys, p+".", r.headerLine(p, line))
+			}
+		case want == "strings":
+			if code, msg, ok := formError(path, v, false); ok {
+				r.error(code, at, msg)
+				continue
+			}
+			if v.kind != kindList || slices.ContainsFunc(v.list, func(x *value) bool { return x.kind != kindString }) {
+				r.error("type", at, fmt.Sprintf("'%s' must be a list of strings", path))
+				continue
+			}
+			r.record("value", path+".#", at, at, strconv.Itoa(len(v.list)))
+			for i, item := range v.list {
+				r.record("value", path+"."+strconv.Itoa(i), at, at, item.str)
 			}
 		default:
 			if code, msg, ok := formError(path, v, ruleFlag(rule, "newline")); ok {

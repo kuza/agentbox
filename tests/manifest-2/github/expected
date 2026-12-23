@@ -1,0 +1,70 @@
+{
+  "module": "github",
+  "owner": "github",
+  "caller_secret": "github_mcp_caller",
+  "sidecars": [
+    {
+      "name": "ab-mcp-github-srv",
+      "image": {
+        "kind": "registry",
+        "name": "server",
+        "ref": "ghcr.io/github/github-mcp-server:latest"
+      },
+      "networks": [
+        "ab-egress"
+      ],
+      "args": [
+        "http"
+      ]
+    },
+    {
+      "name": "ab-mcp-github",
+      "image": {
+        "kind": "core",
+        "name": "nginx"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress"
+      ],
+      "upstream": "ab-mcp-github-srv",
+      "parts": [
+        "env",
+        "secret_env",
+        "files"
+      ],
+      "env": [
+        {
+          "name": "GH_TOOLSETS",
+          "value": "repos,issues"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "GH_PAT",
+          "secret": "github_pat"
+        },
+        {
+          "name": "GH_PAT_1",
+          "secret": "github_pat_myorg"
+        },
+        {
+          "name": "GH_PAT_2",
+          "secret": "github_pat_other-org"
+        },
+        {
+          "name": "GH_CALLER_TOKEN",
+          "secret": "github_mcp_caller"
+        }
+      ],
+      "files": [
+        {
+          "kind": "file",
+          "path": "/etc/nginx/templates/default.conf.template",
+          "copy": "default.conf.template",
+          "content": "server {\n    listen 8080;\n\n    location = /mcp {\n        proxy_set_header Authorization \"Bearer ${GH_PAT}\";\n    }\n    location = /o/myorg/mcp {\n        proxy_set_header Authorization \"Bearer ${GH_PAT_1}\";\n        proxy_set_header X-MCP-Toolsets \"${GH_TOOLSETS}\";\n    }\n    location = /o/other-org/mcp {\n        proxy_set_header Authorization \"Bearer ${GH_PAT_2}\";\n        proxy_set_header X-MCP-Toolsets \"${GH_TOOLSETS}\";\n    }\n\n    location / { return 404; }\n}\n"
+        }
+      ]
+    }
+  ]
+}

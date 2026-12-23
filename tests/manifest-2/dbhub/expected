@@ -1,0 +1,67 @@
+{
+  "module": "dbhub",
+  "owner": "dbhub",
+  "caller_secret": "dbhub_mcp_caller",
+  "host_access": [
+    {
+      "kind": "file",
+      "name": "sources",
+      "path": "<case>/home/dbhub.toml",
+      "target": "<case>/home/dbhub.toml"
+    }
+  ],
+  "slots": [
+    {
+      "name": "config",
+      "secret": true,
+      "file": "/cache/hook/config"
+    }
+  ],
+  "sidecars": [
+    {
+      "name": "ab-mcp-dbhub",
+      "image": {
+        "kind": "registry",
+        "name": "server",
+        "ref": "docker.io/bytebase/dbhub:1.5.0"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress"
+      ],
+      "parts": [
+        "secret_env",
+        "env",
+        "files"
+      ],
+      "env": [
+        {
+          "name": "DBHUB_ALLOWED_HOSTS",
+          "value": "ab-mcp-dbhub"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "DBHUB_AUTH_TOKEN",
+          "secret": "dbhub_mcp_caller"
+        }
+      ],
+      "files": [
+        {
+          "kind": "slot",
+          "path": "/etc/dbhub/dbhub.toml",
+          "copy": "dbhub.toml",
+          "from": "config"
+        }
+      ],
+      "args": [
+        "--transport",
+        "http",
+        "--port",
+        "8080",
+        "--config",
+        "/etc/dbhub/dbhub.toml"
+      ]
+    }
+  ]
+}

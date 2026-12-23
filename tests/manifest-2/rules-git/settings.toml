@@ -1,0 +1,3 @@
+GITMOD_JIRA_CLOUD__URL = "https://jira.example.com:8443/"
+GITMOD_JIRA_CLOUD__TEAMS = ["red", "blue"]
+GITMOD_JIRA_CLOUD__SERVER_IMAGE = "ghcr.io/example/jira@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"

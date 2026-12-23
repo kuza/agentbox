@@ -1,0 +1,21 @@
+
+agentbox: MCP module 'jira' from git asks for your consent:
+  origin:       https://git.test/jira, commit <C>, directory mods/jira
+  description:  Jira – a tool
+  servers:
+    jira: {URL.base}/mcp (with a caller token)
+    jira-{item}: https://{item}.example/mcp (one server for each item of GITMOD_JIRA__SITES)
+  egress hosts:
+    plain.example
+    .atlassian.example: allows each host under atlassian.example
+    10.1.2.3: an IP address
+    api.example:8443: port 8443, not 443
+    {URL.hostport}: from setting GITMOD_JIRA__URL: the value of the setting gives the host and the port
+    .{HOST}: from setting GITMOD_JIRA__HOST: the value of the setting gives the host and the port; allows each host under {HOST}
+  secrets:      git_jira_tok git_jira_pat_{item}
+  own secrets:  git_jira_own_a git_jira_own_b (the code of the module makes them)
+  images:       docker.io/acme/jira:1 docker.io/library/postgres:16
+  code:         runs code on the host (mcp.sh), with your rights. Read it first: cat -v <T>/home/.config/agentbox/mcp.git.d/pending/jira/mcp.sh
+  files:        <T>/home/.config/agentbox/mcp.git.d/pending/jira
+agentbox: s skips this version: no start asks again until a new version comes.
+agentbox: allow module 'jira'? [y/N/s] 

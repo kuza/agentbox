@@ -1,0 +1,80 @@
+{
+  "module": "fix-one",
+  "owner": "fix-one",
+  "generate": [
+    "fix-one_bridge_key"
+  ],
+  "caller_secret": "fix-one_mcp_caller",
+  "host_access": [
+    {
+      "kind": "file",
+      "name": "ca",
+      "setting": "FIX_ONE_CA_FILE",
+      "path": "<case>/ca.pem",
+      "target": "<case>/ca.pem",
+      "confirm": [
+        {
+          "owner": "fix-one",
+          "setting": "FIX_ONE_CA_FILE",
+          "value": "<case>/ca.pem"
+        }
+      ]
+    }
+  ],
+  "slots": [
+    {
+      "name": "config",
+      "secret": true,
+      "file": "/cache/hook/config"
+    }
+  ],
+  "sidecars": [
+    {
+      "name": "ab-mcp-fix-one",
+      "image": {
+        "kind": "registry",
+        "name": "server",
+        "ref": "docker.io/library/nginx:1.27"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-egress"
+      ],
+      "parts": [
+        "env",
+        "secret_env",
+        "files"
+      ],
+      "env": [
+        {
+          "name": "UPSTREAM",
+          "value": "https://x.example"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "TOKEN",
+          "secret": "fix-one_tok"
+        },
+        {
+          "name": "BRIDGE_KEY",
+          "secret": "fix-one_bridge_key"
+        }
+      ],
+      "files": [
+        {
+          "kind": "slot",
+          "path": "/etc/fix-one/config.json",
+          "copy": "config.json",
+          "from": "config"
+        },
+        {
+          "kind": "host_file",
+          "path": "/etc/fix-one/ca.pem",
+          "copy": "ca.pem",
+          "from": "ca"
+        }
+      ]
+    }
+  ]
+}

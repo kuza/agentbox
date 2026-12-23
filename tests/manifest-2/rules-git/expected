@@ -1,0 +1,76 @@
+{
+  "module": "jira-cloud",
+  "owner": "jira-cloud",
+  "networks": [
+    {
+      "name": "ab-mcp-jira-cloud",
+      "internal": true
+    }
+  ],
+  "generate": [
+    "git_jira-cloud_key"
+  ],
+  "caller_secret": "git_jira-cloud_mcp_caller",
+  "sidecars": [
+    {
+      "name": "ab-mcp-jira-cloud-srv",
+      "image": {
+        "kind": "registry",
+        "name": "server",
+        "ref": "ghcr.io/example/jira@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      },
+      "networks": [
+        "ab-egress",
+        "ab-mcp-jira-cloud"
+      ],
+      "parts": [
+        "env",
+        "secret_env",
+        "secret_files"
+      ],
+      "env": [
+        {
+          "name": "JIRA_URL",
+          "value": "https://jira.example.com:8443"
+        }
+      ],
+      "secret_env": [
+        {
+          "name": "TOK_1",
+          "secret": "git_jira-cloud_tok_red"
+        },
+        {
+          "name": "TOK_2",
+          "secret": "git_jira-cloud_tok_blue"
+        }
+      ],
+      "secret_files": [
+        {
+          "secret": "git_jira-cloud_key",
+          "path": "/run/key"
+        }
+      ]
+    },
+    {
+      "name": "ab-mcp-jira-cloud",
+      "image": {
+        "kind": "core",
+        "name": "nginx"
+      },
+      "networks": [
+        "ab-internal",
+        "ab-mcp-jira-cloud"
+      ],
+      "upstream": "ab-mcp-jira-cloud-srv",
+      "parts": [
+        "env"
+      ],
+      "env": [
+        {
+          "name": "UPSTREAM",
+          "value": "http://ab-mcp-jira-cloud-srv:8000"
+        }
+      ]
+    }
+  ]
+}

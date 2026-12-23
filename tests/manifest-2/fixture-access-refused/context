@@ -1,0 +1,4 @@
+name=fix-one
+origin=shared
+module=fixture
+access=refuse

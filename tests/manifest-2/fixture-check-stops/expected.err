@@ -1,0 +1,3 @@
+effect=keep
+check: hook-failure
+  the hook failed at the step check: exit status 137 (hook-failure)

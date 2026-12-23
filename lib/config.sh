@@ -52,15 +52,6 @@ warnings_review() {  # <the session's arguments...>
   rm -f -- "$AB_WARNINGS_FILE"
 }
 
-# The first <dir>/<name>.<extension> over <dirs>: yours before the shared
-# ones.
-conf_find() {  # <name> <extension> <dirs...>
-  local name="$1" ext="$2" d
-  shift 2
-  for d in "$@"; do [[ -f "$d/$name.$ext" ]] && { printf '%s\n' "$d/$name.$ext"; return 0; }; done
-  return 1
-}
-
 CONFIG_KEYS=(AB_MCP AB_EGRESS AB_FORWARD AB_LLM_LOCAL_PORT AB_SKILLS AB_SKILLS_DIR AB_PI_EXTENSIONS AB_UPDATE_EVERY AB_SERVICES AB_ENV_DIR AB_CHECK_UPDATES AB_GRAPHIFY_EXTRAS AB_TRIVY
   AB_PYTHON_VERSIONS AB_GO_VERSION AB_GOLANGCI_LINT_VERSION AB_WARNINGS_ASK)
 # The names that a setting of a module cannot have, as globs: a setting
@@ -94,7 +85,7 @@ RESERVED_NAMES=(
   ENABLE_CLAUDEAI_MCP_SERVERS ENV_FILE_ARGS HTTPS_PROXY HTTP_PROXY IMAGE INSTALL_DIR
   LESSHISTFILE LESSKEY LESSKEY_SYSTEM LESSKEYIN LESSKEYIN_SYSTEM LESSSECURE NO_PROXY
   REPO RESERVED_NAMES RETIRED_IMAGES RUNNING_VERSION SCRIPT_DIR SESSION_LOG_LINES SETTING_AT
-  SIDECARS_WANTED SKILL SOURCE SOURCE_FILE SSH_ASKPASS_REQUIRE STAMP STATUSLINE TERM_RESET TZ_ENV UNINSTALL_CONFIG
+  SIDECARS_WANTED SKILL SOURCE SOURCE_FILE SSH_ASKPASS_REQUIRE STAMP STATUSLINE TERM_RESET TZ_ENV
   UPDATE_EVERY USERNS UV_PROJECT_ENVIRONMENT VERSION_RE WITH_TRIVY WORK_DIR
 )
 
@@ -119,15 +110,6 @@ setting_name_reserved() {  # <name> <module>
     [[ "$1" == $glob ]] && return 0
   done
   return 1
-}
-
-# The names of <keys> of the module <module> that are not reserved
-# (setting_name_reserved), in their order, on one line. The menu reads,
-# sets, shows and forgets only these.
-settings_not_reserved() {  # <module> <keys...>
-  local key out=()
-  for key in "${@:2}"; do setting_name_reserved "$key" "$1" || out+=("$key"); done
-  echo "${out[*]-}"
 }
 
 # The reason that the module <module> with the settings <keys> cannot be
@@ -210,50 +192,6 @@ settings_file_record() {  # <type> <key> <value or message> <place>
     warning) ab_warn "$3" ;;
     value) _sf_values[$2]="$3" ;;
   esac
-}
-
-# Sets <key> in <file> (TOML, the kind config) to <value>, as bash gives
-# it (settings_load). With no <value>, it puts a # before the line of the
-# key (the key is then not set).
-# The other lines and the comment after the old value stay. A key that is
-# not set replaces its first "#KEY =" line (from config.toml.example), or
-# goes at the end. Give the real file: a link becomes a plain file.
-#
-# The type comes from lib/toml-schema/config.toml. A list is an array of
-# the words of <value>, split at spaces and commas. An int is digits. A bool
-# is true for 1. For 0, a bool that is on by default (AB_CHECK_UPDATES,
-# AB_WARNINGS_ASK) is false; another bool is unset. A key outside the schema
-# is a setting of a module. A key in CONFIG_SET_LISTS (setup_apply: the list
-# settings of the modules) is an array. Another key of a module keeps the
-# form of its line in the file or in the example: an array, a number, or a
-# string.
-#
-# It refuses a value on more than one line, or a line that it does not
-# understand, and says why. The line edit is in Go (agentbox internal
-# toml-set, internal/toml/edit.go). It writes a temp file, and moves it
-# over <file> only when toml_load can read it. 1 on any failure. Needs
-# lib/toml.sh.
-config_set() {  # <file> <key> [<value>]
-  # CONFIG_SET_NAME: the name of the file in messages, when <file> is a
-  # work copy (setup_save).
-  local file="$1" key="$2" tmp text rc=0 shown="${CONFIG_SET_NAME:-$1}"
-  local -A values=()
-  toml_load config "$file" values || { echo "error: $shown: cannot change $key (see the error above)" >&2; return 1; }
-  internal_binary || return 1
-  # The new file goes into a variable first: when nothing changes, no temp
-  # file is made. The "." keeps the last newlines. toml_load refused a NUL.
-  text="$("$AGENTBOX_BINARY" internal toml-set "$SCRIPT_DIR/lib/toml-schema/config.toml" "$file" "$shown" \
-    "${CONFIG_SET_LISTS:-}" "AB_CHECK_UPDATES AB_WARNINGS_ASK" "${@:2}"; rc=$?; printf .; exit "$rc")" || rc=$?
-  # 3: the key is not set, and stays so.
-  if (( rc == 3 )); then return 0; elif (( rc )); then return 1; fi
-  tmp="$(mktemp "$file.XXXXXX")" || return 1
-  # toml_load must read the new file: a bug here must not break your settings.
-  if ! printf '%s' "${text%.}" > "$tmp" || ! toml_load config "$tmp" values >/dev/null \
-    || ! chmod --reference="$file" -- "$tmp" || ! mv -f -- "$tmp" "$file"; then
-    rm -f -- "$tmp"
-    echo "error: $shown: could not set $key" >&2
-    return 1
-  fi
 }
 
 # The first pass reads the keys of agentbox, AB_MCP too. The enabled modules

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/kuza/agentbox/internal/stopsignal"
 )
 
 // Children runs programs and removes temporary paths on a signal.
@@ -120,18 +122,11 @@ func (c *Children) RemoveOnSignal(dir string) func() {
 // it exits with 128 + the number of the signal. A signal that the caller
 // ignored stays ignored. The function that it gives stops this.
 func (c *Children) OnSignal() func() {
-	var sigs []os.Signal
-	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
-		if !signal.Ignored(s) {
-			sigs = append(sigs, s)
-		}
-	}
-	if len(sigs) == 0 {
+	ch := make(chan os.Signal, 1)
+	if !stopsignal.Notify(ch, stopsignal.All...) {
 		return func() {}
 	}
-	ch := make(chan os.Signal, 1)
 	done := make(chan struct{})
-	signal.Notify(ch, sigs...)
 	go func() {
 		select {
 		case s := <-ch:

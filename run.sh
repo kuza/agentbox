@@ -195,10 +195,16 @@ fi
 # ---------------------------------------------------------------------------
 if [[ "${AB_UPGRADE:-}" == 1 ]]; then
   echo "agentbox: upgrading images..." >&2
+  # podman exits with status 1 after Ctrl-C, as after a failed pull. Without
+  # the trap, the loop would continue.
+  trap 'exit 130' INT
   for img in $(printf '%s\n' "$IMG_NGINX" ${MCP_IMAGES_ALL[@]+"${MCP_IMAGES_ALL[@]}"} | sort -u); do
+    # An image can come from a setting (an image pin): one that podman
+    # cannot pull does not stop the upgrade.
     image_retire "$img"
-    podman pull -q "$img" >/dev/null
+    podman pull -q "$img" >/dev/null || ab_warn "pull of $img failed: this start does not upgrade it"
   done
+  trap - INT
   image_retire "$IMAGE"
   build_image --pull --no-cache
   image_retire "$IMG_SQUID"

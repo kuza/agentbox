@@ -18,6 +18,9 @@
 # Settings of the grafana and graylog modules: base URLs, without /api or /mcp.
 #GRAFANA_URL = "https://grafana.example.internal"
 #GRAYLOG_URL = "https://graylog.example.internal"
+# Another image of the grafana server, for example to pin a version. Set it
+# here: `agentbox setup` shows it, but does not ask for it.
+#GRAFANA_IMAGE = "docker.io/grafana/mcp-grafana:latest"
 
 # Settings of the woodpecker module (README, Woodpecker (MCP)): the server's
 # base URL, without /api, and for an https server signed by your own CA its

@@ -96,3 +96,10 @@ The goals:
   again, for each start and for `agentbox setup`.
 - The other decisions of this record stay: TOML for all files, the flat
   settings files and their limits.
+
+## Changed in step 4a of the Go core
+
+- `agentbox uninstall` runs in Go and does not read an `mcp.sh` as text
+  any more. It keeps the secrets and images of an old-format module, and
+  says so. Only the start still reads the setting names of such a module
+  as text.

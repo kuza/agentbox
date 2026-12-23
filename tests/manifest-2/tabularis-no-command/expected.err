@@ -1,0 +1,3 @@
+effect=take-away
+TABULARIS_CMD: command
+  <case>/settings.toml:1: TABULARIS_CMD: the command 'nothere' is not in PATH, or agentbox cannot run it (command)

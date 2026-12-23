@@ -1,0 +1,2 @@
+GRAFANA_URL = "https://grafana.example.internal"
+GRAFANA_IMAGE = "--privileged"

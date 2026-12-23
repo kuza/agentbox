@@ -2,7 +2,8 @@
 // file agentbox at the top of a release or a clone) starts it.
 //
 // "agentbox update" and "agentbox rollback" run in Go (release.go), and
-// "agentbox sync-skills" and "agentbox sync-pi-extension" too (sources.go).
+// "agentbox sync-skills" and "agentbox sync-pi-extension" too (sources.go),
+// and "agentbox setup" (setup.go) and "agentbox uninstall" (uninstall.go).
 // The binary gives each other command to the bash scripts: it replaces
 // itself with "bash lib/command.sh <arguments>" (execve). Thus bash gets
 // the same process, the arguments, the environment, the open files
@@ -52,6 +53,10 @@ func main() {
 			os.Exit(runRelease(args))
 		case "sync-skills", "sync-pi-extension":
 			os.Exit(runSync(args))
+		case "setup":
+			os.Exit(runSetup())
+		case "uninstall":
+			os.Exit(runUninstall(args[1:]))
 		}
 	}
 	status, err := delegate(args)

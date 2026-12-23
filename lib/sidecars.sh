@@ -4,6 +4,11 @@
 # content of the files it mounts, or the Podman secrets it holds (their IDs).
 # Changes nobody can see from here, such as a server that restarted on its
 # own and got a new address, need AB_RESTART=1.
+#
+# For a module of format 2, the Go package internal/runtime does the same,
+# with the same names, labels, config hash and owner rule. Change both.
+# One difference: before Go removes a container that runs, it pulls a missing
+# image. Here podman run pulls it, after the rm.
 
 SIDECARS_WANTED=()
 

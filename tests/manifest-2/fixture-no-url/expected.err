@@ -1,0 +1,3 @@
+effect=take-away
+FIX_ONE_URL: missing-setting
+  it needs FIX_ONE_URL in config.toml (agentbox setup)

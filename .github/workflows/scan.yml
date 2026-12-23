@@ -79,7 +79,7 @@ jobs:
             fields=()
             x=""
             while IFS= read -r -d '' x; do fields+=("$x"); done < "$f" || true
-            # A last field with no NUL at the end stays, as in mcp_index_read.
+            # A last field with no NUL at the end stays, as in Read of internal/manifest/index.
             [[ -z "$x" ]] || fields+=("$x")
             for (( i = 0; i + 1 < ${#fields[@]}; i += 2 )); do
               [[ "${fields[i]}" == images ]] || continue

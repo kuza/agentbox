@@ -1,0 +1,27 @@
+{
+  "module": "tabularis",
+  "owner": "tabularis",
+  "caller_secret": "tabularis_mcp_caller",
+  "host_access": [
+    {
+      "kind": "program",
+      "name": "tabularis",
+      "setting": "TABULARIS_CMD",
+      "path": "<case>/bin/tabularis",
+      "target": "<case>/bin/tabularis",
+      "args": [
+        "--flag",
+        "--mcp"
+      ],
+      "port": 47821,
+      "secret": "tabularis_bridge_key",
+      "confirm": [
+        {
+          "owner": "tabularis",
+          "setting": "TABULARIS_CMD",
+          "value": "<case>/bin/tabularis --flag --mcp"
+        }
+      ]
+    }
+  ]
+}

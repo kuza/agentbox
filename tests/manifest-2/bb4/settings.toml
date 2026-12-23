@@ -1,0 +1,3 @@
+BB4_URL = "http://browser.example.internal:5101/"
+BB4_USER = "octo-cat"
+BB4_DEVTOOLS_PORT = "6100"

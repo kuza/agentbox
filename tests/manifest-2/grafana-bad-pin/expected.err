@@ -1,0 +1,3 @@
+effect=take-away
+GRAFANA_IMAGE: image-pin
+  <case>/settings.toml:2: GRAFANA_IMAGE: not the name of an image (image-pin)

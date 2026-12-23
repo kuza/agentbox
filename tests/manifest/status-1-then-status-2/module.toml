@@ -1,0 +1,16 @@
+format = 1
+
+[settings.TRACKER_URL]
+required = true
+check = "url"
+
+[settings.TRACKER_SITES]
+list = true
+check = "url"
+
+[secrets."site_{item}"]
+for_each = "TRACKER_SITES"
+
+[[servers]]
+name = "tracker"
+url = "{TRACKER_URL.base}/mcp"

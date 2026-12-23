@@ -1,0 +1,3 @@
+effect=take-away
+start: hook-failure
+  the hook failed at the step start: exit status 125 (hook-failure)

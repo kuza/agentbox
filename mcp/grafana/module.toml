@@ -1,7 +1,7 @@
 # Grafana: dashboards, alerts, Prometheus and Loki queries through the
 # official grafana/mcp-grafana server. The service account token is only in
 # the sidecar. Agents authenticate to the sidecar with the caller token.
-format = 1
+format = 2
 description = "Grafana dashboards, alerts and Prometheus/Loki queries (read-only)"
 
 [settings.GRAFANA_URL]
@@ -9,11 +9,35 @@ required = true
 check = "url"
 help = "the base URL of Grafana, without /api"
 
+[settings.GRAFANA_IMAGE]
+help = "the image to use in place of the default one, for example to pin a version"
+
 [secrets.sa]
 help = "a Grafana service account token, Viewer role (README, step 2)"
 
 [images]
 server = "docker.io/grafana/mcp-grafana:latest"
+
+[image_pins]
+server = "GRAFANA_IMAGE"
+
+# GRAFANA_USAGE_STATS        no anonymous usage reporting to Grafana Labs
+# MCP_GRAFANA_SERVER_TOKEN   callers must send "Authorization: Bearer <token>"
+# --allowed-hosts            DNS-rebinding protection: only accept the Host
+#                            header that the agent sends
+# --disable-write            no write operations to Grafana, on top of the
+#                            Viewer role of the service account
+[[sidecars]]
+name = "ab-mcp-grafana"
+image = "server"
+networks = ["ab-internal", "ab-egress"]
+env = { GRAFANA_URL = "{GRAFANA_URL.base}", GRAFANA_USAGE_STATS = "disabled" }
+secret_env = { GRAFANA_SERVICE_ACCOUNT_TOKEN = "sa", MCP_GRAFANA_SERVER_TOKEN = "mcp_caller" }
+args = [
+  "-t", "streamable-http", "--address", "0.0.0.0:8000",
+  "--allowed-hosts", "ab-mcp-grafana:8000,ab-mcp-grafana",
+  "--disable-write",
+]
 
 [[servers]]
 name = "grafana"
