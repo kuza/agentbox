@@ -25,12 +25,16 @@ func runUninstall(args []string) int {
 	}
 	ignoreInherited(os.Environ())
 	home := sources.Home()
-	cache := os.Getenv("XDG_CACHE_HOME")
-	if cache == "" {
-		cache = os.Getenv("HOME") + "/.cache"
-	}
-	p := uninstall.Paths{Root: root, Home: home, CacheHome: cache}
+	p := uninstall.Paths{Root: root, Home: home, CacheHome: cacheHome()}
 	p.ConfigFile, p.ConfigOld = configFiles(home, os.Getenv("AB_CONFIG"))
 	e := release.NewEnv(root, os.Stdin, os.Stdout, os.Stderr)
 	return uninstall.New(p, e, os.Stdout, os.Stderr).Run(args)
+}
+
+// cacheHome gives ${XDG_CACHE_HOME:-$HOME/.cache}.
+func cacheHome() string {
+	if cache := os.Getenv("XDG_CACHE_HOME"); cache != "" {
+		return cache
+	}
+	return os.Getenv("HOME") + "/.cache"
 }

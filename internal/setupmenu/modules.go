@@ -457,7 +457,8 @@ func (mn *Menu) load(name string) *modInfo {
 	if err != nil {
 		return &modInfo{bad: true}
 	}
-	where := manifest.Where{ConfigFile: mn.paths.ConfigFile}
+	path, _ := mn.env("PATH")
+	where := manifest.Where{ConfigFile: mn.paths.ConfigFile, Home: mn.paths.Home, Path: filepath.SplitList(path)}
 	if v := mn.engine.View(ctx, m, mn.settings(m, false), where); v.Status() > 1 {
 		return &modInfo{bad: true, reason: firstLine(v.Message())}
 	}
@@ -781,6 +782,18 @@ func (mn *Menu) moduleSettings(name, n string, all bool) {
 	}
 	required := in.required
 	for _, k := range in.notReserved(in.config) {
+		// No question: a new image pin must not take an answer that a script
+		// gives for a Secret.
+		if in.m.ImagePinOnly(k) {
+			if all {
+				h := in.settingHelp[k]
+				if h != "" {
+					h = ": " + h
+				}
+				mn.say("  %s (setting of %s, image pin%s): to change it, edit %s", k, name, h, mn.paths.ConfigFile)
+			}
+			continue
+		}
 		// A changed Setting empties the cache: read the info again.
 		now := mn.info(name)
 		h := now.settingHelp[k]

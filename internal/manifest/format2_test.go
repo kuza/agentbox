@@ -967,16 +967,19 @@ func TestStoredSecretOfFormat2(t *testing.T) {
 	}
 }
 
-// The Inventory has the images of the Manifest, of the pin and of the
-// builds, and each Secret.
+// The Inventory has the images of the Manifest and of the builds, the image
+// of the pin on its own, and each Secret.
 func TestInventoryOfFormat2(t *testing.T) {
 	fsys := fullFiles()
 	fsys["module.toml"] = file(full)
 	m := open2(t, fsys, Shared)
 	w, _ := fullHost(t)
 	inv := New(Deps{Host: OSHost{}}).Inventory(context.Background(), m, set("PIN", "docker.io/x/app:9"), w)
-	if want := []string{"docker.io/x/app:1.2", "docker.io/x/app:9", "localhost/agentbox-tracker-x"}; !slices.Equal(inv.Images, want) {
+	if want := []string{"docker.io/x/app:1.2", "localhost/agentbox-tracker-x"}; !slices.Equal(inv.Images, want) {
 		t.Errorf("Images %q, want %q", inv.Images, want)
+	}
+	if want := []string{"docker.io/x/app:9"}; !slices.Equal(inv.Pins, want) {
+		t.Errorf("Pins %q, want %q", inv.Pins, want)
 	}
 	slices.Sort(inv.Secrets)
 	if want := []string{"tracker_key", "tracker_made", "tracker_mcp_caller", "tracker_tok"}; !slices.Equal(inv.Secrets, want) {

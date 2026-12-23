@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/kuza/agentbox/internal/manifest"
 	"github.com/kuza/agentbox/internal/manifest/index"
 	"github.com/kuza/agentbox/internal/manifest/manifesttest"
 	"github.com/kuza/agentbox/internal/records"
+	"github.com/kuza/agentbox/internal/sources"
 )
 
 // internalManifestCase runs a golden case of tests/manifest through the Go
@@ -107,7 +109,7 @@ func manifestLoad(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			return 1
 		}
 		e := manifest.New(manifest.Deps{Host: manifest.OSHost{}})
-		v := e.View(context.Background(), m, s, manifest.Where{ConfigFile: args[0]})
+		v := e.View(context.Background(), m, s, hostPlaces(args[0]))
 		view = &v
 	}
 	w := records.NewWriter(stdout)
@@ -122,6 +124,12 @@ func manifestLoad(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return 0
+}
+
+// hostPlaces gives the places on this host for a View. configFile is the
+// settings file that the message of a missing Setting names.
+func hostPlaces(configFile string) manifest.Where {
+	return manifest.Where{ConfigFile: configFile, Home: sources.Home(), Path: filepath.SplitList(os.Getenv("PATH"))}
 }
 
 // settingValues reads "<key>\0<value>\0<place>\0" triples. An empty value

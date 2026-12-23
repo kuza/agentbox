@@ -108,6 +108,30 @@ func (r *resolve) pins(view *View) {
 	}
 }
 
+// ImagePinOnly is true when the Setting key (a full name) pins an image and
+// nothing else in the Manifest uses it.
+func (m *Module) ImagePinOnly(key string) bool {
+	if m.f2 == nil {
+		return false
+	}
+	name, pin := "", false
+	for s, full := range m.full {
+		if full == key {
+			name = s
+		}
+	}
+	for path, v := range m.v {
+		switch {
+		case strings.HasPrefix(path, "image_pins."):
+			pin = pin || v == name
+		case strings.HasPrefix(path, "settings"), path == "image_pins", strings.HasPrefix(path, "images"):
+		case v == name || strings.Contains(v, "{"+name+"}") || strings.Contains(v, "{"+name+"."):
+			return false
+		}
+	}
+	return pin
+}
+
 // holds is true when the condition c is true. A condition on a Setting that
 // failed is false: its problem is there already.
 func (r *resolve) holds(c *condition) bool {

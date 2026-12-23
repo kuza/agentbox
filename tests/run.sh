@@ -4550,6 +4550,689 @@ test_mcp_manifest_module_starts() {
   assert_out "tracker' left out of this session: missing podman secrets tracker_team_blue"
 }
 
+# --- modules of format 2 (internal/runtime) -----------------------------------
+
+# shared_module <name> <TOML lines...>: a shared module in the copy AB.
+shared_module() {
+  mkdir -p "$AB/mcp/$1"
+  printf '%s\n' "${@:2}" > "$AB/mcp/$1/module.toml"
+}
+
+# v2_module <name> <TOML lines...>: a shared module of format 2 with one
+# server. The lines go before its [[servers]].
+v2_module() {
+  shared_module "$1" 'format = 2' "${@:2}" '[[servers]]' "name = \"$1\"" "url = \"http://ab-mcp-$1:8080/mcp\""
+}
+
+# The module fx has all that Go makes for a module: a network, an image, a
+# generated Secret, sidecars and a file. fx_v2 writes it in format 2.
+# fx_script writes the same module in format 1, with an mcp.sh.
+fx_data() {  # <format> <TOML lines...>
+  shared_module fx "format = $1" "${@:2}" '[secrets.tok]' '[images]' 'app = "docker.io/x/fx:1"' \
+    '[[servers]]' 'name = "fx"' 'url = "http://ab-mcp-fx:8080/mcp"' 'caller = true'
+  mkdir -p "$AB/mcp/fx/img"
+  printf 'FROM x\n' > "$AB/mcp/fx/img/Containerfile"
+  printf 'conf\n\n' > "$AB/mcp/fx/fx.conf"
+}
+fx_v2() {
+  fx_data 2 '[secrets.key]' 'generate = true' '[builds.srv]' 'image = "localhost/agentbox-fx"' \
+    'containerfile = "img/Containerfile"' 'context = "img"' 'inputs = ["fx.conf"]' \
+    '[[networks]]' 'name = "ab-mcp-fx"' 'internal = true' \
+    '[[sidecars]]' 'name = "ab-mcp-fx-srv"' 'image = "srv"' 'networks = ["ab-mcp-fx"]' 'dns = ["127.0.0.1"]' \
+    'secret_files = { key = "/run/secrets/fx_key" }' 'args = ["--stdio", "a b", "--key=/run/secrets/fx_key"]' \
+    '[[sidecars]]' 'name = "ab-mcp-fx-app"' 'image = "app"' 'networks = ["ab-mcp-fx"]' \
+    '[[sidecars]]' 'name = "ab-mcp-fx"' 'image = "nginx"' 'networks = ["ab-internal", "ab-mcp-fx"]' 'upstream = "ab-mcp-fx-srv"' \
+    'env = { MODE = "x y" }' 'secret_env = { TOK = "tok", CALLER = "mcp_caller" }' \
+    'files = [{ file = "fx.conf", path = "/etc/fx.conf" }]'
+}
+fx_script() {
+  fx_data 1 'own_secrets = ["key"]'
+  cat > "$AB/mcp/fx/mcp.sh" <<'MOD'
+mcp_start() {
+  local id
+  ensure_caller_secret fx_key
+  podman network exists ab-mcp-fx || podman network create --internal ab-mcp-fx >/dev/null
+  image_ensure localhost/agentbox-fx "$(fx_print)" fx_build
+  start_sidecar ab-mcp-fx-srv --network ab-mcp-fx --dns 127.0.0.1 --secret fx_key \
+    localhost/agentbox-fx --stdio "a b" --key=/run/secrets/fx_key
+  start_sidecar ab-mcp-fx-app --network ab-mcp-fx "${MCP_IMAGE[app]}"
+  id="$(podman inspect -f '{{.Id}}' ab-mcp-fx-srv)"
+  start_sidecar ab-mcp-fx --network ab-internal --network ab-mcp-fx --label "agentbox.upstream=$id" \
+    -e "MODE=x y" --secret "fx_tok,type=env,target=TOK" --secret "fx_mcp_caller,type=env,target=CALLER" \
+    -v "$(sidecar_copy ab-mcp-fx "$MCP_DIR/fx.conf"):/etc/fx.conf:ro,Z" "$IMG_NGINX"
+}
+fx_print() { image_fingerprint "$MCP_DIR/img/Containerfile" "$(cat "$MCP_DIR/fx.conf")"; }
+fx_build() { build_local localhost/agentbox-fx "$MCP_DIR/img/Containerfile" "$(fx_print)" "$MCP_DIR/img" "$@"; }
+MOD
+}
+
+# The podman calls that change something, without the session.
+changes() {
+  grep -E '^podman (run -d|rm |rmi |build |start |secret (create|rm)|network (create|rm))' "$STUB_DIR/calls"
+}
+# The containers that this start made, in the order of the starts.
+made() { sed -n 's/^podman run -d --replace --name \([^ ]*\) .*/\1/p' "$STUB_DIR/calls" | paste -sd' ' -; }
+
+# The user updates agentbox: a module was a Script module, and is now a
+# module of format 2. Its sidecars, network, image and Secrets stay as they
+# are, because nothing changed. The network and the image have no owner
+# mark: they are from before it.
+test_mcp_format2_update_keeps_all() { format2_update_keeps_all "${FUNCNAME[0]}" .cache; }
+# With a slash at the end of XDG_CACHE_HOME, the path of a copy has "//".
+# The path is a part of the config hash.
+test_mcp_format2_update_keeps_all_slash() { format2_update_keeps_all "${FUNCNAME[0]}" .cache/; }
+# After a link, ".." is the parent of the target of the link. All paths below
+# the cache must keep it: the copies, the owner of the copies and the record
+# of a replaced image.
+test_mcp_format2_update_keeps_all_link() {
+  mkdir -p "$WORK/${FUNCNAME[0]}/other/dir" "$WORK/${FUNCNAME[0]}/other/cache" "$WORK/${FUNCNAME[0]}/home"
+  ln -s "$WORK/${FUNCNAME[0]}/other/dir" "$WORK/${FUNCNAME[0]}/home/link"
+  ln -s "$WORK/${FUNCNAME[0]}/other/cache" "$WORK/${FUNCNAME[0]}/home/.cache"
+  format2_update_keeps_all "${FUNCNAME[0]}" link/../cache
+  local cache="XDG_CACHE_HOME=$T/home/link/../cache"
+  assert_file_has "$(cache sidecars/ab-mcp-fx/fx.conf)" '^conf$'
+  echo "FROM y" > "$AB/mcp/fx/img/Containerfile"
+  ab_run "$cache" STUB_PULL_NEW=localhost/agentbox-fx --
+  assert_no_out "left out of this session"
+  grep -qx 'podman rmi id-localhost/agentbox-fx' "$STUB_DIR/calls" || fail "the replaced image not removed"
+  echo grafana > "$(cache sidecars/ab-mcp-fx/.module)"
+  : > "$STUB_DIR/running"; : > "$STUB_DIR/labels"
+  ab_run "$cache" --
+  assert_skipped fx
+  assert_out "ab-mcp-fx belongs to MCP module 'grafana'"
+}
+format2_update_keeps_all() {  # <test name> <the cache directory below HOME>
+  setup "$1"
+  local cache="XDG_CACHE_HOME=$T/home/$2"
+  config "AB_MCP=grafana fx" "GRAFANA_URL=https://grafana.example/"
+  secrets grafana_sa fx_tok
+  mv "$AB/mcp/grafana/module.toml" "$T/grafana.toml"
+  # The module grafana of v0.5.1.
+  shared_module grafana 'format = 1' '[settings.GRAFANA_URL]' 'required = true' 'check = "url"' '[secrets.sa]' \
+    '[images]' 'server = "docker.io/grafana/mcp-grafana:latest"' \
+    '[[servers]]' 'name = "grafana"' 'url = "http://ab-mcp-grafana:8000/mcp"' 'caller = true'
+  cat > "$AB/mcp/grafana/mcp.sh" <<'MOD'
+mcp_start() {
+  start_sidecar ab-mcp-grafana \
+    --network ab-internal --network ab-egress \
+    -e GRAFANA_URL="${MCP_FIELD[GRAFANA_URL.base]}" \
+    -e GRAFANA_USAGE_STATS=disabled \
+    --secret "${MCP_SECRET[sa]},type=env,target=GRAFANA_SERVICE_ACCOUNT_TOKEN" \
+    --secret "${MCP_SECRET[mcp_caller]},type=env,target=MCP_GRAFANA_SERVER_TOKEN" \
+    "${MCP_IMAGE[server]}" \
+    -t streamable-http --address 0.0.0.0:8000 \
+    --allowed-hosts ab-mcp-grafana:8000,ab-mcp-grafana \
+    --disable-write
+}
+MOD
+  fx_script
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  ab_run "$cache" STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(changes | grep -cE 'podman build .*localhost/agentbox-fx|network create --internal ab-mcp-fx$')" 2 "the network and the image of the script module"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-app ab-mcp-fx-srv ab-mcp-grafana" "sidecars of the script modules"
+  local labels; labels="$(sort "$STUB_DIR/labels")"
+  # The update.
+  mv "$AB/mcp/grafana/mcp.sh" "$T/grafana.sh"; mv "$AB/mcp/fx/mcp.sh" "$T/fx.sh"
+  mv "$T/grafana.toml" "$AB/mcp/grafana/module.toml"
+  fx_v2
+  ab_run "$cache" --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(changes)" "" "changes at the first start after the update"
+  assert_no_out "has \\[images\\]"
+  assert_eq "$(sort "$STUB_DIR/labels")" "$labels" "the labels, with the config hash"
+  assert_file_has "$(cache mcp-claude.json)" '"grafana"'
+}
+
+# A new start of a module of format 2 makes each part with the mark of its
+# owner. The next start changes nothing. A changed file, a new value of a
+# Secret and a new image make only the sidecars that use it again.
+test_mcp_format2_makes_and_reuses() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_out "^agentbox: created secret fx_key$"
+  grep -qx 'podman network create --internal --label agentbox.module=fx ab-mcp-fx' "$STUB_DIR/calls" || fail "the network: $(grep 'network create' "$STUB_DIR/calls")"
+  grep -qE "^podman build --layers=false --label agentbox.build=[0-9a-f]{16} --label agentbox.module=fx -t localhost/agentbox-fx -f $AB/mcp/fx/img/Containerfile $AB/mcp/fx/img$" "$STUB_DIR/calls" \
+    || fail "the image: $(grep '^podman build' "$STUB_DIR/calls")"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-app ab-mcp-fx-srv" "sidecars"
+  local dir id; dir="$(cache sidecars/ab-mcp-fx)"
+  id="$(awk '$1 == "ab-mcp-fx-srv" { print $2 }' "$STUB_DIR/ids")"
+  assert_eq "$(run_line ab-mcp-fx | sed -E 's/(agentbox.config=)[0-9a-f]{16} /\1H /')" \
+    "podman run -d --replace --name ab-mcp-fx --label agentbox.config=H --label agentbox.module=fx --network ab-internal --network ab-mcp-fx --label agentbox.upstream=$id -e MODE=x y --secret fx_tok,type=env,target=TOK --secret fx_mcp_caller,type=env,target=CALLER -v $dir/fx.conf:/etc/fx.conf:ro,Z docker.io/library/nginx:alpine" "nginx"
+  assert_eq "$(cat "$dir/.module") $(stat -c %a "$dir/fx.conf") $(ls -A "$dir" | paste -sd' ' -)" "fx 644 .module fx.conf" "the copies"
+  # No value of a Secret is an argument or a message.
+  local value; value="$(cat "$STUB_DIR/secret-fx_key")"
+  [[ "$value" =~ ^[A-Za-z0-9]{30,}$ ]] || fail "the value of fx_key: '$value'"
+  if grep -qF -- "$value" "$STUB_DIR/calls" "$T/out"; then fail "the value of fx_key in an argument or a message"; fi
+  ab_run --
+  assert_eq "$(changes)" "" "changes at the second start"
+  # The file is an input of the image too.
+  echo more >> "$AB/mcp/fx/fx.conf"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(made)" "ab-mcp-fx" "sidecars after a changed file"
+  grep -q '^podman build .*agentbox.module=fx .*-t localhost/agentbox-fx ' "$STUB_DIR/calls" || fail "the image not built again"
+  echo new > "$STUB_DIR/secret-fx_tok"
+  ab_run --
+  assert_eq "$(made)" "ab-mcp-fx" "sidecars after a new value of a Secret"
+  echo "docker.io/x/fx:1 pulled" >> "$STUB_DIR/image_ids"
+  ab_run --
+  assert_eq "$(made)" "ab-mcp-fx-app" "sidecars after a new image"
+  # The proxy comes again with its upstream.
+  sed -i '/^ab-mcp-fx-srv /d' "$STUB_DIR/running"
+  ab_run --
+  assert_eq "$(made)" "ab-mcp-fx-srv ab-mcp-fx" "a new upstream"
+  ab_run AB_RESTART=1 --
+  assert_eq "$(made)" "ab-mcp-fx-srv ab-mcp-fx-app ab-mcp-fx ab-egress" "AB_RESTART=1"
+}
+
+# A Setting pins the image of a module (image_pins).
+test_mcp_image_pin_by_setting() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"
+  secrets grafana_sa
+  ab_run --
+  run_line ab-mcp-grafana | grep -F ' docker.io/grafana/mcp-grafana:latest -t ' > /dev/null || fail "the image of the manifest: $(run_line ab-mcp-grafana)"
+  local pin; pin="docker.io/grafana/mcp-grafana@sha256:$(printf '0%.0s' {1..64})"
+  config "GRAFANA_IMAGE=$pin"
+  ab_run --
+  assert_rc 0
+  assert_no_out "unknown key|left out"
+  run_line ab-mcp-grafana | grep -F " $pin -t streamable-http " > /dev/null || fail "the pin: $(run_line ab-mcp-grafana)"
+  # An upgrade pulls the pin, not the image of the manifest.
+  ab_run AB_UPGRADE=1 --
+  grep -qx "podman pull -q $pin" "$STUB_DIR/calls" || fail "the pin not pulled: $(grep '^podman pull' "$STUB_DIR/calls")"
+  if grep -q '^podman pull .*mcp-grafana:latest' "$STUB_DIR/calls"; then fail "the image of the manifest pulled"; fi
+  # The podman commands work with this pin, and no warning is about images.
+  assert_no_out "has \\[images\\]"
+  # A value that is not the name of an image: left out, with the place.
+  sed -i 's/^GRAFANA_IMAGE = .*/GRAFANA_IMAGE = "--privileged"/' "$CFG/config.toml"
+  ab_run --
+  assert_skipped grafana
+  assert_out "'grafana' left out of this session: $CFG/config.toml:3: GRAFANA_IMAGE: not the name of an image"
+}
+
+# The names of module foo-bar are valid names of a module foo too. While
+# foo-bar is in AB_MCP, foo cannot have its container, its network or its
+# image, and all of them stay. After foo-bar leaves AB_MCP, foo gets them
+# with its own mark.
+format2_name_of_another() {  # <test name> <name> <TOML lines of foo...>
+  setup "$1"
+  local name="$2"
+  mkdir -p "$AB/mcp/foo/img" "$AB/mcp/foo-bar/img"
+  echo 'FROM foo' > "$AB/mcp/foo/img/Containerfile"; echo 'FROM foo-bar' > "$AB/mcp/foo-bar/img/Containerfile"
+  v2_module foo "${@:3}"
+  v2_module foo-bar '[builds.app]' 'image = "localhost/agentbox-foo-bar"' 'containerfile = "img/Containerfile"' 'context = "img"' \
+    '[[networks]]' 'name = "ab-mcp-foo-bar"' 'internal = true' \
+    '[[sidecars]]' 'name = "ab-mcp-foo-bar"' 'image = "app"' 'networks = ["ab-mcp-foo-bar"]'
+  echo ab-mcp-foo-bar > "$STUB_DIR/networks_absent"
+  config "AB_MCP=foo-bar foo"
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-foo-bar --
+  ab_run --
+  assert_skipped foo
+  assert_out "'foo' left out of this session: $name belongs to MCP module 'foo-bar': use another name; open sessions keep what it already runs$"
+  assert_eq "$(changes)" "" "changes by foo"
+  assert_eq "$(cat "$STUB_DIR/network_labels") $(cat "$STUB_DIR/image_owner")" \
+    "ab-mcp-foo-bar agentbox.module=foo-bar localhost/agentbox-foo-bar foo-bar" "the owner marks"
+  assert_file_has "$(cache mcp-claude.json)" '"foo-bar"'
+  : > "$CFG/config.toml"; config "AB_MCP=foo"
+}
+
+test_mcp_format2_container_of_another_module() {
+  format2_name_of_another "${FUNCNAME[0]}" ab-mcp-foo-bar '[images]' 'app = "docker.io/x/a:1"' \
+    '[[sidecars]]' 'name = "ab-mcp-foo-bar"' 'image = "app"' 'networks = ["ab-internal"]'
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  run_line ab-mcp-foo-bar | grep -F -- '--label agentbox.module=foo ' > /dev/null || fail "the container not of foo"
+}
+
+test_mcp_format2_network_of_another_module() {
+  format2_name_of_another "${FUNCNAME[0]}" ab-mcp-foo-bar '[images]' 'app = "docker.io/x/a:1"' \
+    '[[networks]]' 'name = "ab-mcp-foo-bar"' 'internal = true' \
+    '[[sidecars]]' 'name = "ab-mcp-foo"' 'image = "app"' 'networks = ["ab-mcp-foo-bar"]'
+  # The container of foo-bar uses the network at this start: podman does
+  # not remove it. The end of the start removes the container.
+  echo "ab-mcp-foo-bar ab-mcp-foo-bar" > "$STUB_DIR/netconns"
+  ab_run --
+  assert_skipped foo
+  assert_out "ab-mcp-foo-bar belongs to MCP module 'foo-bar', which is not in AB_MCP, and agentbox cannot remove it yet: network ab-mcp-foo-bar is in use"
+  [[ " $(started) " != *" ab-mcp-foo-bar "* ]] || fail "the container of foo-bar stays"
+  : > "$STUB_DIR/netconns"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(cat "$STUB_DIR/network_labels")" "ab-mcp-foo-bar agentbox.module=foo" "the network of foo"
+}
+
+test_mcp_format2_image_of_another_module() {
+  format2_name_of_another "${FUNCNAME[0]}" localhost/agentbox-foo-bar \
+    '[builds.app]' 'image = "localhost/agentbox-foo-bar"' 'containerfile = "img/Containerfile"' 'context = "img"' \
+    '[[sidecars]]' 'name = "ab-mcp-foo"' 'image = "app"' 'networks = ["ab-internal"]'
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out of this session"
+  assert_eq "$(cat "$STUB_DIR/image_owner")" "localhost/agentbox-foo-bar foo" "the image of foo"
+}
+
+# A failure of podman leaves one module of format 2 out, with the reason of
+# podman, and what it runs stays. A network that is not --internal and a
+# missing Secret take it away. The agent config and the egress rules then
+# do not have the module.
+test_mcp_format2_left_out() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  sed -i 's/^format = 2$/&\negress = ["fx.example"]/' "$AB/mcp/fx/module.toml"
+  config "AB_MCP=fx grafana" "GRAFANA_URL=https://grafana.example"
+  secrets fx_tok grafana_sa
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_file_has "$(cache squid-allow.conf)" 'fx\.example'
+  assert_file_has "$(cache mcp-pi.json)" '"fx"'
+  left_out() {  # <reason, a pattern>
+    assert_skipped fx
+    assert_out "'fx' left out of this session: $1$"
+    assert_file_lacks "$(cache squid-allow.conf)" 'fx\.example'
+    assert_file_lacks "$(cache mcp-pi.json)" '"fx"'
+    if session_args | grep FX > /dev/null; then fail "the session has a token of fx"; fi
+    assert_file_has "$(cache mcp-claude.json)" '"grafana"'
+  }
+  ab_run AB_RESTART=1 STUB_RUN_FAIL=ab-mcp-fx-app --
+  left_out "could not start ab-mcp-fx-app: stub: cannot start ab-mcp-fx-app; open sessions keep what it already runs"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-srv ab-mcp-grafana" "sidecars after a failure"
+  ab_run --
+  assert_no_out "left out"
+  assert_file_has "$(cache squid-allow.conf)" 'fx\.example'
+  ab_run STUB_NET_INTERNAL=false --
+  left_out "podman network ab-mcp-fx is not --internal: .*: podman network rm ab-mcp-fx; what it ran is removed"
+  assert_eq "$(started)" "ab-egress ab-mcp-grafana" "sidecars after the take-away"
+  [[ ! -e "$(cache sidecars/ab-mcp-fx)" ]] || fail "the copies stay"
+  # The generated Secret cannot be made.
+  sed -i '/^fx_key$/d' "$STUB_DIR/secrets"
+  ab_run STUB_SECRET_CREATE_FAIL=1 --
+  left_out "could not create the Podman secret fx_key: database is locked; open sessions keep what it already runs"
+  sed -i '/^fx_tok$/d' "$STUB_DIR/secrets"
+  ab_run --
+  left_out "missing podman secrets fx_tok .*"
+}
+
+# Two starts at the same time: the other start makes the network and the
+# generated Secret first. This start uses them.
+test_mcp_format2_two_starts() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  ab_run STUB_RACE="ab-mcp-fx fx_key" --
+  assert_rc 0
+  assert_no_out "left out|rror"
+  grep -q '^podman network create ' "$STUB_DIR/calls" || fail "the network not tried"
+  assert_eq "$(cat "$STUB_DIR/secret-fx_key")" other "the Secret of the other start"
+  assert_eq "$(started)" "ab-egress ab-mcp-fx ab-mcp-fx-app ab-mcp-fx-srv" "sidecars"
+}
+
+# A stop signal while Go runs podman: podman ends, and the start leaves the
+# module out. For a signal during the write of a copy, see
+# TestSignalRemovesTheTemporaryCopy (internal/runtime).
+test_mcp_format2_signal() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  mv "$T/bin/podman" "$T/bin/podman.stub"
+  cat > "$T/bin/podman" <<MOD
+#!/usr/bin/env bash
+if [[ "\$*" == "run -d "*"--name ab-mcp-fx-app "* ]]; then
+  trap 'echo stopped > "$T/podman-ended"; exit 1' TERM INT
+  echo \$PPID > "$T/go.pid"
+  while :; do sleep 0.1; done
+fi
+exec "$T/bin/podman.stub" "\$@"
+MOD
+  chmod +x "$T/bin/podman"
+  ( ab_run --; echo "$RC" > "$T/rc" ) &
+  local i pid=""
+  for (( i = 0; i < 600; i++ )); do
+    if [[ -s "$T/go.pid" ]]; then pid="$(cat "$T/go.pid")"; break; fi
+    sleep 0.1
+  done
+  [[ -n "$pid" ]] || { fail "podman run did not start"; return 0; }
+  kill -TERM "$pid"
+  wait
+  assert_eq "$(cat "$T/podman-ended" 2>/dev/null)" stopped "podman after the signal"
+  assert_out "'fx' left out of this session: its start failed"
+}
+
+# A container that is there, but does not run (it crashed), starts again.
+test_mcp_format2_stopped_container() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run --
+  echo ab-mcp-fx-app > "$STUB_DIR/stopped"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(made)" "ab-mcp-fx-app" "sidecars after a crash of one"
+}
+
+# The copies of another module in AB_MCP hold the name of its container,
+# also when the container is gone, and when the sidecar of this module has no
+# file. Go checks the owner before it writes a copy. The mark of a module
+# from git counts too, and its reason tells how to free the name.
+test_mcp_format2_owner_of_copies() {
+  setup "${FUNCNAME[0]}"
+  local dir files side=('[images]' 'app = "docker.io/x/a:1"' '[[sidecars]]' 'name = "ab-mcp-foo-bar"' 'image = "app"' 'networks = ["ab-internal"]')
+  dir="$(cache sidecars/ab-mcp-foo-bar)"
+  v2_module foo-bar
+  mkdir -p "$dir"; echo foo-bar > "$dir/.module"; echo theirs > "$dir/fx.conf"
+  config "AB_MCP=foo-bar foo"
+  for files in '' 'files = [{ file = "fx.conf", path = "/etc/fx.conf" }]'; do
+    v2_module foo "${side[@]}" "$files"
+    echo mine > "$AB/mcp/foo/fx.conf"
+    ab_run --
+    assert_skipped foo
+    assert_out "'foo' left out of this session: ab-mcp-foo-bar belongs to MCP module 'foo-bar': use another name; "
+    assert_eq "$(made)" "$([[ -n "$files" ]] || echo ab-egress)" "sidecars (files: '$files')"
+    assert_eq "$(cat "$dir/.module") $(cat "$dir/fx.conf")" "foo-bar theirs" "the copies of foo-bar (files: '$files')"
+  done
+  # The container of foo-bar runs, and it has no copies.
+  mv "$dir" "$T/old-copies"
+  v2_module foo-bar "${side[@]}"
+  ab_run --
+  assert_skipped foo
+  assert_eq "$(ls -A "$dir" 2>/dev/null)" "" "copies of foo for a container of foo-bar"
+  # The mark of a module from git.
+  setup "${FUNCNAME[0]}-git"
+  git_module foo-bar 'format = 1' '[[servers]]' 'url = "https://foo.example/mcp"'
+  v2_module foo "${side[@]}"
+  config "AB_MCP=foo-bar foo"
+  echo "ab-mcp-foo-bar x" > "$STUB_DIR/running"
+  echo "ab-mcp-foo-bar agentbox.module=git:foo-bar" > "$STUB_DIR/labels"
+  ab_run --
+  assert_skipped foo
+  assert_out "'foo' left out of this session: ab-mcp-foo-bar belongs to MCP module 'foo-bar' \\(from git\\): remove 'foo-bar' from AB_MCP or rename its source file; "
+}
+
+# Each podman call that fails leaves the module out with its reason. What
+# the module runs stays, and nothing is made.
+test_mcp_format2_podman_fails() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  assert_no_out "left out"
+  local running; running="$(started)"
+  fails() {  # <the call, a pattern of bash> <reason, a pattern> [env...]
+    ab_run "STUB_FAIL=$1" "${@:3}" --
+    assert_skipped fx
+    assert_out "'fx' left out of this session: $2; open sessions keep what it already runs$"
+    assert_eq "$(made)" "" "sidecars after a failure of: $1"
+    assert_eq "$(started)" "$running" "what runs after a failure of: $1"
+  }
+  fails "network exists ab-mcp-fx" "cannot look for the network ab-mcp-fx: stub: failed"
+  fails "network inspect ab-mcp-fx *" "cannot inspect the network ab-mcp-fx: stub: failed"
+  fails "image exists localhost/agentbox-fx" "cannot look for the image localhost/agentbox-fx: stub: failed"
+  fails "images -q *reference=localhost/agentbox-fx *" "cannot inspect the image localhost/agentbox-fx: stub: failed"
+  # bash lists the Secrets two times before Go does.
+  fails "secret ls *" "cannot list the Podman secrets \\(podman secret ls failed\\)" STUB_FAIL_SKIP=2
+  echo "FROM y" > "$AB/mcp/fx/img/Containerfile"
+  fails "build *localhost/agentbox-fx*" "could not build localhost/agentbox-fx: stub: failed"
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  echo ab-mcp-fx > "$STUB_DIR/networks_absent"
+  fails "network create *ab-mcp-fx" "could not create the network ab-mcp-fx: stub: failed"
+  # Podman can give more than one line: the first error is the reason.
+  ab_run AB_RESTART=1 STUB_RUN_FAIL=ab-mcp-fx-srv STUB_RUN_ERR=$'Trying to pull...\nError: first\nError: second' --
+  assert_skipped fx
+  assert_out "left out of this session: could not start ab-mcp-fx-srv: first; "
+}
+
+# A new build records the old image, which goes at the end of the start, and
+# keeps the date of the base image: the label agentbox.pulled, or the
+# creation time of an image with no label. An image with the right
+# fingerprint and the mark of a module that is not in AB_MCP is built again.
+test_mcp_format2_rebuild() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run STUB_IMAGES_ABSENT=localhost/agentbox-fx --
+  assert_rc 0
+  built() { grep '^podman build .*-t localhost/agentbox-fx ' "$STUB_DIR/calls"; }
+  assert_eq "$(built | grep -c 'agentbox.pulled')" 0 "a date for the first build"
+  echo "localhost/agentbox-fx 1700000000" > "$STUB_DIR/image_pulled"
+  echo "FROM y" > "$AB/mcp/fx/img/Containerfile"
+  ab_run STUB_PULL_NEW=localhost/agentbox-fx --
+  assert_rc 0
+  assert_eq "$(built | grep -c -- ' --label agentbox.pulled=1700000000 ')" 1 "the build with the date of the label"
+  grep -qx 'podman rmi id-localhost/agentbox-fx' "$STUB_DIR/calls" || fail "the replaced image not removed"
+  : > "$STUB_DIR/image_pulled"
+  echo "FROM z" > "$AB/mcp/fx/img/Containerfile"
+  ab_run STUB_IMAGE_CREATED=1690000000 --
+  assert_eq "$(built | grep -c -- ' --label agentbox.pulled=1690000000 ')" 1 "the build with the creation time"
+  ab_run --
+  assert_eq "$(built)" "" "a build without a change"
+  echo "localhost/agentbox-fx gone" > "$STUB_DIR/image_owner"
+  ab_run --
+  assert_rc 0
+  assert_eq "$(built | grep -c 'agentbox.module=fx')" 1 "the build of an image of a module that is not in AB_MCP"
+  assert_eq "$(cat "$STUB_DIR/image_owner")" "localhost/agentbox-fx fx" "the owner of the image"
+}
+
+# A warning of the manifest reaches the user, also when the start of the
+# module fails.
+test_mcp_format2_warnings() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  printf '%s\n' '[[warnings]]' 'text = "fx sees all"' >> "$AB/mcp/fx/module.toml"
+  config "AB_MCP=fx"
+  secrets fx_tok
+  ab_run --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_out "^agentbox: warning: fx sees all$"
+  ab_run AB_RESTART=1 STUB_RUN_FAIL=ab-mcp-fx-app --
+  assert_skipped fx
+  assert_out "^agentbox: warning: fx sees all$"
+}
+
+# Two starts replace the network of a module that is not in AB_MCP. The
+# other start made it already (rm or create fails), or only removed it.
+test_mcp_format2_two_starts_new_owner() {
+  setup "${FUNCNAME[0]}"
+  fx_v2
+  config "AB_MCP=fx"
+  secrets fx_tok
+  local at
+  for at in rm create gone; do
+    echo "ab-mcp-fx agentbox.module=other" > "$STUB_DIR/network_labels"
+    : > "$STUB_DIR/networks_absent"
+    ab_run "STUB_NET_RACE=$at ab-mcp-fx agentbox.module=fx" --
+    assert_rc 0
+    assert_no_out "left out"
+    assert_eq "$(cat "$STUB_DIR/network_labels")" "ab-mcp-fx agentbox.module=fx" "the network ($at)"
+    grep -q '^podman network rm ab-mcp-fx$' "$STUB_DIR/calls" || fail "$at: no network rm"
+  done
+  # The other start made it for another module: not accepted.
+  echo "ab-mcp-fx agentbox.module=other" > "$STUB_DIR/network_labels"
+  ab_run "STUB_NET_RACE=create ab-mcp-fx agentbox.module=third" --
+  assert_skipped fx
+  assert_out "could not create the network ab-mcp-fx: "
+}
+
+# An image that podman cannot pull does not stop AB_UPGRADE=1: a warning for
+# each one, also for nginx, and the start goes on. No record says that the
+# image of today is an old one.
+test_upgrade_pull_fails() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example" "GRAFANA_IMAGE=localhost/my-grafana:dev"
+  secrets grafana_sa
+  ab_run AB_UPGRADE=1 STUB_PULL_FAIL=1 --
+  assert_rc 0
+  assert_out "^agentbox: warning: pull of localhost/my-grafana:dev failed: this start does not upgrade it$"
+  assert_out "^agentbox: warning: pull of docker.io/library/nginx:alpine failed: this start does not upgrade it$"
+  assert_no_out "left out"
+  run_line ab-mcp-grafana | grep -F ' localhost/my-grafana:dev -t ' > /dev/null || fail "grafana not started with its image"
+  assert_eq "$(grep -c '^podman build .*--pull' "$STUB_DIR/calls")" 2 "the builds of the upgrade"
+  grep -q '^podman run --rm -i' "$STUB_DIR/calls" || fail "no session"
+  if grep '^podman rmi .*\(my-grafana\|nginx\)' "$STUB_DIR/calls"; then fail "an image in use removed"; fi
+  # The start stops before the cleanup: the records stay. The cleanup of the
+  # next start keeps the images in use.
+  ab_run AB_UPGRADE=1 STUB_PULL_FAIL=1 "STUB_FAIL=build *" --
+  [[ "$RC" != 0 ]] || fail "the start went on after a failed build"
+  assert_file_has "$(cache retired-images)" '^localhost/my-grafana:dev '
+  ab_run --
+  assert_rc 0
+  if grep '^podman rmi .*\(my-grafana\|nginx\)' "$STUB_DIR/calls"; then fail "an image in use removed later"; fi
+  assert_eq "$(cat "$(cache retired-images)")" "" "the records after the cleanup"
+}
+
+# Ctrl-C during a pull stops the upgrade: podman catches SIGINT and exits
+# with status 1, as after a failed pull. The replaced image has a record, and
+# the next start removes it.
+test_upgrade_ctrl_c() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"
+  secrets grafana_sa
+  mv "$T/bin/podman" "$T/bin/podman.stub"
+  cat > "$T/bin/podman" <<MOD
+#!/usr/bin/env bash
+if [[ "\$1" == pull && ! -e "$T/interrupted" ]]; then
+  "$T/bin/podman.stub" "\$@"
+  touch "$T/interrupted"
+  kill -INT "\$PPID"
+  exit 1
+fi
+exec "$T/bin/podman.stub" "\$@"
+MOD
+  chmod +x "$T/bin/podman"
+  mkdir "$T/tmp"
+  : > "$STUB_DIR/calls"
+  # "env --default-signal=INT" undoes the ignored SIGINT of a background job.
+  env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" TMPDIR="$T/tmp" PATH="$T/bin:$PATH" AB_CHECK_UPDATES=0 AB_UPGRADE=1 \
+    STUB_PULL_NEW="docker.io/grafana/mcp-grafana:latest docker.io/library/nginx:alpine" \
+    env --default-signal=INT bash "$AB/run.sh" "$REPO" > "$T/out" 2>&1 < /dev/null
+  RC=$?
+  assert_rc 130
+  assert_eq "$(grep -cE '^podman (pull|build|run) ' "$STUB_DIR/calls")" 1 "pulls, builds and containers"
+  assert_no_out "warning: pull of"
+  assert_eq "$(ls -A "$T/tmp")" "" "temporary files after the EXIT trap"
+  ab_run --
+  assert_rc 0
+  grep -qx 'podman rmi id-docker.io/grafana/mcp-grafana:latest' "$STUB_DIR/calls" || fail "the replaced image not removed"
+}
+
+# A pin that podman cannot pull leaves the grafana of the open sessions. With
+# an image that it can pull, the container is made again. Without a container
+# that runs, podman run pulls the image.
+test_mcp_image_pin_wrong() {
+  setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://grafana.example"
+  secrets grafana_sa
+  ab_run --
+  assert_eq "$(grep -cE '^podman (pull|image exists docker.io/grafana)' "$STUB_DIR/calls")" 0 "calls for the image at the first start"
+  local running pin=docker.io/grafana/mcp-grafana:0.7.0
+  running="$(cat "$STUB_DIR/running")"
+  config "GRAFANA_IMAGE=$pin"
+  ab_run STUB_IMAGES_ABSENT=$pin "STUB_FAIL=pull *" --
+  assert_skipped grafana
+  assert_out "'grafana' left out of this session: could not get the image $pin for ab-mcp-grafana: stub: failed; open sessions keep what it already runs$"
+  assert_eq "$(changes)" "" "changes with a wrong pin"
+  assert_eq "$(cat "$STUB_DIR/running")" "$running" "what runs with a wrong pin"
+  ab_run STUB_IMAGES_ABSENT=$pin --
+  assert_rc 0
+  assert_no_out "left out"
+  assert_eq "$(grep -E "^podman (pull|rm .*ab-mcp-grafana|run -d .*ab-mcp-grafana)" "$STUB_DIR/calls" | awk '{ print $2 }' | paste -sd ' ' -)" \
+    "pull rm run" "the order of the calls for a good pin"
+}
+
+# setup does not ask for a setting that is only an image pin. Thus the
+# answers of a script from before the pin still fit: the token goes to the
+# Secret, and nothing of it to config.toml. A pin in config.toml stays.
+test_setup_image_pin() {
+  setup "${FUNCNAME[0]}"
+  copy_command
+  local grafana trivy
+  : > "$CFG/config.toml"
+  grafana="$(setup_entry grafana)"; trivy="$(setup_entry Trivy)"
+  setup_run "$grafana\nhttps://grafana.example\nglsa_token\n$trivy\ns\n"
+  assert_rc 0
+  assert_eq "$(cat "$STUB_DIR/secret-grafana_sa")" "glsa_token" "the Secret"
+  assert_file_has "$CFG/config.toml" '^AB_TRIVY = true$'
+  assert_file_lacks "$CFG/config.toml" 'glsa_token|GRAFANA_IMAGE'
+  assert_no_out "glsa_token"
+  # The menu shows the pin. An edit of the module says where to change it,
+  # and the save keeps it.
+  config "GRAFANA_IMAGE=docker.io/grafana/mcp-grafana:0.7.0"
+  setup_run "e $grafana\nhttps://two.example\n\ns\n"
+  assert_rc 0
+  assert_out "GRAFANA_IMAGE=docker.io/grafana/mcp-grafana:0.7.0 · secret"
+  assert_out "GRAFANA_IMAGE \\(setting of grafana, image pin: .*\\): to change it, edit $CFG/config.toml$"
+  assert_no_out "GRAFANA_IMAGE .*Enter keeps it"
+  assert_file_has "$CFG/config.toml" '^GRAFANA_URL = "https://two.example"$'
+  assert_file_has "$CFG/config.toml" '^GRAFANA_IMAGE = "docker.io/grafana/mcp-grafana:0.7.0"$'
+  # The rule is for each module. The menu asks for a pin that the manifest
+  # uses for something else too.
+  v2_module pins '[settings.ONLY]' '[settings.BOTH]' '[images]' 'a = "docker.io/x/a:1"' 'b = "docker.io/x/b:1"' \
+    '[image_pins]' 'a = "ONLY"' 'b = "BOTH"' '[[sidecars]]' 'name = "ab-mcp-pins"' 'image = "a"' 'networks = ["ab-internal"]' \
+    '[[sidecars]]' 'name = "ab-mcp-pins-b"' 'image = "b"' 'networks = ["ab-internal"]' \
+    '[[warnings]]' 'text = "an image of yours"' 'when = { setting = "BOTH", set = true }'
+  setup_run "e $(setup_entry pins)\nb2\nq\ny\n"
+  assert_out "BOTH \\(setting of pins, optional\\) .*Enter keeps it"
+  assert_out "ONLY \\(setting of pins, image pin\\): to change it"
+  assert_no_out "ONLY .*Enter keeps it"
+}
+
+# uninstall removes a network with the mark of a module and a name ab-*,
+# also when no container uses it.
+test_uninstall_network_mark() {
+  setup "${FUNCNAME[0]}"
+  printf '%s\n' ab-mcp-fx ab-lab yours > "$STUB_DIR/networks"
+  printf '%s\n' "ab-mcp-fx agentbox.module=fx" "yours agentbox.module=fx" > "$STUB_DIR/network_labels"
+  uninstall_run --yes
+  assert_rc 0
+  assert_out "^removed network ab-mcp-fx$"
+  assert_eq "$(paste -sd' ' "$STUB_DIR/networks")" "ab-lab yours" "networks left"
+}
+
+# uninstall keeps an image that only an image pin names, from each registry
+# and with a short name, and names it. The images of the manifest go.
+test_uninstall_image_pin() {
+  setup "${FUNCNAME[0]}"
+  local pin
+  for pin in docker.io/grafana/mcp-grafana:0.7.0 localhost/my-grafana:dev my-grafana:dev; do
+    : > "$CFG/config.toml"; config "GRAFANA_IMAGE=$pin"
+    uninstall_run --yes
+    assert_rc 0
+    assert_out "^kept image $pin: a setting of yours names it\\. If you do not need it, remove it: podman rmi $pin$"
+    if grep -qxF "podman rmi $pin" "$STUB_DIR/calls"; then fail "the image $pin removed"; fi
+    assert_out "^removed image docker.io/grafana/mcp-grafana:latest$"
+  done
+  # A pin that is not on this host: no line. A pin that agentbox names too
+  # goes as before.
+  : > "$CFG/config.toml"; config "GRAFANA_IMAGE=my-grafana:dev"
+  STUB_IMAGES_ABSENT=my-grafana:dev uninstall_run --yes
+  assert_no_out "^kept image"
+  : > "$CFG/config.toml"; config "GRAFANA_IMAGE=docker.io/library/nginx:alpine"
+  uninstall_run --yes
+  assert_out "^removed image docker.io/library/nginx:alpine$"
+  assert_no_out "^kept image"
+}
+
 # A fixture Script module (a manifest and an mcp.sh) starts with the bash
 # helpers that an mcp.sh calls: secret_exists, secret_store, sidecar_dir,
 # sidecar_copy, start_sidecar, ab_warn. Its code gets the data of the
@@ -7863,7 +8546,7 @@ test_command_internal_dispatcher() {
   copy_command
   ab_cmd "$AB/agentbox" internal nosuch
   assert_rc 2
-  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-index, pi-extensions-sources, settings-read, skills-sources, toml-read$"
+  assert_out "^agentbox internal: unknown command 'nosuch'; the commands are: binary, convert-old-files, echo, egress-conf, egress-hosts, git-sync, manifest-case, manifest-load, module-apply, module-index, pi-extensions-sources, settings-read, skills-sources, toml-read$"
   assert_out "^To open a directory with the name internal, give it as a path: agentbox \\./internal$"
   ab_cmd "$AB/agentbox" internal
   assert_rc 2
@@ -9916,7 +10599,7 @@ test_setup_edits_config() {
   assert_out "\\[ \\] typo +\\(yours\\) \\(typo.toml:1: unknown key 'hostz'"
   # The url check (v0.2.1) refuses the fragment, and names the line.
   assert_out "GRAYLOG_URL=https://g.example/#x · secret graylog_basic: MISSING · NOT USABLE: .*config.toml:3: GRAYLOG_URL: .* \\(url\\) · e [0-9]"
-  assert_out "GRAFANA_URL NEEDED · secret grafana_sa: MISSING · e [0-9]"
+  assert_out "GRAFANA_URL NEEDED · GRAFANA_IMAGE \\(default\\) · secret grafana_sa: MISSING · e [0-9]"
   assert_out "TABULARIS_CMD \\(default\\) · TABULARIS_PORT \\(default\\) · e [0-9]"
   secrets graylog_basic
   local grafana graylog trivy services
@@ -12122,6 +12805,24 @@ test_updates_registry_down_warns() {
       bash "$AB/check-updates.sh" --if-due > "$T/out" 2>&1 < /dev/null
   assert_out "could not check docker.io/grafana/mcp-grafana:latest"
   if [[ -s "$T/warnings" ]]; then fail "a failed check asks before the session: $(cat "$T/warnings")"; fi
+}
+
+# After the answer y, the replaced image has a record, and the cleanup of the
+# next start removes it.
+test_updates_replaced_image_removed() {
+  command -v script >/dev/null || { skip "no script(1) for a terminal"; return 0; }
+  cu_setup "${FUNCNAME[0]}"
+  config "AB_MCP=grafana" "GRAFANA_URL=https://g.example"
+  secrets grafana_sa
+  echo bbb > "$T/remote_digest"
+  printf 'y\n' | timeout 60 script -qec "$(printf '%q ' env HOME="$T/home" XDG_CACHE_HOME="$T/home/.cache" \
+      PATH="$T/bin:$PATH" STUB_DIR="$STUB_DIR" STUB_PULL_NEW=docker.io/grafana/mcp-grafana:latest \
+      bash "$AB/check-updates.sh")" /dev/null > "$T/out" 2>&1
+  assert_eq "$(cat "$(cache retired-images)")" \
+    "docker.io/grafana/mcp-grafana:latest id-docker.io/grafana/mcp-grafana:latest" "the record"
+  ab_run --
+  assert_rc 0
+  grep -qx 'podman rmi id-docker.io/grafana/mcp-grafana:latest' "$STUB_DIR/calls" || fail "the replaced image not removed"
 }
 
 # A failed update is in the start's list (warnings_review): answered at a

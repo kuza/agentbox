@@ -113,6 +113,23 @@ the steps a release needs from you, such as a rebuild.
     nothing.
   - It sorts the names in the order of their bytes. Before, it used the
     sort order of your locale.
+- New: the setting `GRAFANA_IMAGE` gives the image of the `grafana` module,
+  for example to pin a version. `agentbox setup` shows its value, but does
+  not ask for it: set it in `config.toml`. Thus a script that gives the
+  answers through a pipe works as before. If podman cannot pull the image,
+  a sidecar that runs stays for the open sessions. `agentbox uninstall` keeps an
+  image that only this setting names, and writes a line with its name.
+- Changed: the `grafana` module has a manifest with `format = 2` and no
+  `mcp.sh`, and the Go binary starts its sidecar. The arguments of the
+  container stay the same. Thus the update does not make the container
+  again. The settings, the secrets and the MCP server do not change.
+- Changed: a network and an image that the Go binary makes for a module
+  have the label `agentbox.module`, as its sidecars do. A module cannot
+  take the network or the image of another module in `AB_MCP`.
+  `agentbox uninstall` also removes the networks `ab-*` with this label.
+- Changed: when podman cannot pull a sidecar image, `AB_UPGRADE=1` gives a
+  warning with the name of the image and continues. Before, the start
+  stopped. The image that you have stays in use.
 - Changed: `UNINSTALL_CONFIG` is not a reserved name for a setting of a
   module any more. agentbox does not use this variable now.
 - Fixed: when the reader of a manifest fails (for example, `/tmp` is

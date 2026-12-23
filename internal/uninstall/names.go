@@ -29,6 +29,9 @@ const (
 	kindGitImages
 	// kindSecrets: the Secrets of all Modules, also of the Modules from git.
 	kindSecrets
+	// kindPins: the images that only an image pin in the settings file
+	// names, of all Modules.
+	kindPins
 )
 
 // nameRE is the filter for a name of an image or a Secret. A name from an
@@ -44,6 +47,15 @@ type config struct {
 	ok   bool   // false: agentbox cannot read the file
 	// values has the values of the file, not of the environment.
 	values manifest.Settings
+}
+
+// settings gives the values of the settings file. It reads the file one
+// time.
+func (u *Uninstall) settings() *config {
+	if u.config == nil {
+		u.config = u.readConfig()
+	}
+	return u.config
 }
 
 // readConfig reads the values of the settings file. When it cannot read
@@ -125,12 +137,12 @@ type place struct {
 //   - the index files: module.index of each shared Module of this release,
 //     and the files of the cache, also for a Module that is gone;
 //   - the Inventory of each Manifest that agentbox can read. The Secrets
-//     with for_each come from the values of c (kindSecrets only).
+//     with for_each and the image pins come from the settings file.
 //
 // A Module of yours and the shared Module of that name both count. An
 // old-format Module has no Manifest: its images and Secrets stay, and
 // errw gets a message. moduleNames never reads or runs an mcp.sh.
-func (u *Uninstall) moduleNames(k kind, errw io.Writer, c *config) []string {
+func (u *Uninstall) moduleNames(k kind, errw io.Writer) []string {
 	shared := filepath.Join(u.paths.Root, "mcp")
 	cache := filepath.Join(u.paths.cache(), "modules")
 	store := consent.Store{Home: u.paths.Home}
@@ -153,6 +165,8 @@ func (u *Uninstall) moduleNames(k kind, errw io.Writer, c *config) []string {
 		files = append(files, indexes(cache)...)
 	case kindGitImages:
 		places, files = []place{gitPlace}, indexes(gitCache)
+	case kindPins:
+		places, files = append(places, gitPlace), nil
 	case kindSecrets:
 		what, list, keys = "secrets", "secret ls", index.SecretKeys
 		places = append(places, gitPlace)
@@ -195,11 +209,15 @@ func (u *Uninstall) moduleNames(k kind, errw io.Writer, c *config) []string {
 			}
 			m, why := u.load(p.origin, name, dir, store)
 			if why == "" {
-				if k != kindSecrets {
-					found = append(found, u.inventory(m, nil).Images...)
+				inv := u.inventory(m)
+				switch k {
+				case kindPins:
+					found = append(found, inv.Pins...)
+					continue
+				case kindImages, kindGitImages:
+					found = append(found, inv.Images...)
 					continue
 				}
-				inv := u.inventory(m, c)
 				found = slices.Concat(found, inv.Secrets, inv.ForEachSecrets)
 				if len(inv.Patterns) > 0 {
 					onlyIndex(inv.Problems[0].Text, name)
@@ -248,20 +266,20 @@ func (u *Uninstall) load(origin manifest.Origin, name, dir string, store consent
 	return m, ""
 }
 
-// inventory gives the Inventory of m with the values of c. When agentbox
-// cannot read the settings file, each Secret with for_each is a pattern.
-func (u *Uninstall) inventory(m *manifest.Module, c *config) manifest.Inventory {
-	s, where := manifest.Settings{}, manifest.Where{}
-	if c != nil {
-		where.ConfigFile = c.file
-		for _, key := range m.SettingKeys() {
-			if v, ok := c.values[key]; ok && !m.Reserved(key) {
-				s[key] = v
-			}
+// inventory gives the Inventory of m with the values of the settings file.
+// When agentbox cannot read the settings file, each Secret with for_each is
+// a pattern.
+func (u *Uninstall) inventory(m *manifest.Module) manifest.Inventory {
+	c := u.settings()
+	s := manifest.Settings{}
+	where := manifest.Where{ConfigFile: c.file, Home: u.paths.Home, Path: filepath.SplitList(os.Getenv("PATH"))}
+	for _, key := range m.SettingKeys() {
+		if v, ok := c.values[key]; ok && !m.Reserved(key) {
+			s[key] = v
 		}
 	}
 	inv := u.engine.Inventory(context.Background(), m, s, where)
-	if c != nil && !c.ok {
+	if !c.ok {
 		inv.ForEachSecrets, inv.Patterns = nil, m.SecretPatterns()
 		inv.Problems = []manifest.Problem{{Text: "agentbox cannot read " + c.file}}
 	}

@@ -25,6 +25,7 @@ var internalCommands = map[string]internalCommand{
 	"git-sync":              internalGitSync,
 	"manifest-case":         internalManifestCase,
 	"manifest-load":         internalManifestLoad,
+	"module-apply":          internalModuleApply,
 	"module-index":          internalModuleIndex,
 	"pi-extensions-sources": internalPiExtensionsSources,
 	"settings-read":         internalSettingsRead,

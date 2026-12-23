@@ -13,12 +13,28 @@
 #   STUB_BUILT_ID   a build gives localhost/agentbox this ID
 #   STUB_RUN_FAIL   a container name: run -d of it fails with an Error: line
 #   STUB_PULL_FAIL  any value: every pull fails
-#   STUB_PULL_NEW   images (space-separated) a pull replaces: ID new-<image>
+#   STUB_PULL_NEW   images (space-separated) a pull or a build replaces: ID
+#                   new-<image>
 #   STUB_RMI_FAIL   image IDs rmi refuses to remove (still in use)
-#   STUB_IMAGES_ABSENT  images (space-separated) that image exists does not find
+#   STUB_IMAGES_ABSENT  images (space-separated) that image exists does not
+#                   find until a build makes them
 #   STUB_NO_SOCAT   the agentbox image has no socat: run -d with it fails
 #   STUB_NO_TRIVY   the agentbox image has no trivy
 #   STUB_NETWORKS   networks a service container is on (default: podman ab-services)
+#   STUB_FAIL       a pattern of bash: each call (the words after podman)
+#                   that matches fails with status 125
+#   STUB_FAIL_SKIP  the number of matching calls in "calls" that still work
+#   STUB_NET_RACE   "<rm|create|gone> <network> <label>": another start
+#                   replaces the network when this start does. rm: before
+#                   the network rm. create: before the network create. gone:
+#                   the other start only removed it before the network rm.
+#   STUB_RACE       names (space-separated): secret create or network create
+#                   of such a name fails, because another start made it first
+#   stopped       containers that are there and do not run, one per line
+#   networks_absent  networks that do not exist, one per line (others do).
+#                 network create takes the name out, network rm puts it in
+#   network_labels  "<network> <key>=<value>" per line, written by create
+#   image_owner   "<image> <agentbox.module>" per line, written by build
 # For uninstall: volumes, networks ("<name>" per line) and netconns
 # ("<network> <container>" per line) list what exists. mounts has the volumes
 # that a container mounts: "<container> <volume>" per line.
@@ -48,7 +64,7 @@
 set -u
 S="${STUB_DIR:?}"
 touch "$S/secrets" "$S/running" "$S/labels" "$S/image_labels" "$S/image_pulled" "$S/digests" "$S/image_ids" "$S/container_images" "$S/ids" \
-      "$S/volumes" "$S/networks" "$S/netconns" "$S/mounts"
+      "$S/volumes" "$S/networks" "$S/netconns" "$S/mounts" "$S/networks_absent" "$S/network_labels" "$S/image_owner" "$S/stopped"
 drop() {  # <file> <first field>: remove its lines
   awk -v x="$2" '$1 != x' "$S/$1" > "$S/$1.new"; mv "$S/$1.new" "$S/$1"
 }
@@ -87,9 +103,10 @@ flags_of() {
     "secret ls") VALUE="--format" ;;
     "secret create") BOOL="--replace --help" ;;
     "secret rm"|"volume rm"|"network rm") ;;
-    "volume ls"|"network ls") VALUE="--format" ;;
+    "volume ls") VALUE="--format" ;;
+    "network ls") VALUE="--filter --format" ;;
     "volume inspect"|"network inspect"|"container inspect") VALUE="-f --format" ;;
-    "network create") BOOL="--internal" ;;
+    "network create") VALUE="--label"; BOOL="--internal" ;;
     "volume exists"|"network exists"|"container exists"|"image exists"|"network connect"|"network disconnect") ;;
     *) return 1 ;;
   esac
@@ -142,6 +159,15 @@ check_call() {
   [[ "$CMD" != run || $IMAGE_AT -gt 0 ]] || { REASON="podman run needs an image"; refuse "$@"; }
 }
 check_call "$@"
+
+# shellcheck disable=SC2053 # STUB_FAIL is a pattern
+if [[ -z "${STUB_SELF:-}" && -n "${STUB_FAIL:-}" && "$*" == $STUB_FAIL ]]; then
+  n=0
+  while IFS= read -r line; do
+    if [[ "${line#podman }" == $STUB_FAIL ]]; then n=$((n + 1)); fi
+  done < "$S/calls"
+  if (( n > ${STUB_FAIL_SKIP:-0} )); then echo "Error: stub: failed" >&2; exit 125; fi
+fi
 
 # mount_src <container path> <run arguments...>: the host side of the -v
 # mount on that path, else nothing.
@@ -221,17 +247,35 @@ case "$1 ${2:-}" in
       *) printf '[\n  {\n    "Name": "%s",\n    "Driver": "local",\n    "Mountpoint": "%s"\n  }\n]\n' "$vol" "$mp" ;;
     esac ;;
   "volume rm") drop volumes "$3" ;;
-  "network ls") cat "$S/networks" ;;
+  "network ls")
+    # --filter label=<key>: only the networks with that label.
+    case "${FLAGV[--filter]:-}" in
+      "") cat "$S/networks" ;;
+      label=*) awk -v k="${FLAGV[--filter]#label=}=" 'index($2, k) == 1 { print $1 }' "$S/network_labels" ;;
+      *) REASON="the stand-in knows no such filter: ${FLAGV[--filter]}"; refuse "$@" ;;
+    esac ;;
   "network inspect")
     # --format '{{.Internal}}': STUB_NET_INTERNAL, default true.
-    [[ " $* " == *"{{.Internal}}"* ]] && { echo "${STUB_NET_INTERNAL:-true}"; exit 0; }
+    [[ " $* " == *"{{.Internal}} "* ]] && { echo "${STUB_NET_INTERNAL:-true}"; exit 0; }
+    # With the owner mark too: '{{.Internal}}|{{index .Labels "<key>"}}'.
+    if [[ "$*" == *'{{.Internal}}|{{index .Labels "agentbox.module"}}' ]]; then
+      if grep -qx -- "$3" "$S/networks_absent"; then echo "Error: network $3: network not found" >&2; exit 125; fi
+      echo "${STUB_NET_INTERNAL:-true}|$(awk -v n="$3" '$1 == n && index($2, "agentbox.module=") == 1 { print substr($2, 17) }' "$S/network_labels")"
+      exit 0
+    fi
     awk -v n="$3" '$1 == n { printf "%s ", $2 }' "$S/netconns" ;;
   "network disconnect") awk -v n="$3" -v c="$4" '!($1 == n && $2 == c)' "$S/netconns" > "$S/nc.new"; mv "$S/nc.new" "$S/netconns" ;;
   "network rm")
+    read -r at net label <<< "${STUB_NET_RACE:-}"
+    if [[ "$at" == rm || "$at" == gone ]] && [[ "$3" == "$net" ]]; then
+      drop network_labels "$net"
+      if [[ "$at" == rm ]]; then echo "$net $label" >> "$S/network_labels"; else echo "$net" >> "$S/networks_absent"; fi
+      echo "Error: unable to find network with name or ID $net: network not found" >&2; exit 1
+    fi
     if [[ "$3" != -f ]] && awk -v n="$3" '$1 == n { f = 1 } END { exit !f }' "$S/netconns"; then
       echo "Error: network $3 is in use" >&2; exit 2
     fi
-    drop networks "${*: -1}" ;;
+    drop networks "${*: -1}"; drop network_labels "${*: -1}"; echo "${*: -1}" >> "$S/networks_absent" ;;
   "secret create")
     if [[ " $* " == *" --help "* ]]; then
       [[ -n "${STUB_OLD_PODMAN:-}" ]] && echo "  -d, --driver string" || echo "      --replace   replace the secret"
@@ -244,27 +288,45 @@ case "$1 ${2:-}" in
     # secret create [--replace] <name> -: the value goes to secret-<name>.
     [[ -n "${STUB_SECRET_CREATE_FAIL:-}" ]] && { echo "Error: database is locked" >&2; exit 125; }
     name=""; for a in "${@:3}"; do [[ "$a" == -* ]] || { name="$a"; break; }; done
+    if [[ " ${STUB_RACE:-} " == *" $name "* ]]; then
+      echo other > "$S/secret-$name"; echo "$name" >> "$S/secrets"
+      echo "Error: $name: secret name in use" >&2; exit 125
+    fi
     cat > "$S/secret-$name"
     grep -qx -- "$name" "$S/secrets" || echo "$name" >> "$S/secrets"
     # Like podman, the new secret's ID, as secret inspect gives it.
     echo "id-$(cksum < "$S/secret-$name" | cut -d' ' -f1)" ;;
   "image exists")
-    [[ " ${STUB_IMAGES_ABSENT:-} " != *" $3 "* ]] || exit 1
+    [[ " ${STUB_IMAGES_ABSENT:-} " != *" $3 "* ]] || grep -q "^$3 " "$S/image_labels" || exit 1
     [[ "$3" == docker.io/ubuntu/squid:latest ]] && { [[ -f "$S/old_squid" ]]; exit; }
     exit 0 ;;
   "volume exists") ! grep -qx -- "$3" "$S/volumes_absent" 2>/dev/null ;;
-  "network exists"|"container exists") exit 0 ;;
-  "network create"|"network connect"|"start "*) exit 0 ;;
+  "network exists") ! grep -qx -- "$3" "$S/networks_absent" ;;
+  "container exists") exit 0 ;;
+  "network create")
+    name="${POS[0]}"; drop networks_absent "$name"
+    read -r at net label <<< "${STUB_NET_RACE:-}"
+    if [[ "$at" == create && "$name" == "$net" ]]; then
+      echo "$net $label" >> "$S/network_labels"
+      echo "Error: network name $net already used: network already exists" >&2; exit 125
+    fi
+    if [[ " ${STUB_RACE:-} " == *" $name "* ]]; then echo "Error: network name $name already used: network already exists" >&2; exit 125; fi
+    if [[ -n "${FLAGV[--label]:-}" ]]; then echo "$name ${FLAGV[--label]}" >> "$S/network_labels"; fi
+    exit 0 ;;
+  "network connect"|"start "*) exit 0 ;;
   "build "*)
-    tag=""; fp=""; prev=""; pulled=""
+    tag=""; fp=""; prev=""; pulled=""; owner=""
     for a in "$@"; do
       [[ "$prev" == -t ]] && tag="$a"
       [[ "$prev" == --label && "$a" == agentbox.build=* ]] && fp="${a#agentbox.build=}"
       [[ "$prev" == --label && "$a" == agentbox.pulled=* ]] && pulled="${a#agentbox.pulled=}"
+      [[ "$prev" == --label && "$a" == agentbox.module=* ]] && owner="${a#agentbox.module=}"
       prev="$a"
     done
     drop image_labels "$tag"; echo "$tag $fp" >> "$S/image_labels"
+    drop image_owner "$tag"; [[ -n "$owner" ]] && echo "$tag $owner" >> "$S/image_owner"
     drop image_pulled "$tag"; [[ -n "$pulled" ]] && echo "$tag $pulled" >> "$S/image_pulled"
+    if [[ " ${STUB_PULL_NEW:-} " == *" $tag "* ]]; then drop image_ids "$tag"; echo "$tag new-$tag" >> "$S/image_ids"; fi
     [[ -n "${STUB_BUILT_ID:-}" && "$tag" == localhost/agentbox ]] && echo "$STUB_BUILT_ID" > "$S/agentbox_id"
     exit 0 ;;
   "images -q")
@@ -280,11 +342,12 @@ case "$1 ${2:-}" in
     # the images built here
     [[ "$*" == *"label=agentbox.build "* ]] || exit 0
     awk '{ print $1 }' "$S/image_labels" ;;
-  "pull -q")
+  "pull "*)
     [[ -z "${STUB_PULL_FAIL:-}" ]] || exit 1
-    if [[ " ${STUB_PULL_NEW:-} " == *" $3 "* ]]; then
-      grep -v "^$3 " "$S/image_ids" > "$S/image_ids.new"; mv "$S/image_ids.new" "$S/image_ids"
-      echo "$3 new-$3" >> "$S/image_ids"
+    img="${POS[0]}"
+    if [[ " ${STUB_PULL_NEW:-} " == *" $img "* ]]; then
+      grep -v "^$img " "$S/image_ids" > "$S/image_ids.new"; mv "$S/image_ids.new" "$S/image_ids"
+      echo "$img new-$img" >> "$S/image_ids"
     fi ;;
   "rmi "*)
     [[ " ${STUB_RMI_FAIL:-} " != *" $2 "* ]] || exit 1
@@ -292,6 +355,7 @@ case "$1 ${2:-}" in
     exit 0 ;;
   "image inspect")
     case "$*" in
+      *agentbox.module*) awk -v i="${*: -1}" '$1 == i { print $2 }' "$S/image_owner" ;;
       *agentbox.pulled*) awk -v i="${*: -1}" '$1 == i { print $2 }' "$S/image_pulled" 2>/dev/null ;;
       *Created.Unix*) [[ -n "${STUB_IMAGE_CREATED:-}" ]] && echo "$STUB_IMAGE_CREATED" || echo x ;;
       *RepoDigests*) awk -v i="${*: -1}" '$1 == i { print "x@" $2 }' "$S/digests" ;;
@@ -335,7 +399,7 @@ case "$1 ${2:-}" in
       echo "$out"; exit 0
     fi
     case "$3" in
-      *State.Running*) grep -q "^$name " "$S/running" && echo true || echo false ;;
+      *State.Running*) grep -q "^$name " "$S/running" && ! grep -qx -- "$name" "$S/stopped" && echo true || echo false ;;
       *Labels*) key="$(sed -n 's/.*"\([^"]*\)".*/\1/p' <<<"$3")"
                 awk -v n="$name" -v k="$key" '$1 == n { split($2, a, "="); if (a[1] == k) print a[2] }' "$S/labels" ;;
       *NetworkMode*) echo bridge ;;
@@ -393,6 +457,7 @@ case "$1 ${2:-}" in
       esac
     done
     grep -v "^$name " "$S/running" > "$S/running.new"; mv "$S/running.new" "$S/running"
+    drop stopped "$name"
     echo "$name $image" >> "$S/running"
     # A new container ID on every run.
     grep -v "^$name " "$S/ids" > "$S/ids.new"; mv "$S/ids.new" "$S/ids"

@@ -20,7 +20,7 @@ const RecordFields = 5
 //
 // The records, in this order:
 //
-//	module          <1 for an mcp.sh>
+//	module          <1 for an mcp.sh> <the format, or 0 when Load could not read it>
 //	description     <text>
 //	setting         <full name> <short name> <1 if required> <1 if a list>
 //	setting-help    <full name> <help>
@@ -52,7 +52,7 @@ func (m *Module) Records(v *View) [][]string {
 		}
 		recs = append(recs, fields)
 	}
-	add("module", flag(m.hasCode))
+	add("module", flag(m.hasCode), strconv.Itoa(m.format))
 	add("description", m.description)
 	for _, k := range m.settings {
 		short := ""

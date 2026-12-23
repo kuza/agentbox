@@ -11,9 +11,11 @@
 //
 //   - the containers with an owner mark (the labels of marks) and a name
 //     ab-*, also of open sessions;
-//   - the networks and the volumes: they have no mark. Thus it removes the
-//     exact names that agentbox makes (coreNetworks, coreVolumes), and the
-//     ab-* ones that a container with a mark uses;
+//   - the networks with the owner mark of a Module (agentbox.module) and a
+//     name ab-*;
+//   - the other networks and the volumes: they have no mark. Thus it
+//     removes the exact names that agentbox makes (coreNetworks,
+//     coreVolumes), and the ab-* ones that a container with a mark uses;
 //   - the host services with the mark in their description;
 //   - the images of agentbox and of the Modules by their exact names, and
 //     the images with the label agentbox.build;
@@ -96,6 +98,7 @@ type Uninstall struct {
 	out, errw io.Writer
 	kids      *children.Children
 	engine    *manifest.Engine
+	config    *config // settings reads it
 }
 
 // New gives a run with the places p and the installation env. The
@@ -183,6 +186,7 @@ func (u *Uninstall) Run(args []string) int {
 	} else if len(gitImages) > 0 {
 		u.say("kept the images of modules from git: %s", strings.Join(gitImages, " "))
 	}
+	u.namePins(gitImages)
 	if secretsToo {
 		u.removeSecrets()
 	}
@@ -265,6 +269,9 @@ func (u *Uninstall) removePodman() {
 		}
 	}
 	networks, volumes := u.used(containers)
+	for _, n := range names(u.lines("podman", "network", "ls", "--filter", "label=agentbox.module", "--format", "{{.Name}}")) {
+		networks[n] = ours(n)
+	}
 	for _, c := range containers {
 		if u.podman("rm", "-f", "-v", c) {
 			u.say("removed container %s", c)
@@ -363,7 +370,7 @@ func (u *Uninstall) removeImages() {
 		}
 	}
 	images := slices.Clone(coreImages)
-	for _, img := range append(u.moduleNames(kindImages, u.errw, nil), u.builtImages()...) {
+	for _, img := range append(u.moduleNames(kindImages, u.errw), u.builtImages()...) {
 		if !slices.Contains(images, img) {
 			images = append(images, img)
 		}
@@ -371,16 +378,28 @@ func (u *Uninstall) removeImages() {
 	u.rmi(images)
 }
 
+// namePins names each image that stays because only an image pin of the
+// user names it: the user can use it for other work, or have the only copy.
+// The user already saw the list gitImages.
+func (u *Uninstall) namePins(gitImages []string) {
+	named := slices.Concat(coreImages, gitImages, u.moduleNames(kindImages, io.Discard))
+	for _, img := range u.moduleNames(kindPins, io.Discard) {
+		if !slices.Contains(named, img) && u.quiet("podman", "image", "exists", img) {
+			u.say("kept image %s: a setting of yours names it. If you do not need it, remove it: podman rmi %s", img, img)
+		}
+	}
+}
+
 // gitImages gives the images of the Modules from git that are on this
 // host. The first question does not remove them. Thus the list has no
 // image of agentbox, no image that agentbox built here, and no image that
 // a shared Module or a Module of yours names too.
 func (u *Uninstall) gitImages() []string {
-	images := u.moduleNames(kindGitImages, u.errw, nil)
+	images := u.moduleNames(kindGitImages, u.errw)
 	if len(images) == 0 {
 		return nil
 	}
-	main := slices.Concat(coreImages, u.builtImages(), u.moduleNames(kindImages, io.Discard, nil))
+	main := slices.Concat(coreImages, u.builtImages(), u.moduleNames(kindImages, io.Discard))
 	var out []string
 	for _, img := range images {
 		if !slices.Contains(main, img) && u.quiet("podman", "image", "exists", img) {
@@ -394,7 +413,7 @@ func (u *Uninstall) gitImages() []string {
 // lists the Secrets that stay.
 func (u *Uninstall) removeSecrets() {
 	known := slices.Clone(coreSecrets)
-	for _, s := range u.moduleNames(kindSecrets, u.errw, u.readConfig()) {
+	for _, s := range u.moduleNames(kindSecrets, u.errw) {
 		if !slices.Contains(known, s) {
 			known = append(known, s)
 		}

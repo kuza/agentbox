@@ -3,6 +3,10 @@
 # <AB_HOME>/mcp.git/<name> (a module from git, lib/mcp-git.sh). AB_MCP in
 # config.toml lists the enabled ones; context7 is always enabled.
 #
+# In a module of format 2 (shared modules only, for now), the manifest
+# describes the sidecars too, and Go starts them (mcp_apply). The text below
+# about mcp.sh is for modules of format 1.
+#
 # A module with module.toml (a manifest) describes itself as data:
 # mcp_load_manifest reads it, and runs no code of the module. A module with
 # only mcp.sh is an old-format module: it does not load (mcp_old_format).
@@ -197,8 +201,9 @@ mcp_bind() {  # <name> [--check]
     return 2
   fi
   if [[ ! -f "$MCP_DIR/mcp.sh" ]]; then
-    # Only the code of a module starts its sidecars, with its images.
-    (( ! ${#MCP_IMAGES[@]} )) ||
+    # In format 1, only the code of a module starts its sidecars, with its
+    # images.
+    (( ! ${#MCP_IMAGES[@]} || MCP_MANIFEST_FORMAT >= 2 )) ||
       ab_warn "MCP module '$1' has [images] in $MCP_DIR/module.toml and no mcp.sh, so no sidecar starts: copy the full directory of the module (README, Writing a module)"
     return 0
   fi
@@ -395,6 +400,8 @@ declare -gA MCP_KEYS_OF=()
 # - MCP_DECL_SECRETS: the Podman name of each secret, in the order of the
 #   manifest. A secret with for_each is a template (git_x_team_{item}).
 # - MCP_HAS_CODE: 1 if the module has an mcp.sh.
+# - MCP_MANIFEST_FORMAT: the format of the manifest. In format 2, the
+#   sidecars are data, and Go starts them (mcp_apply).
 # The view is complete only at status 0. At status 2, it can have a part.
 # The own secrets, the images and the caller secret are in MCP_OWN_SECRETS,
 # MCP_IMAGE, MCP_IMAGES and MCP_CALLER_SECRET.
@@ -428,7 +435,7 @@ mcp_manifest_reset() {
   MCP_URL=""; MCP_DESCRIPTION=""; MCP_CALLER_SECRET=""; MCP_SERVERS=(); MCP_SECRETS_BY_SETTING=()
   MCP_CONFIG=(); MCP_REQUIRED_CONFIG=(); MCP_SECRETS=(); MCP_SECRET_HELP=(); MCP_OWN_SECRETS=(); MCP_EGRESS=(); MCP_IMAGES=()
   declare -gA MCP_SECRET_HELP_OF=() MCP_SETTING_HELP=() MCP_IMAGE=() MCP_SECRET=() MCP_VALUE=() MCP_FIELD=() MCP_ITEMS=() MCP_SHORT=()
-  MCP_HAS_CODE=""; MCP_DECL_SECRETS=(); MCP_DECL_EGRESS=(); MCP_DECL_EGRESS_FROM=(); MCP_DECL_EGRESS_WARN=()
+  MCP_HAS_CODE=""; MCP_MANIFEST_FORMAT=0; MCP_DECL_SECRETS=(); MCP_DECL_EGRESS=(); MCP_DECL_EGRESS_FROM=(); MCP_DECL_EGRESS_WARN=()
   MCP_DECL_SERVER_NAME=(); MCP_DECL_SERVER_URL=(); MCP_DECL_SERVER_CALLER=(); MCP_DECL_SERVER_FOR_EACH=()
 }
 
@@ -483,7 +490,7 @@ mcp_manifest_values() {  # <key>...
 # internal/manifest/records.go).
 mcp_manifest_record() {  # <type> <value>...
   case "$1" in
-    module) MCP_HAS_CODE="$2" ;;
+    module) MCP_HAS_CODE="$2"; MCP_MANIFEST_FORMAT="$3" ;;
     description) MCP_DESCRIPTION="$2" ;;
     setting)
       MCP_CONFIG+=("$2")
@@ -1079,17 +1086,51 @@ mcp_start_order() {
   done
 }
 
+# Starts the sidecars of the loaded module <name> of format 2: Go makes its
+# plan and makes podman match it (internal/runtime). It fills
+# SIDECARS_WANTED, and sets the variables of mcp_start_all: _ma_effect
+# (keep, take-away, or empty for a module that runs) and _ma_why.
+mcp_apply() {  # <name>
+  local restart=0
+  local -a args=()
+  [[ "${AB_RESTART:-}" != 1 ]] || restart=1
+  mcp_module_args args "$1"
+  if ! internal_records 3 mcp_apply_record module-apply "${CONFIG_FILE:-config.toml}" "$IMG_NGINX" "$restart" \
+         "${args[@]}" "${MCP_LISTED_KEYS[@]}" < <(mcp_manifest_values ${MCP_CONFIG[@]+"${MCP_CONFIG[@]}"}); then
+    _ma_effect=keep; _ma_why="its start failed, see the output above"
+  fi
+}
+
+mcp_apply_record() {  # <type> <value> <value>
+  case "$1" in
+    warning) ab_warn "$2" ;;
+    sidecar) SIDECARS_WANTED+=("$2") ;;
+    left-out) _ma_effect="$2"; _ma_why="$3" ;;
+  esac
+}
+
 # Each module's mcp_start runs in a subshell, so that its exit (a bad
 # setting, a sidecar that fails) stops that module alone: it is skipped
 # (mcp_skip). What a module that succeeded asked for comes back on fd 3.
+# A module of format 2 has no code: Go starts it (mcp_apply).
 # Then the lists of mcp_collect are made again, without the skipped.
 mcp_start_all() {
-  local name rc res kind item skipped="" why d c u order=()
+  local name rc res kind item skipped="" why d c u order=() _ma_effect _ma_why
   local errf="${AB_WARNINGS_FILE:+$AB_WARNINGS_FILE.err}"
   [[ -n "$errf" ]] || errf="$(mktemp)"
   mapfile -t order < <(mcp_start_order)
   for name in ${order[@]+"${order[@]}"}; do
     mcp_load_again "$name"
+    if (( MCP_MANIFEST_FORMAT >= 2 )); then
+      _ma_effect=""; _ma_why=""
+      mcp_apply "$name"
+      case "$_ma_effect" in
+        "") ;;
+        take-away) mcp_skip "$name" "$_ma_why; what it ran is removed"; skipped=1 ;;
+        *) mcp_skip "$name" "$_ma_why; open sessions keep what it already runs" keep; skipped=1 ;;
+      esac
+      continue
+    fi
     [[ -f "$MCP_DIR/mcp.sh" ]] || continue
     # The lists come back on the subshell's fd 3, its output goes to stderr:
     # no file, so starts at the same time cannot mix them up.
